@@ -16,8 +16,28 @@ dist=$2
 engine="$dist/cau-$version-linux-amd64"
 
 required=("cau-$version.tar.gz")
-for target in darwin-amd64.tar.gz darwin-arm64.tar.gz windows-amd64.zip windows-arm64.zip \
-    darwin-amd64.pkg darwin-arm64.pkg windows-amd64.msi windows-arm64.msi; do
+targets=(darwin-amd64.tar.gz darwin-arm64.tar.gz windows-amd64.zip windows-arm64.zip
+    android-arm64 android-arm64.tar.gz android-amd64 android-amd64.tar.gz)
+# Code-signed installers ship only once their certificates are configured
+# (CAU_DESKTOP_INSTALLERS=enabled). Without them none is built, and one that
+# was staged anyway is refused rather than published under this signature.
+installers=(darwin-amd64.pkg darwin-arm64.pkg windows-amd64.msi windows-arm64.msi)
+case ${CAU_DESKTOP_INSTALLERS:-} in
+    enabled) targets+=("${installers[@]}") ;;
+    "")
+        for target in "${installers[@]}"; do
+            if [[ -e $dist/cau-$version-$target || -L $dist/cau-$version-$target ]]; then
+                printf 'installer staged while desktop installers are disabled: %s\n' "cau-$version-$target" >&2
+                exit 1
+            fi
+        done
+        ;;
+    *)
+        echo 'CAU_DESKTOP_INSTALLERS must be "enabled" or unset' >&2
+        exit 1
+        ;;
+esac
+for target in "${targets[@]}"; do
     required+=("cau-$version-$target")
 done
 for tool in cau cau-mcp; do

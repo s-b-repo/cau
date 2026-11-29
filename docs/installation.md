@@ -27,6 +27,12 @@ brew install go yara pkg-config
 
 ## Desktop installers
 
+Signed `.pkg` and `.msi` installers are published only once the release has an
+Apple Developer ID and a Windows code-signing certificate (the
+`CAU_DESKTOP_INSTALLERS` repository variable); until then a release carries the
+desktop release archives below, which the signed `SHA256SUMS` covers, and no
+installer at all, never an unsigned one.
+
 The desktop release workflow builds a macOS PKG for Intel or Apple Silicon
 and a Windows MSI for x64 or ARM64. Both install a report-only service and
 the matching rules and signatures. Upgrades restart the service and retain
@@ -299,7 +305,9 @@ or build from source.
 `SHA256SUMS` is signed with the release key, and `cau verify-self` checks a
 binary against it, but it only covers what the release job staged into its own
 `dist/` before signing: the source tarball `cau-<tag>-linux-amd64.tar.gz`, the
-binaries `cau-<tag>-linux-amd64` and `cau-<tag>-linux-arm64`, the update bundle
+binaries `cau-<tag>-linux-amd64` and `cau-<tag>-linux-arm64`, the Android
+binaries and archives `cau-<tag>-android-arm64` and `cau-<tag>-android-amd64`,
+the Windows and macOS release archives, the update bundle
 (`hashes.txt`, `manifest.json`, `manifest.json.sig`), the integrity baseline
 `integrity.json`, the pinned public key `release-pubkey.hex` and the distro
 packages built for the tag. Those are the assets a signed digest exists for, so

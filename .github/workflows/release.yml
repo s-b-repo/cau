@@ -216,6 +216,13 @@ jobs:
   desktop-installers:
     name: sign ${{ matrix.target }} installer
     needs: [prepare, native]
+    # Code-signed installers need an Apple Developer ID and a Windows
+    # code-signing certificate. Until the repository variable
+    # CAU_DESKTOP_INSTALLERS is set to "enabled" (with the certificates in the
+    # release environment) this job is skipped and no installer is published;
+    # an installer is never published unsigned. The desktop archives still
+    # ship, covered by the signed SHA256SUMS like every other asset.
+    if: vars.CAU_DESKTOP_INSTALLERS == 'enabled'
     runs-on: ${{ matrix.runner }}
     environment: release
     timeout-minutes: 40
@@ -289,10 +296,67 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  android:
+    name: build Android ${{ matrix.arch }} release
+    if: inputs.desktop-artifacts-only != true
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, amd64]
+    env:
+      GOTOOLCHAIN: local
+      VERSION: ${{ needs.prepare.outputs.version }}
+      ANDROID_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version: stable
+          check-latest: true
+          cache: false
+      - name: Install YARA build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends autoconf automake libtool make
+      - name: Build and package the Android release
+        run: |
+          set -euo pipefail
+          ndk="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [[ -z $ndk ]]; then
+            echo 'no Android NDK on this runner' >&2
+            exit 1
+          fi
+          CAU_VERSION="$VERSION" ANDROID_NDK_HOME="$ndk" bash scripts/build-android.sh "$ANDROID_ARCH" android-out
+          binary="cau-$VERSION-android-$ANDROID_ARCH"
+          stage=$(mktemp -d)
+          cp "android-out/$binary" "$stage/cau"
+          cp -R rules signatures LICENSE README.md "$stage/"
+          mkdir release
+          cp "android-out/$binary" release/
+          tar -czf "release/$binary.tar.gz" -C "$stage" cau rules signatures LICENSE README.md
+          ls -l release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cau-android-release-${{ matrix.arch }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
   build:
     name: build and stage public assets
-    if: inputs.desktop-artifacts-only != true
-    needs: [prepare, native, desktop-installers]
+    # A skipped installer job (no certificates) lets the release proceed; a
+    # failed one stops it. Every other dependency must have succeeded.
+    if: >-
+      ${{ !cancelled() && inputs.desktop-artifacts-only != true
+      && needs.prepare.result == 'success' && needs.native.result == 'success'
+      && needs.android.result == 'success'
+      && (needs.desktop-installers.result == 'success' || needs.desktop-installers.result == 'skipped') }}
+    needs: [prepare, native, android, desktop-installers]
     runs-on: ubuntu-24.04
     # Longer than a gate job: this job waits for the package workflow's run to
     # finish before it signs, because the distro packages it covers are built
@@ -360,7 +424,28 @@ jobs:
             cp -- "$archive" dist/
           done
 
+      - name: Download the Android builds
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cau-android-release-*
+          path: android-release
+          merge-multiple: true
+          digest-mismatch: error
+
+      - name: Stage the Android builds before signing
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          for target in android-arm64 android-arm64.tar.gz android-amd64 android-amd64.tar.gz; do
+            asset="android-release/cau-$VERSION-$target"
+            test -s "$asset"
+            test ! -L "$asset"
+            cp -- "$asset" dist/
+          done
+
       - name: Download signed native installers
+        if: vars.CAU_DESKTOP_INSTALLERS == 'enabled'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: cau-desktop-installer-*
@@ -369,6 +454,7 @@ jobs:
           digest-mismatch: error
 
       - name: Stage all signed native installers
+        if: vars.CAU_DESKTOP_INSTALLERS == 'enabled'
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
@@ -476,7 +562,9 @@ jobs:
           retention-days: 7
 
   publish:
-    if: inputs.desktop-artifacts-only != true
+    # Explicit: a skipped job upstream of build (the installers, without
+    # certificates) would otherwise skip every job after it.
+    if: ${{ !cancelled() && inputs.desktop-artifacts-only != true && needs.prepare.result == 'success' && needs.build.result == 'success' }}
     name: sign, verify and publish
     needs: [prepare, build]
     runs-on: ubuntu-24.04
@@ -512,6 +600,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           CAU_RELEASE_SIGNING_KEY: ${{ secrets.CAU_RELEASE_SIGNING_KEY }}
           CAU_RELEASE_PUBLIC_KEY: ${{ vars.CAU_RELEASE_PUBLIC_KEY }}
+          CAU_DESKTOP_INSTALLERS: ${{ vars.CAU_DESKTOP_INSTALLERS }}
         run: bash scripts/sign-release.sh "$VERSION" release-inputs/dist
 
       - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
@@ -540,7 +629,7 @@ jobs:
     needs: [prepare, build, publish]
     # Only a tagged release has an archive the Arch recipe can pin. A beta is
     # not the release the recipe builds from.
-    if: needs.prepare.outputs.from_tag == 'true'
+    if: ${{ !cancelled() && needs.prepare.outputs.from_tag == 'true' && needs.publish.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

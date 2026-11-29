@@ -184,16 +184,43 @@ printf '%s\n' "$out" | grep -Fq 'required release asset missing or invalid: cau-
 [ ! -e "$work/unsigned-dist/SHA256SUMS" ]
 
 printf 'Windows x64 fixture\n' > "$work/unsigned-dist/cau-1.2.3-windows-amd64.zip"
-for target in windows-arm64.zip darwin-amd64.pkg darwin-arm64.pkg windows-amd64.msi windows-arm64.msi; do
+for target in windows-arm64.zip android-arm64 android-arm64.tar.gz android-amd64 android-amd64.tar.gz; do
     asset="cau-1.2.3-$target"
-    if out=$(CAU_RELEASE_SIGNING_KEY=fixture CAU_RELEASE_PUBLIC_KEY=fixture \
+    if out=$(env -u CAU_DESKTOP_INSTALLERS CAU_RELEASE_SIGNING_KEY=fixture CAU_RELEASE_PUBLIC_KEY=fixture \
         bash "$scripts/sign-release.sh" 1.2.3 "$work/unsigned-dist" 2>&1); then
-        echo "release signing accepted missing desktop asset $asset" >&2
+        echo "release signing accepted missing asset $asset" >&2
         exit 1
     fi
     printf '%s\n' "$out" | grep -Fq "required release asset missing or invalid: $asset"
     [ ! -e "$work/unsigned-dist/SHA256SUMS" ]
-    printf 'desktop fixture\n' > "$work/unsigned-dist/$asset"
+    printf 'release fixture\n' > "$work/unsigned-dist/$asset"
 done
+
+# With installers enabled, each signed installer is required.
+for target in darwin-amd64.pkg darwin-arm64.pkg windows-amd64.msi windows-arm64.msi; do
+    asset="cau-1.2.3-$target"
+    if out=$(CAU_DESKTOP_INSTALLERS=enabled CAU_RELEASE_SIGNING_KEY=fixture CAU_RELEASE_PUBLIC_KEY=fixture \
+        bash "$scripts/sign-release.sh" 1.2.3 "$work/unsigned-dist" 2>&1); then
+        echo "release signing accepted missing installer $asset" >&2
+        exit 1
+    fi
+    printf '%s\n' "$out" | grep -Fq "required release asset missing or invalid: $asset"
+    [ ! -e "$work/unsigned-dist/SHA256SUMS" ]
+    printf 'installer fixture\n' > "$work/unsigned-dist/$asset"
+done
+
+# With installers disabled, a staged installer is refused, never signed.
+if out=$(env -u CAU_DESKTOP_INSTALLERS CAU_RELEASE_SIGNING_KEY=fixture CAU_RELEASE_PUBLIC_KEY=fixture \
+    bash "$scripts/sign-release.sh" 1.2.3 "$work/unsigned-dist" 2>&1); then
+    echo 'release signing accepted an installer while installers are disabled' >&2
+    exit 1
+fi
+printf '%s\n' "$out" | grep -Fq 'installer staged while desktop installers are disabled'
+[ ! -e "$work/unsigned-dist/SHA256SUMS" ]
+if out=$(CAU_DESKTOP_INSTALLERS=yes CAU_RELEASE_SIGNING_KEY=fixture CAU_RELEASE_PUBLIC_KEY=fixture \
+    bash "$scripts/sign-release.sh" 1.2.3 "$work/unsigned-dist" 2>&1); then
+    echo 'release signing accepted an unknown installer setting' >&2
+    exit 1
+fi
 
 echo 'pipeline regressions: passed'

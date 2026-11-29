@@ -37,7 +37,8 @@ fi
 yara_version=4.6.0
 yara_sha256=61ab80084e3f83e1b73a95057058e2ae1db5f87f291e32654e191d410297f0e5
 repo=$(pwd)
-version=$(git describe --tags --always --dirty || echo dev)
+# A release passes its version; a development build names itself from git.
+version=${CAU_VERSION:-$(git describe --tags --always --dirty || echo dev)}
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 prefix="$work/yara"
