@@ -38,7 +38,7 @@ source=("https://github.com/s-b-repo/cau/releases/download/v${pkgver}/${pkgname}
 # same runner image produces the same bytes for the same source. Refresh it with
 # updpkgsums or by hashing the published asset after a new tag (see
 # docs/packaging.md).
-sha256sums=('ca93e6c55eb722f106f608de93a0eed8a2a694b311e6a858e2531d0c6ea88aca')
+sha256sums=('b2d79212ff7647ac0d241c9ffc81afdfbca71359f2c5c4915f77845e2ccecd35')
 
 build() {
     cd "${srcdir}/${pkgname}-${pkgver}"
