@@ -1,3 +1,13 @@
+cau (0.4.1-1) unstable; urgency=medium
+
+  * New upstream release v0.4.1, the first published release of the 0.4
+    line: v0.4.0 was tagged but its release stopped before publishing, so
+    every change listed under 0.4.0 ships in this release.
+  * Release: the public package boundary accepts the Arch debug package's
+    build-ID links back to the stripped binaries, and only those.
+
+ -- Stephan Botes <stephanbotes0@gmail.com>  Sun, 29 Nov 2026 23:30:00 +0200
+
 cau (0.4.0-1) unstable; urgency=medium
 
   * New upstream release v0.4.0.

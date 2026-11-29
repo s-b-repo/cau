@@ -33,7 +33,13 @@ PUBLIC_PAYLOAD = BASE_BINARIES | {
 DEB_CONTROL = {"control", "conffiles", "md5sums", "preinst", "postinst", "prerm", "postrm", "triggers"}
 ARCH_METADATA = {".PKGINFO", ".BUILDINFO", ".MTREE"}
 ARCH_DEBUG = ARCH_METADATA | {f"usr/lib/debug/{binary}.debug" for binary in BASE_BINARIES}
-DEBUG_ID = re.compile(r"usr/lib/debug/\.build-id/[a-f0-9]{2}(/[a-f0-9]+\.debug)?\Z")
+# makepkg's debug split leaves the source listing directory in place, empty for
+# Go binaries; a file under it would still be refused.
+ARCH_DEBUG_DIRS = {"usr/src", "usr/src/debug", "usr/src/debug/cau"}
+# Each build ID has a .debug link to the separate debug file and, without the
+# suffix, a link back to the stripped binary it belongs to (in the main
+# package). Only those two shapes, and only as links to those targets.
+DEBUG_ID = re.compile(r"usr/lib/debug/\.build-id/[a-f0-9]{2}(/[a-f0-9]+(\.debug)?)?\Z")
 
 
 def inspect(stream, allowed, required, debug=False):
@@ -43,16 +49,18 @@ def inspect(stream, allowed, required, debug=False):
             directories.add(path)
     if debug:
         directories.add("usr/lib/debug/.build-id")
+        directories |= ARCH_DEBUG_DIRS
 
     seen = set()
     with tarfile.open(fileobj=stream, mode="r|") as archive:
         for entry in archive:
             path = entry.name.removeprefix("./") or "."
             debug_id = debug and DEBUG_ID.fullmatch(path)
+            binary_link = bool(debug_id) and path.count("/") == 5 and not path.endswith(".debug")
             if entry.isdir():
                 accepted = path in directories or (debug_id and path.count("/") == 4)
             elif entry.isreg() or entry.issym() or entry.islnk():
-                accepted = path in allowed or (debug_id and path.endswith(".debug"))
+                accepted = path in allowed or (debug_id and path.endswith(".debug")) or (binary_link and entry.issym())
             else:
                 accepted = False
             if path in required and not entry.isreg():
@@ -62,7 +70,8 @@ def inspect(stream, allowed, required, debug=False):
             if entry.issym() or entry.islnk():
                 parent = posixpath.dirname(path) if entry.issym() else ""
                 target = posixpath.normpath(posixpath.join(parent, entry.linkname)).lstrip("/")
-                if target not in allowed or target == path:
+                targets = BASE_BINARIES if binary_link else allowed
+                if target not in targets or target == path:
                     raise ValueError(f"unexpected link target for {entry.name!r}")
             seen.add(path)
     if not required <= seen:

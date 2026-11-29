@@ -88,6 +88,12 @@ cp "$deb/usr/bin/"* "$archpkg/usr/bin/"
 printf 'pkgname = cau\n' > "$archpkg/.PKGINFO"
 printf 'pkgname = cau-debug\n' > "$debugpkg/.PKGINFO"
 printf 'fixture debug file\n' > "$debugpkg/usr/lib/debug/usr/bin/cau.debug"
+# The layout makepkg's debug split really produces: per build ID, a .debug link
+# to the debug file and a link back to the stripped binary, plus an empty
+# source listing directory.
+mkdir -p "$debugpkg/usr/lib/debug/.build-id/ab" "$debugpkg/usr/src/debug/cau"
+ln -s ../../usr/bin/cau.debug "$debugpkg/usr/lib/debug/.build-id/ab/bceb7868.debug"
+ln -s ../../../../bin/cau "$debugpkg/usr/lib/debug/.build-id/ab/bceb7868"
 
 make_deb() {
     cat > "$deb/DEBIAN/control" <<EOF
@@ -143,6 +149,31 @@ printf '%s\n' "$out" | grep -Fq 'public package boundary rejects'
 printf '%s\n' "$out" | grep -Fq 'usr/bin/cau-managed-agent'
 [ ! -e "$work/connector-dist" ]
 mv "$work/arch-original.pkg.tar.zst" "$selected"
+
+# A debug package's build-ID link may lead only back to a shipped binary, and
+# only links live there: anything else is refused before signing.
+selected="$artifacts/cau-archlinux-amd64/cau-debug-1.2.3-1-x86_64.pkg.tar.zst"
+cp "$selected" "$work/debug-original.pkg.tar.zst"
+for bad in link-elsewhere regular-file source-file; do
+    rm -rf "$work/baddebug"
+    cp -a "$debugpkg" "$work/baddebug"
+    case $bad in
+        link-elsewhere)
+            ln -sfn ../../../../../etc/shadow "$work/baddebug/usr/lib/debug/.build-id/ab/bceb7868" ;;
+        regular-file)
+            rm "$work/baddebug/usr/lib/debug/.build-id/ab/bceb7868"
+            printf 'not a link\n' > "$work/baddebug/usr/lib/debug/.build-id/ab/bceb7868" ;;
+        source-file)
+            printf 'package main\n' > "$work/baddebug/usr/src/debug/cau/main.go" ;;
+    esac
+    tar --zstd -cf "$selected" -C "$work/baddebug" .
+    if out=$("$scripts/stage-release-packages.sh" "$artifacts" "$work/debug-$bad-dist" 2>&1); then
+        echo "release staging accepted a debug package with a $bad" >&2; exit 1
+    fi
+    printf '%s\n' "$out" | grep -Fq 'public package boundary rejects'
+    [ ! -e "$work/debug-$bad-dist" ]
+done
+mv "$work/debug-original.pkg.tar.zst" "$selected"
 
 # Neither a successful Debian leg nor a debug package can mask a missing leg.
 mv "$artifacts/cau-kali-rolling-arm64" "$work/missing-kali"

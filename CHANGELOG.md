@@ -5,6 +5,22 @@ All notable changes to CAU EDR. The format follows
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-11-29
+
+The first published release of the 0.4 line. 0.4.0 was tagged, but its
+release stopped before anything was signed or published, so **everything in
+[0.4.0](https://github.com/s-b-repo/cau/blob/main/CHANGELOG.md#040---2026-11-29)
+ships in 0.4.1**: the security fixes, KDE Plasma
+persistence checks and `cau notify` desktop alerts, Linux `cau posture`,
+the Android build and audit, and the Windows and macOS endpoint coverage.
+
+### Fixed
+
+- **The release accepts the Arch debug package `makepkg` really builds.** Its
+  build-ID links back to the stripped binaries and its empty source listing
+  directory were refused by the public package boundary; a build-ID entry is
+  now accepted only as a link to `cau` or `cau-mcp`.
+
 ## [0.4.0] - 2026-11-29
 
 ### Security
