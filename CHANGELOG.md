@@ -5,6 +5,8 @@ All notable changes to CAU EDR. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-29
+
 ### Security
 
 - **A forged Zip64 member count no longer skips archive inspection.** The
