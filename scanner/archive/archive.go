@@ -483,9 +483,12 @@ func (r *Result) analyzeZip(data []byte, opts Options) {
 	// zip.NewReader materialises one entry per record: that reader appends a
 	// *zip.File for every record it reads, so a directory with millions of
 	// records would allocate them all before the walk's own cap was consulted.
+	// When the pre-count cannot place the directory, zip.NewReader still gets
+	// its own attempt: skipping an archive the standard reader opens would
+	// turn a parse quirk into an uninspected file.
 	if n, located := countZipMembers(data); located && n > maxMembers {
 		c.truncated = true
-		c.addNotInspected(fmt.Sprintf("zip central directory holds %d entries, over the %d-member limit", n, maxMembers))
+		c.addNotInspected(fmt.Sprintf("zip central directory exceeds the %d-member limit (at least %d entries)", maxMembers, n))
 		return
 	}
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
@@ -551,37 +554,72 @@ const (
 
 const (
 	zip64EOCDSignature    = 0x06064b50 // "PK\x06\x06"
-	zip64EOCDLen          = 56         // fixed part of the Zip64 end record
-	zip64EOCDSize         = 40         // central-directory size (uint64) field
-	zip64EOCDOffset       = 48         // central-directory offset (uint64) field
+	zip64EOCDLen          = 56
+	zip64EOCDEntries      = 32
+	zip64EOCDSize         = 40
+	zip64EOCDOffset       = 48
 	zip64LocatorSignature = 0x07064b50 // "PK\x06\x07"
-	zip64LocatorLen       = 20         // fixed part of the Zip64 locator
-	zip64Saturated16      = 0xffff     // a 16-bit entry count holding this means "see Zip64"
-	zip64Saturated32      = 0xffffffff // likewise for a 32-bit size or offset field
+	zip64LocatorLen       = 20
+	zip64Saturated16      = 0xffff
+	zip64Saturated32      = 0xffffffff
 )
 
-// countZipMembers counts the central directory's records without building
-// them. It stops one past maxMembers, which is all the cap needs to know.
-// ok is false when no usable end-of-central-directory record exists — the
-// same failure zip.NewReader reports — and the caller then falls back to it.
-func countZipMembers(data []byte) (n int, ok bool) {
-	start, size, located := findZipDirectoryEnd(data)
-	if !located {
+// countZipMembers bounds the work zip.NewReader may do. The standard reader
+// can preallocate from the declared count and keeps reading consecutive
+// records even when they extend beyond the declared directory length. Check
+// both counts and both plausible start positions for a prefixed archive.
+func countZipMembers(data []byte) (int, bool) {
+	eocd := findZipDirectoryEnd(data)
+	if eocd < 0 {
 		return 0, false
 	}
-	end := start + size
-	if end < start || end > len(data) {
-		end = len(data)
-	}
-	for p := start; p+zipCDHeaderLen <= end; {
-		if le32(data, p) != zipCDSignature {
-			break // a malformed record ends the directory, as it does for zip.NewReader
+	end := eocd
+	offset := uint64(le32(data, end+zipEOCDOffset))
+	size := uint64(le32(data, end+zipEOCDSize))
+	entries := uint64(le16(data, end+zipEOCDEntries))
+	if offset == zip64Saturated32 || size == zip64Saturated32 || entries == zip64Saturated16 {
+		loc := end - zip64LocatorLen
+		if loc >= 0 && le32(data, loc) == zip64LocatorSignature &&
+			le32(data, loc+4) == 0 && le32(data, loc+16) == 1 {
+			position := le64(data, loc+8)
+			if loc < zip64EOCDLen || position > uint64(loc-zip64EOCDLen) {
+				return 0, false
+			}
+			end = int(position)
+			if le32(data, end) != zip64EOCDSignature {
+				return 0, false
+			}
+			offset = le64(data, end+zip64EOCDOffset)
+			size = le64(data, end+zip64EOCDSize)
 		}
-		nameLen := int(le16(data, p+zipCDNameLen))
-		extraLen := int(le16(data, p+zipCDExtraLen))
-		commentLen := int(le16(data, p+zipCDCommentLen))
-		step := zipCDHeaderLen + nameLen + extraLen + commentLen
-		if step <= 0 || p+step > end {
+	}
+	// The declared count is not trusted as the answer: a forged Zip64 count
+	// can claim millions of entries over a single real one (and still agree
+	// with it modulo 65536, which is all zip.NewReader compares), so a skip
+	// decided on it would leave the real member uninspected. zip.NewReader
+	// only preallocates from the declaration when the file is large enough to
+	// hold that many records; what it builds per entry follows the real
+	// records, and those are what is counted below.
+	if size > uint64(end) || offset > uint64(1<<63-1) {
+		return 0, false
+	}
+	start := end - int(size)
+	n := countZipRecords(data, start)
+	if offset < uint64(start) && n <= maxMembers {
+		n = max(n, countZipRecords(data, int(offset)))
+	}
+	return n, true
+}
+
+func countZipRecords(data []byte, offset int) int {
+	n := 0
+	for p := offset; p <= len(data)-zipCDHeaderLen; {
+		if le32(data, p) != zipCDSignature {
+			break
+		}
+		step := zipCDHeaderLen + int(le16(data, p+zipCDNameLen)) +
+			int(le16(data, p+zipCDExtraLen)) + int(le16(data, p+zipCDCommentLen))
+		if step > len(data)-p {
 			break
 		}
 		p += step
@@ -590,88 +628,21 @@ func countZipMembers(data []byte) (n int, ok bool) {
 			break
 		}
 	}
-	return n, true
+	return n
 }
 
-// findZipDirectoryEnd locates the end-of-central-directory record in the tail
-// and derives where the central directory starts. A Zip64 record is consulted
-// when the 16/32-bit end-record fields are saturated.
-func findZipDirectoryEnd(data []byte) (cdStart, cdSize int, ok bool) {
-	scan := zipEOCDTailScan
-	if scan > len(data) {
-		scan = len(data)
-	}
-	tail := data[len(data)-scan:]
-	for p := len(tail) - zipEOCDLen; p >= 0; p-- {
-		if le32(tail, p) != zipEOCDSignature {
-			continue
-		}
-		if int(le16(tail, p+zipEOCDLen-2))+zipEOCDLen+p > len(tail) {
-			continue // the comment is truncated: this is not a directory end
-		}
-		eocd := len(data) - scan + p
-		off, size := le32(tail, p+zipEOCDOffset), le32(tail, p+zipEOCDSize)
-		if off == zip64Saturated32 || size == zip64Saturated32 ||
-			le16(tail, p+zipEOCDEntries) == zip64Saturated16 {
-			if o, s, found := findZip64DirectoryEnd(data, eocd); found {
-				off, size = o, s
+func findZipDirectoryEnd(data []byte) int {
+	start := max(0, len(data)-zipEOCDTailScan)
+	for i := len(data) - zipEOCDLen; i >= start; i-- {
+		if le32(data, i) == zipEOCDSignature {
+			comment := int(le16(data, i+zipEOCDLen-2))
+			if comment <= len(data)-i-zipEOCDLen {
+				return i
 			}
+			return -1
 		}
-		start, n := int(off), int(size)
-		if start < 0 || n < 0 || start > len(data) {
-			continue
-		}
-		// The declared offset is relative to the start of the archive, so a
-		// self-extracting stub shifts it; the directory length then fixes
-		// where it really begins.
-		if le32(data, start) != zipCDSignature {
-			alt := eocd - n - zipTrailerLen(data, eocd)
-			if alt < 0 || alt+zipCDHeaderLen > len(data) || le32(data, alt) != zipCDSignature {
-				continue
-			}
-			start = alt
-		}
-		return start, n, true
 	}
-	return 0, 0, false
-}
-
-// zipTrailerLen reports the length of the Zip64 end-of-central-directory
-// records that may sit between the central directory and the end record.
-func zipTrailerLen(data []byte, eocd int) int {
-	if eocd-zip64EOCDLen >= 0 && le32(data, eocd-zip64LocatorLen) == zip64LocatorSignature &&
-		le32(data, eocd-zip64EOCDLen) == zip64EOCDSignature {
-		return zip64EOCDLen + zip64LocatorLen
-	}
-	return 0
-}
-
-// findZip64DirectoryEnd reads the Zip64 locator just before an end record and
-// the Zip64 end record it points at.
-func findZip64DirectoryEnd(data []byte, eocd int) (off, size uint32, ok bool) {
-	loc := eocd - zip64LocatorLen
-	if loc < 0 || le32(data, loc) != zip64LocatorSignature {
-		return 0, 0, false
-	}
-	if le32(data, loc+4) != 0 || le32(data, loc+16) != 1 {
-		return 0, 0, false // a multiple-disk archive is not walked
-	}
-	p := le64(data, loc+8)
-	// The record must fit whole: the bound is written as a subtraction, so an
-	// offset near the end of the address space cannot wrap the sum back
-	// inside the buffer.
-	if uint64(len(data)) < zip64EOCDLen || p > uint64(len(data))-zip64EOCDLen {
-		return 0, 0, false
-	}
-	start := int(p)
-	if le32(data, start) != zip64EOCDSignature {
-		return 0, 0, false
-	}
-	o, s := le64(data, start+zip64EOCDOffset), le64(data, start+zip64EOCDSize)
-	if o > uint64(len(data)) || s > uint64(len(data)) {
-		return 0, 0, false
-	}
-	return uint32(o), uint32(s), true
+	return -1
 }
 
 func peekZip(f *zip.File) []byte {

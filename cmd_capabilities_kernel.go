@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/s-b-repo/cau/internal/safefs"
+	"github.com/s-b-repo/cau/internal/trust"
 )
 
 const kernelReportMaxAge = time.Hour
@@ -38,7 +39,15 @@ func readKernelReport(path string, now time.Time) (*kernelCapabilityEvidence, st
 	if err != nil {
 		return nil, "the current Linux boot identifier could not be read"
 	}
-	raw, err := safefs.ReadFile(path, 64<<10)
+	// Every field the report is judged by (boot id, time, baseline status) is
+	// something its writer asserts, and the boot id is world-readable, so a
+	// report anyone else could have written proves nothing. Accept only a
+	// file the agent's identity or root controls, read without following a
+	// link swapped in after the check.
+	if err := trust.CheckFile(path); err != nil {
+		return nil, "the kernel report is not protected from other users: " + err.Error()
+	}
+	raw, _, err := safefs.ReadFileNoFollow(path, 64<<10)
 	if err != nil {
 		return nil, "the kernel report could not be read"
 	}

@@ -5,8 +5,24 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"encoding/binary"
 	"testing"
 )
+
+func TestZipPreflightCountsPastDeclaredDirectorySize(t *testing.T) {
+	data := buildZip(t, []zipEntry{{name: "one.txt"}, {name: "two.txt"}})
+	end := findZipDirectoryEnd(data)
+	offset := int(le32(data, end+zipEOCDOffset))
+	headerLen := zipCDHeaderLen + len("one.txt")
+	binary.LittleEndian.PutUint32(data[end+zipEOCDSize:], uint32(headerLen))
+
+	if count, ok := countZipMembers(data); !ok || count != 2 {
+		t.Fatalf("preflight counted %d records, readable %v, want both records", count, ok)
+	}
+	if offset == 0 {
+		t.Fatal("fixture did not contain local file headers before its directory")
+	}
+}
 
 // ── builders ─────────────────────────────────────────────────────────────────
 
@@ -313,5 +329,49 @@ func TestNonArchiveIsInert(t *testing.T) {
 	}
 	if IsArchive([]byte("hello")) {
 		t.Error("IsArchive true on plain text")
+	}
+}
+
+// A forged Zip64 count must not buy a skip. The declaration below claims
+// 2*65536+1 entries over a single real member; it agrees with the real count
+// modulo 65536, which is all zip.NewReader checks, so the standard reader opens
+// the archive and the lure must be inspected and scored as before.
+func TestForgedZip64CountStillInspected(t *testing.T) {
+	data := buildZip(t, []zipEntry{{name: "invoice.pdf.exe", data: append([]byte("MZ"), bytes.Repeat([]byte{0x90}, 64)...)}})
+	eocd := len(data) - 22
+	if binary.LittleEndian.Uint32(data[eocd:]) != 0x06054b50 {
+		t.Fatal("fixture has an archive comment")
+	}
+	cdSize := uint64(binary.LittleEndian.Uint32(data[eocd+12:]))
+	cdOff := uint64(binary.LittleEndian.Uint32(data[eocd+16:]))
+	const declared = 2*65536 + 1
+	z64 := make([]byte, 56)
+	binary.LittleEndian.PutUint32(z64[0:], 0x06064b50)
+	binary.LittleEndian.PutUint64(z64[4:], 44)
+	binary.LittleEndian.PutUint16(z64[12:], 45)
+	binary.LittleEndian.PutUint16(z64[14:], 45)
+	binary.LittleEndian.PutUint64(z64[24:], declared)
+	binary.LittleEndian.PutUint64(z64[32:], declared)
+	binary.LittleEndian.PutUint64(z64[40:], cdSize)
+	binary.LittleEndian.PutUint64(z64[48:], cdOff)
+	loc := make([]byte, 20)
+	binary.LittleEndian.PutUint32(loc[0:], 0x07064b50)
+	binary.LittleEndian.PutUint64(loc[8:], uint64(eocd))
+	binary.LittleEndian.PutUint32(loc[16:], 1)
+	end := append([]byte(nil), data[eocd:]...)
+	binary.LittleEndian.PutUint16(end[8:], 0xffff)
+	binary.LittleEndian.PutUint16(end[10:], 0xffff)
+	crafted := append(append(append(append([]byte(nil), data[:eocd]...), z64...), loc...), end...)
+
+	if n, ok := countZipMembers(crafted); !ok || n != 1 {
+		t.Fatalf("pre-count = %d, %t; want the one real record", n, ok)
+	}
+	r := Analyze(crafted, Options{})
+	got := map[string]bool{}
+	for _, f := range r.Findings {
+		got[f.Class] = true
+	}
+	if !got["archive.single-executable"] || r.Score < 8 {
+		t.Fatalf("forged count skipped inspection: score %d, findings %+v", r.Score, r.Findings)
 	}
 }

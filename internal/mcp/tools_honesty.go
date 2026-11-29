@@ -229,11 +229,14 @@ func (s *Server) honestySelftest() honesty.SelftestInput {
 	}
 	switch {
 	case s.deps.PubKey != nil:
-		switch err := baseline.VerifySignature(s.deps.PubKey); {
+		switch err := baseline.VerifyPathSignature(s.deps.PubKey); {
 		case err == nil:
 			in.Signature = honesty.SignatureVerified
 		case errors.Is(err, selftest.ErrUnsigned):
 			in.Signature = honesty.SignatureMissing
+		case errors.Is(err, selftest.ErrUnsignedPaths):
+			in.Signature = honesty.SignatureBad
+			in.Err = err.Error()
 		default:
 			in.Signature = honesty.SignatureBad
 		}

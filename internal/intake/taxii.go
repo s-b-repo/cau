@@ -56,6 +56,10 @@ type TAXIIOptions struct {
 	// AddedAfter, when set, asks only for objects added after this RFC 3339
 	// timestamp (the previous poll's LastAdded).
 	AddedAfter string
+	// Next and LatestSeen resume an unfinished bounded poll. The original
+	// AddedAfter filter must accompany the server's token.
+	Next       string
+	LatestSeen string
 	// Authorization, when set, is sent as the Authorization header. The
 	// caller sources it from an environment variable, never from argv.
 	Authorization string
@@ -81,15 +85,15 @@ type TAXIIResult struct {
 	Pages int
 	// LastAdded is the newest X-TAXII-Date-Added-Last the server reported:
 	// the AddedAfter value for the next poll. Empty when the server sent none,
-	// and empty too when Truncated is set: a bound that stopped the poll
-	// part-way through left objects unread, and advancing past them would lose
-	// them, so the next poll asks from the same cursor again and skips what it
-	// already holds.
+	// and empty when Truncated is set.
 	LastAdded string
-	// Truncated reports that a bound (pages or objects) ended the poll while
-	// the server still had more. The objects read are valid; when the poll was
-	// not truncated, LastAdded lets the next poll resume after them.
+	// Truncated reports that a bound ended the poll while the server still
+	// had more. Next resumes at the first page that was not consumed.
 	Truncated bool
+	Next      string
+	// LatestSeen carries the newest fully ingested page's timestamp through a
+	// continuation, including a final page without a timestamp.
+	LatestSeen string
 }
 
 // Bundle wraps the polled objects as a STIX bundle, the input ParseSTIX takes.
@@ -179,8 +183,15 @@ func FetchTAXII(ctx context.Context, opts TAXIIOptions) (TAXIIResult, error) {
 	}
 
 	var total int64
-	next := ""
-	seen := map[string]bool{}
+	next := opts.Next
+	seen := map[string]bool{next: true}
+	res.LatestSeen = opts.LatestSeen
+	latest, _ := time.Parse(time.RFC3339Nano, opts.LatestSeen)
+	after, _ := time.Parse(time.RFC3339Nano, opts.AddedAfter)
+	checkpoint := func() (TAXIIResult, error) {
+		res.Truncated, res.Next = true, next
+		return res, nil
+	}
 	for {
 		q := url.Values{}
 		if opts.AddedAfter != "" {
@@ -218,7 +229,10 @@ func FetchTAXII(ctx context.Context, opts TAXIIOptions) (TAXIIResult, error) {
 		}
 		total += int64(len(body))
 		if total > maxFetchBytes {
-			return res, fmt.Errorf("intake: TAXII collection at %s exceeds the %d-byte cap; poll with added-after to narrow it", base.Host, maxFetchBytes)
+			if res.Pages > 0 {
+				return checkpoint()
+			}
+			return res, fmt.Errorf("intake: TAXII page at %s exceeds the %d-byte cap", base.Host, maxFetchBytes)
 		}
 		if ct := resp.Header.Get("Content-Type"); ct != "" && !strings.Contains(strings.ToLower(ct), "json") {
 			return res, fmt.Errorf("intake: TAXII poll %s: unexpected content type %q (is this a TAXII 2.1 collection?)", base.Host, ct)
@@ -227,26 +241,21 @@ func FetchTAXII(ctx context.Context, opts TAXIIOptions) (TAXIIResult, error) {
 		if err := json.Unmarshal(body, &env); err != nil {
 			return res, fmt.Errorf("intake: TAXII envelope from %s: %w", base.Host, err)
 		}
-		res.Pages++
-		if last := resp.Header.Get(taxiiHeaderLast); last != "" {
-			if _, perr := time.Parse(time.RFC3339Nano, last); perr == nil && last > res.LastAdded {
-				res.LastAdded = last
+		if len(env.Objects) > maxObjects-len(res.Objects) {
+			if res.Pages > 0 {
+				return checkpoint()
 			}
+			return res, fmt.Errorf("intake: TAXII page at %s exceeds the %d-object cap", base.Host, maxObjects)
 		}
-		for _, o := range env.Objects {
-			if len(res.Objects) >= maxObjects {
-				// The object cap ended the poll part-way through the page.
-				// The response header dates the response's last object, which
-				// was never ingested, so saving it would skip the rest of this
-				// page for ever. The cursor stays where it was and the next
-				// poll re-reads from there, skipping what is already held.
-				res.Truncated = true
-				res.LastAdded = ""
-				return res, nil
+		res.Pages++
+		res.Objects = append(res.Objects, env.Objects...)
+		if last := resp.Header.Get(taxiiHeaderLast); len(env.Objects) > 0 && last != "" {
+			if ts, perr := time.Parse(time.RFC3339Nano, last); perr == nil && ts.After(latest) && ts.After(after) {
+				latest, res.LatestSeen = ts, last
 			}
-			res.Objects = append(res.Objects, o)
 		}
 		if !env.More {
+			res.LastAdded = res.LatestSeen
 			return res, nil
 		}
 		if env.Next == "" {
@@ -257,12 +266,8 @@ func FetchTAXII(ctx context.Context, opts TAXIIOptions) (TAXIIResult, error) {
 		}
 		seen[env.Next] = true
 		next = env.Next
-		if res.Pages >= maxPages {
-			// Same bargain as the object cap: the pages after this one were
-			// not read, so their objects must be asked for again.
-			res.Truncated = true
-			res.LastAdded = ""
-			return res, nil
+		if res.Pages >= maxPages || len(res.Objects) >= maxObjects {
+			return checkpoint()
 		}
 	}
 }
@@ -280,6 +285,8 @@ func redact(err error, secret string) error {
 type TAXIIState struct {
 	Collection string `json:"collection"`
 	AddedAfter string `json:"added_after"`
+	Next       string `json:"next,omitempty"`
+	LatestSeen string `json:"latest_seen,omitempty"`
 	Updated    string `json:"updated,omitempty"`
 }
 
@@ -306,6 +313,11 @@ func LoadTAXIIState(path, collection string) (TAXIIState, error) {
 			return TAXIIState{}, fmt.Errorf("intake: TAXII state %s holds a bad timestamp %q", path, st.AddedAfter)
 		}
 	}
+	if st.LatestSeen != "" {
+		if _, err := time.Parse(time.RFC3339Nano, st.LatestSeen); err != nil || st.Next == "" {
+			return TAXIIState{}, fmt.Errorf("intake: TAXII state %s has an invalid continuation", path)
+		}
+	}
 	st.Collection = collection
 	return st, nil
 }
@@ -326,6 +338,10 @@ func SaveTAXIIState(path string, st TAXIIState, now time.Time) error {
 	if _, err := tmp.Write(append(data, '\n')); err != nil {
 		tmp.Close()
 		return fmt.Errorf("intake: write TAXII state: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return fmt.Errorf("intake: sync TAXII state: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("intake: write TAXII state: %w", err)

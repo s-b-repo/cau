@@ -1,0 +1,6 @@
+# systemd-tmpfiles: make cau defend's incident log readable by the cau-alerts
+# group and no one else. `f` creates the file if it is missing and adjusts the
+# mode and owner of an existing one without following a symlink. Installed by
+# `make install-kde`; the cau-defend.service drop-in reapplies it at every
+# start, which covers log rotation (logrotate restarts the unit).
+f /var/log/cau/defend.jsonl 0640 root cau-alerts -

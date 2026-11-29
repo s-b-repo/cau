@@ -131,6 +131,41 @@ func TestFetchTAXIIBounds(t *testing.T) {
 	}
 }
 
+func TestFetchTAXIIResumesAtFirstUnreadPage(t *testing.T) {
+	older := "2026-11-01T12:15:01Z"
+	newer := "2026-11-01T12:15:01.500Z"
+	server, srv := newTAXII(t, [][]string{
+		{stixIndicator(sha256A)},
+		{stixIndicator(sha256B), `{"type":"malware"}`},
+		{},
+	}, older, newer)
+	opts := TAXIIOptions{
+		CollectionURL: srv.URL + "/collections/c1/",
+		AddedAfter:    "2026-10-31T23:59:59Z",
+		MaxObjects:    2,
+		Client:        srv.Client(),
+	}
+	first, err := FetchTAXII(context.Background(), opts)
+	if err != nil || !first.Truncated || first.Next != "p1" || len(first.Objects) != 1 || first.LastAdded != "" || first.LatestSeen != older {
+		t.Fatalf("first poll = %+v, error %v", first, err)
+	}
+	opts.Next, opts.LatestSeen = first.Next, first.LatestSeen
+	second, err := FetchTAXII(context.Background(), opts)
+	if err != nil || !second.Truncated || second.Next != "p2" || len(second.Objects) != 2 || second.LatestSeen != newer {
+		t.Fatalf("second poll = %+v, error %v", second, err)
+	}
+	opts.Next, opts.LatestSeen = second.Next, second.LatestSeen
+	last, err := FetchTAXII(context.Background(), opts)
+	if err != nil || last.Truncated || last.LastAdded != newer || last.Next != "" {
+		t.Fatalf("final empty page = %+v, error %v", last, err)
+	}
+	for _, req := range server.requests {
+		if req.URL.Query().Get("added_after") != opts.AddedAfter {
+			t.Fatalf("continuation changed the filter: %s", req.URL)
+		}
+	}
+}
+
 func TestFetchTAXIIRejects(t *testing.T) {
 	ctx := context.Background()
 	bad := map[string]TAXIIOptions{

@@ -27,7 +27,24 @@ var relayTools = map[string]bool{
 	"socat": true, "telnet": true, "openssl": true, "curl": true, "rcat": true, "busybox": true,
 }
 
-func isRelayTool(comm string) bool { return relayTools[comm] }
+func isRelayTool(comm string) bool { return relayTools[comm] || relayTools[windowsProgram(comm)] }
+
+// windowsInterpreters run a script given on their command line. Windows
+// reports names with the extension and in any case, so they are matched
+// through windowsProgram. pwsh is also the PowerShell on Linux and macOS.
+var windowsInterpreters = map[string]bool{
+	"powershell": true, "pwsh": true, "powershell_ise": true, "cmd": true,
+	"wscript": true, "cscript": true, "mshta": true, "pythonw": true, "node": true,
+}
+
+// windowsProgram is a Windows process name without its .exe and in lower
+// case; a name without that extension is returned unchanged.
+func windowsProgram(comm string) string {
+	if len(comm) > 4 && strings.EqualFold(comm[len(comm)-4:], ".exe") {
+		return strings.ToLower(comm[:len(comm)-4])
+	}
+	return comm
+}
 
 const maxFDsChecked = 1024
 
@@ -81,7 +98,13 @@ func markPipeRelays(root string, procs []rawProc) {
 }
 
 func isInterpreter(comm string) bool {
-	return interpreters[comm] || interpreters[strings.TrimRight(comm, "0123456789.")]
+	if interpreters[comm] || interpreters[strings.TrimRight(comm, "0123456789.")] || windowsInterpreters[comm] {
+		return true
+	}
+	if program := windowsProgram(comm); program != comm {
+		return interpreters[program] || interpreters[strings.TrimRight(program, "0123456789.")] || windowsInterpreters[program]
+	}
+	return false
 }
 
 // stdioWiring resolves an interpreter's stdin and stdout against its own

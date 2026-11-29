@@ -39,6 +39,9 @@ func TestLegacySchema2SignatureStillVerifies(t *testing.T) {
 	if err := m.VerifySignature(pub); err != nil {
 		t.Fatalf("v2 signature no longer verifies: %v", err)
 	}
+	if err := m.VerifyPathSignature(pub); !errors.Is(err, ErrUnsignedPaths) {
+		t.Fatalf("legacy manifest was allowed to authenticate resource paths: %v", err)
+	}
 	// Re-signing the same v2 manifest by hand over the old byte format must be
 	// what Sign produces, or the compatibility is only half of it.
 	want := "cau-selftest/v2\nsignatures|abc|false\n"

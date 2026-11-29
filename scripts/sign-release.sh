@@ -16,6 +16,10 @@ dist=$2
 engine="$dist/cau-$version-linux-amd64"
 
 required=("cau-$version.tar.gz")
+for target in darwin-amd64.tar.gz darwin-arm64.tar.gz windows-amd64.zip windows-arm64.zip \
+    darwin-amd64.pkg darwin-arm64.pkg windows-amd64.msi windows-arm64.msi; do
+    required+=("cau-$version-$target")
+done
 for tool in cau cau-mcp; do
     binary="$tool-$version-linux-amd64"
     required+=("$binary" "$binary.tar.gz" "$binary.cdx.json")

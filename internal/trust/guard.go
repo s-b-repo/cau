@@ -134,13 +134,13 @@ func NewGuard(manifestPath string, pub ed25519.PublicKey) (*Guard, error) {
 	if err != nil {
 		return g, fmt.Errorf("trust: baseline %s: %w", manifestPath, err)
 	}
-	s.man, s.loaded = man, true
 	if len(pub) > 0 {
-		if err := man.VerifySignature(pub); err != nil {
+		if err := man.VerifyPathSignature(pub); err != nil {
 			return g, fmt.Errorf("trust: baseline %s: %w", manifestPath, err)
 		}
 		s.signed = true
 	}
+	s.man, s.loaded = man, true
 	return g, nil
 }
 

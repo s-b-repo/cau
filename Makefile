@@ -46,7 +46,7 @@ EVAL_OUT ?= eval-out
 
 export CGO_ENABLED=1
 
-.PHONY: regex-audit vm-respond all build test test-race vet fmt fmt-check lint bench clean install \
+.PHONY: regex-audit vm-respond all build test test-race vet fmt fmt-check lint bench clean install install-kde \
          install-systemd install-logrotate install-config \
          eval eval-validate eval-run eval-gate eval-recall eval-specificity eval-lab baseline lint-rules coverage \
          coverage-gate coverage-record fuzz ci build-mcp temporal-gate
@@ -286,6 +286,26 @@ install: build build-mcp
 	install -m 0644 completions/cau.bash $(BASHCOMPDIR)/cau
 	install -m 0644 completions/cau.zsh $(ZSHCOMPDIR)/_cau
 	install -m 0644 completions/cau.fish $(FISHCOMPDIR)/cau.fish
+
+# KDE integration is opt-in:
+#   - a Dolphin "Scan with CAU" service menu (KF6 reads system service menus
+#     from share/kio/servicemenus without the executable bit it requires of a
+#     user's own);
+#   - desktop notifications: `cau notify` autostarts in each session, and the
+#     incident log is made readable by the cau-alerts group through a sysusers
+#     group, a tmpfiles rule and a cau-defend.service drop-in that reapplies it.
+# Afterwards: systemd-sysusers, systemctl daemon-reload, restart cau-defend, and
+# `usermod -aG cau-alerts <user>` for each user who should see alerts.
+KIOMENUDIR = $(SHARE)/kio/servicemenus
+install-kde:
+	install -d $(KIOMENUDIR) $(DESTDIR)$(PREFIX)/lib/sysusers.d $(DESTDIR)$(PREFIX)/lib/tmpfiles.d \
+		$(DESTDIR)$(PREFIX)/lib/systemd/system/cau-defend.service.d $(DESTDIR)/etc/xdg/autostart
+	install -m 0644 packaging/kde/cau-scan.desktop $(KIOMENUDIR)/cau-scan.desktop
+	install -m 0644 packaging/kde/cau-alerts.sysusers $(DESTDIR)$(PREFIX)/lib/sysusers.d/cau-alerts.conf
+	install -m 0644 packaging/kde/cau-alerts.tmpfiles $(DESTDIR)$(PREFIX)/lib/tmpfiles.d/cau-alerts.conf
+	install -m 0644 packaging/kde/cau-defend-alerts.conf $(DESTDIR)$(PREFIX)/lib/systemd/system/cau-defend.service.d/alerts.conf
+	sed 's|@BINDIR@|$(PREFIX)/bin|' packaging/kde/cau-notify.desktop.in > $(DESTDIR)/etc/xdg/autostart/cau-notify.desktop
+	chmod 0644 $(DESTDIR)/etc/xdg/autostart/cau-notify.desktop
 
 # The optional scheduled-scan units are installed but not enabled: a security
 # scanner that starts walking the filesystem at install time is a surprise, not

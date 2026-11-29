@@ -44,12 +44,14 @@ multi-agent pane, not a crippled feature of the agent.
 - [~] Collect registered software with `cau inventory --format json`. The
   public implementation includes dpkg, pacman, system RPM, Windows machine
   uninstall records, and macOS installer receipts and shared app bundles.
-  Each provider reports scope, observation time and coverage. Verify a benign
-  install, upgrade and removal on each target before claiming support.
+  Each provider reports scope, observation time and coverage. The desktop
+  installer tests check reported versions through install, upgrade and
+  removal. Verify those checks on native hosts and cover Linux providers.
 - [~] Assess updates with `cau patches --format json`. APT uses cached local
   indexes and native package selection. Windows reads cached Windows Update
-  observations. macOS reports the installed build. Extend patch applicability
-  and restart providers as native evidence becomes available.
+  observations. macOS reports the installed build offline and can list offered
+  updates through an explicit online Software Update query. Verify results on
+  native hosts and extend restart evidence.
 - [x] Report the platform capability surface with `cau capabilities
   --format json`. The result distinguishes available platform implementations
   from missing integrations and marks available providers as unprobed.
@@ -57,20 +59,41 @@ multi-agent pane, not a crippled feature of the agent.
   optional local drift report with a verified baseline, current boot and
   bounded observation age. Compare coverage and alert counts before using
   those observations in managed reports.
-- [ ] Complete native package, install, upgrade and service tests for Linux,
-  Windows and macOS. Verify rules discovery, scan, quarantine and restore
-  from installed paths. Publish signed artifacts for verified targets.
+- [~] Native CI builds Windows x64 and ARM64 and macOS Intel and Apple Silicon
+  archives and exercises the extracted rules, scanner and vault. The desktop jobs
+  exercise service registration, start and stop. The installer jobs cover
+  PKG and MSI upgrade with log retention and uninstall. The unsigned
+  install, upgrade, removal and inventory checks passed on Intel and Apple
+  Silicon macOS and Windows x64 and ARM64. Verify signed installers.
 - [~] Public release publication requires a valid manifest signature and
   matching asset digests. The signing step runs after a separate read-only
   build. Verify the configured release environment and signed native
   installers in hosted CI before promotion.
-- [ ] Extend endpoint controls with DNS policy and resolver health, bounded
+- [~] Compare configured resolver addresses on Linux, Windows and macOS with
+  `cau net dns`. Extend endpoint controls with DNS policy enforcement and resolver health, bounded
   ransomware behavior detection, auditable application control, firewall
   health and reversible isolation. Prove observation and graceful degradation
   on each platform before promoting prevention.
-- [ ] Add local posture and approved, typed operations for platform updates,
-  disk encryption, privilege, device control and recovery. Report the local
-  outcome and observed coverage. Keep standalone operations usable offline.
+- [~] Feed native file changes into `cau defend` with Linux inotify,
+  macOS FSEvents and Windows directory notifications. Verify loss, renames,
+  startup sweeps and shutdown on both desktop systems.
+- [~] Collect desktop process, startup and connection evidence through
+  `cau ps`, `cau persist`, `cau net` and `cau defend`. The native tests
+  check visibility of a local process and a loopback listener. Windows and
+  macOS support explicit process termination with handle-bound identity
+  checks. Native macOS termination needs verification with a process that
+  grants task control access.
+- [~] Windows interval scanning and the opt-in service use expiring,
+  session-owned Windows Filtering Platform filters. Native CI exercises
+  IPv4 and IPv6 filter creation, expiry and cleanup. macOS interval scanning
+  and the opt-in service use a launchd broker with an expiring PF anchor.
+  Both macOS architectures passed native installation and cleanup of IPv4
+  and IPv6 rules in an isolated PF anchor.
+- [~] Report Windows Firewall, BitLocker, macOS application firewall and
+  FileVault settings through `cau posture`. Add approved, typed operations for
+  platform updates, disk encryption, privilege, device control and recovery.
+  Report the local outcome and observed coverage. Keep standalone operations
+  usable offline.
 - [~] Use versioned evidence contracts for managed integrations. The
   standalone inventory and patch outputs feed the pilot's private device
   report. Signed fleet policy assignment, rollouts and managed packaging

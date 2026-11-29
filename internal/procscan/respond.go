@@ -99,6 +99,9 @@ type RespondOptions struct {
 // and why. It never touches PID 1, itself, or its own ancestors: stopping the
 // shell or supervisor that is running the responder would end the response.
 func Respond(res *Result, opts RespondOptions) []Response {
+	if res.Source != "" {
+		return respondDesktop(res, opts)
+	}
 	root := Options{ProcRoot: opts.ProcRoot}.procRoot()
 	send := opts.signal
 	if send == nil {
@@ -127,6 +130,35 @@ func Respond(res *Result, opts RespondOptions) []Response {
 			}
 		}
 		out = append(out, r)
+	}
+	return out
+}
+
+func respondDesktop(res *Result, opts RespondOptions) []Response {
+	protected, complete := desktopAncestors(res.nativeParents, res.nativeCreatedAt, os.Getpid())
+	var out []Response
+	for _, p := range res.Flagged {
+		response := Response{PID: p.PID, Comm: p.Comm, Action: opts.Action}
+		switch {
+		case (res.Source != "windows-cim-process" && res.Source != "macos-ps") || opts.Action != ActionKill:
+			response.Reason = "the desktop provider cannot apply this process action"
+		case !Confirmed(p, opts.MinScore):
+			response.Reason = "process findings did not meet the response threshold"
+		case p.PID <= 4 || protected[p.PID]:
+			response.Reason = "process is the responder or one of its visible ancestors"
+		case !complete && evidenceKinds(p) < 2:
+			// Without the whole chain the responder cannot rule out that this
+			// process is something it depends on, so one kind of evidence is
+			// not enough to act on alone.
+			response.Reason = "responder ancestry is not fully visible, so a kill needs two independent kinds of malicious evidence"
+		default:
+			if err := terminateDesktop(p); err != nil {
+				response.Reason = err.Error()
+			} else {
+				response.Applied = true
+			}
+		}
+		out = append(out, response)
 	}
 	return out
 }

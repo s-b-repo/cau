@@ -1,6 +1,20 @@
 # Audit findings
 
-Static source audit of the current worktree. Findings are ordered by severity. No implementation files were changed and no tests were run.
+The findings below describe the original static audit snapshot and are ordered
+by severity.
+
+## Follow-up verification
+
+- Linux quarantine pins the source directory and moves the entry into private
+  staging before verifying and deleting it. Regression tests cover source
+  replacement, rollback when the source name is free, and preservation when
+  the name has been reused. [Implementation](internal/quarantine/source_linux.go), [Regression tests](internal/quarantine/source_linux_test.go)
+- TAXII persists a continuation at a page boundary and advances the timestamp
+  after the last page. The CLI test exercises both runs and verifies the
+  resulting signature database. [Implementation](internal/intake/taxii.go), [CLI regression test](cmd_intake_test.go)
+- Process scan reports truncated command-line feed matching. Remote
+  evidence expiry also invalidates network findings derived from the stale
+  watchlist. [Process scan](internal/procscan/procscan.go), [Expiry regression test](cmd_defend_expiry_test.go)
 
 ## P1 — High
 

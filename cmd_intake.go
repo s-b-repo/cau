@@ -119,7 +119,7 @@ func cmdIntake(args []string, stdout, stderr io.Writer) int {
 			if cursor, err = intake.LoadTAXIIState(*taxiiState, *taxii); err != nil {
 				return fail(stderr, report.ExitRunFailed, "%v", err)
 			}
-			opts.AddedAfter = cursor.AddedAfter
+			opts.AddedAfter, opts.Next, opts.LatestSeen = cursor.AddedAfter, cursor.Next, cursor.LatestSeen
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
@@ -133,10 +133,18 @@ func cmdIntake(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stderr, "[*] TAXII: %d object(s) in %d page(s), %s\n", len(res.Objects), res.Pages, since)
 		if res.Truncated {
-			fmt.Fprintln(stderr, "[WARN] TAXII: the poll hit its page or object bound with more on the server; run again to continue (the cursor was not advanced, so the objects left behind are asked for again)")
+			fmt.Fprintln(stderr, "[WARN] TAXII: the poll reached a bound. With --taxii-state, the next committed poll resumes from the next unread page.")
 		}
-		if *taxiiState != "" && res.LastAdded != "" {
-			cursor.AddedAfter, saveCursor = res.LastAdded, true
+		if *taxiiState != "" {
+			saveCursor = res.Truncated || cursor.Next != "" || res.LastAdded != ""
+			if res.Truncated {
+				cursor.Next, cursor.LatestSeen = res.Next, res.LatestSeen
+			} else {
+				cursor.Next, cursor.LatestSeen = "", ""
+				if res.LastAdded != "" {
+					cursor.AddedAfter = res.LastAdded
+				}
+			}
 		}
 		data = res.Bundle()
 	case *url != "":
@@ -218,7 +226,7 @@ func cmdIntake(args []string, stdout, stderr io.Writer) int {
 		if err := writeProvenance(res); err != nil {
 			return fail(stderr, report.ExitRunFailed, "nothing written, the provenance record was not either: %v", err)
 		}
-		if err := os.WriteFile(*output, rendered, 0o644); err != nil {
+		if err := writeIntakeOutput(*output, rendered); err != nil {
 			return fail(stderr, report.ExitRunFailed, "writing %s: %v", *output, err)
 		}
 		fmt.Fprintf(stdout, "[+] wrote %d new signature(s) to %s (%d already present)\n", res.Added, *output, res.Skipped)
@@ -242,13 +250,38 @@ func cmdIntake(args []string, stdout, stderr io.Writer) int {
 // appendFile appends data to path, creating it owner-readable only: a
 // provenance log names intel sources, which is not for every local user.
 func appendFile(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600) // audit:ok explicit provenance path; writeIntakeFile takes ownership and checks Close
 	if err != nil {
 		return err
 	}
+	return writeIntakeFile(f, data)
+}
+
+func writeIntakeOutput(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644) // audit:ok explicit --output path; writeIntakeFile takes ownership and checks Close
+	if err != nil {
+		return err
+	}
+	return writeIntakeFile(f, data)
+}
+
+// A cursor can advance only after the signatures and any provenance have
+// reached the file backing store.
+func writeIntakeFile(f *os.File, data []byte) error {
 	if _, err := f.Write(data); err != nil {
 		f.Close()
 		return err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return err
+	}
+	if info.Mode().IsRegular() {
+		if err := f.Sync(); err != nil {
+			f.Close()
+			return err
+		}
 	}
 	return f.Close()
 }
@@ -256,27 +289,25 @@ func appendFile(path string, data []byte) error {
 // appendSignatures appends rendered lines to the database file, ensuring the
 // file ends with a newline first so a new entry never joins the last line.
 func appendSignatures(path string, rendered []byte) error {
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_RDWR|os.O_CREATE, 0o644) // audit:ok operator's signature database; writeIntakeFile checks Close and the defer covers earlier errors
 	if err != nil {
 		return fmt.Errorf("could not open %s for writing: %w", path, err)
 	}
 	defer f.Close()
-	if fi, serr := f.Stat(); serr == nil && fi.Size() > 0 {
-		buf := make([]byte, 1)
-		if r, rerr := os.Open(path); rerr == nil {
-			if _, rerr = r.ReadAt(buf, fi.Size()-1); rerr == nil && buf[0] != '\n' {
-				if _, werr := f.WriteString("\n"); werr != nil {
-					r.Close()
-					return werr
-				}
-			}
-			r.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("could not stat %s: %w", path, err)
+	}
+	if info.Size() > 0 {
+		var tail [1]byte
+		if _, err := f.ReadAt(tail[:], info.Size()-1); err != nil {
+			return fmt.Errorf("reading the last byte of %s: %w", path, err)
+		}
+		if tail[0] != '\n' {
+			rendered = append([]byte{'\n'}, rendered...)
 		}
 	}
-	if _, err := f.Write(rendered); err != nil {
-		return fmt.Errorf("writing to %s: %w", path, err)
-	}
-	if err := f.Close(); err != nil { // the deferred one is then a no-op
+	if err := writeIntakeFile(f, rendered); err != nil {
 		return fmt.Errorf("writing to %s: %w", path, err)
 	}
 	return nil

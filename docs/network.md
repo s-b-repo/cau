@@ -10,12 +10,51 @@ Three pieces, each usable on its own:
 | Piece | Package | What it is |
 |---|---|---|
 | Sensor | `internal/netscan` | a read-only scan of the host's network plane, attributed to processes and files |
-| Response | `internal/netblock` | reversible, expiring kernel drop rules in cau's own table |
+| Response | `internal/netblock` | reversible kernel drop rules through nftables or iptables on Linux, WFP on Windows, and PF on macOS |
 | Cross-domain intake | `internal/ingest` | telemetry from other hosts and sensors, joined on the peer address |
 
 `cau net` is the sensor and the response on the command line. `cau defend` runs
 the sensor as one more layer beside the process, file, persistence, kernel,
 canary and package layers, where the correlator joins all of them.
+
+On Windows, `cau net --respond block --interval 30s` keeps an active
+filtering session. `cau defend --netblock` enables the same backend.
+CAU checks the host's adapter, gateway and DNS addresses before each change.
+It owns a separate sublayer and adds the two filters for an address atomically.
+Each filter pair has an expiry. A failure while releasing an expired pair
+closes the session and releases all of its filters. Windows also cleans up a
+dynamic session after the owning process exits.
+[Windows Filtering Platform object management](https://learn.microsoft.com/en-us/windows/win32/fwp/object-management)
+
+### macOS PF
+
+In your site's active PF ruleset, place the following filter anchor before
+any earlier quick rules that would accept traffic you want CAU to inspect.
+Validate and load the ruleset through your existing firewall policy, with
+PF enabled.
+
+```pf
+anchor "org.cau.peer-blocks" quick
+```
+
+Install the supplied firewall service from the CAU package directory and
+start it through launchd.
+
+```sh
+sudo install -o root -g wheel -m 0644 \
+  "/Library/Application Support/CAU/org.cau.peer-blocks.plist" \
+  /Library/LaunchDaemons/org.cau.peer-blocks.plist
+sudo launchctl bootstrap system /Library/LaunchDaemons/org.cau.peer-blocks.plist
+sudo "/Library/Application Support/CAU/cau" net --respond block --interval 30s --block-ttl 15m
+```
+
+The root-only broker accepts one active session, including from
+`cau defend --netblock` when response is enabled. It checks local interface,
+gateway, and resolver addresses, and manages IPv4 and IPv6 rules in the
+CAU anchor. Blocks expire after the configured lifetime, up to 24 hours,
+and the broker clears the anchor when the session ends or the broker
+restarts. Existing PF connection state may continue until it expires.
+Stop the active CAU session before unloading the broker.
 
 ## The sensor
 
@@ -150,7 +189,7 @@ The record is in memory only, bounded (4096 peer pairs, a 2 h window), and lost
 on restart — the analytics go quiet and rebuild rather than persisting state
 that could be tampered with.
 
-## Response: what blocking is and is not
+## Linux firewall response
 
 `internal/netblock` asks the kernel to drop traffic to and from an address.
 

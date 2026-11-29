@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestEngineSinglePassMatchesSeparateDetectors(t *testing.T) {
@@ -76,6 +77,24 @@ func TestEngineLargeFileIsStreamed(t *testing.T) {
 	if !strings.Contains(h.Skipped, "in-memory limit") {
 		t.Errorf("skip reason = %q", h.Skipped)
 	}
+}
+
+func TestEngineScansVirtualFilePastInMemoryLimit(t *testing.T) {
+	const path = "/proc/version"
+	if st, err := os.Stat(path); err != nil || st.Size() != 0 {
+		t.Skip("requires a zero-size Linux procfs file")
+	}
+	const rule = `rule virtual_file { strings: $header = "Linux version" condition: $header at 0 }`
+	ys, _, err := LoadYaraRuleFiles([]RuleSource{{Text: rule}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ys.Close()
+	res, _ := (&Engine{Yara: ys, MaxInMemory: 4}).ScanFile(path)
+	if res.Error != nil || res.Verdict != VerdictMalicious || res.Size <= 4 {
+		t.Fatalf("virtual file scan returned %+v", res)
+	}
+	findMatch(t, res.YaraMatches, "virtual_file")
 }
 
 func TestEngineScanDirectoryIsDeterministicAndConcurrent(t *testing.T) {
@@ -340,10 +359,7 @@ func TestIncompleteYaraPassIsNotACleanVerdict(t *testing.T) {
 	}
 }
 
-// Above the in-memory limit the digests come from one open of the path and
-// YARA's matches from a later one. A file replaced in between must be reported
-// as an incomplete scan, never as coherent evidence about one version.
-func TestFileReplacedBetweenHashAndYaraIsFlagged(t *testing.T) {
+func TestStreamedScanRejectsEvidenceWhenSourceChanges(t *testing.T) {
 	const needle = "CAU_SWAP_NEEDLE"
 	ys, _, err := LoadYaraRuleFiles([]RuleSource{{
 		Text: "rule swap_probe { strings: $n = \"" + needle + "\" condition: $n }",
@@ -354,6 +370,7 @@ func TestFileReplacedBetweenHashAndYaraIsFlagged(t *testing.T) {
 	defer ys.Close()
 
 	original := bytes.Repeat([]byte{0x20}, 8192)
+	copy(original[5000:], needle)
 	want := hashBytes(original)
 	path := writeTempFile(t, "streamed.bin", original)
 
@@ -363,28 +380,117 @@ func TestFileReplacedBetweenHashAndYaraIsFlagged(t *testing.T) {
 		if name != "yara" || swapped {
 			return
 		}
-		// The write happens on the detector goroutine, so the error is only
-		// visible here; a temp-directory write is not the thing under test.
 		swapped = true
-		_ = os.WriteFile(path, append(bytes.Repeat([]byte{0x20}, 4096), needle...), 0o644)
+		if err := os.WriteFile(path, []byte("rewritten file"), 0o644); err != nil {
+			t.Error(err)
+		}
 	}
 	res, _ := e.ScanFile(path)
 	if !swapped {
 		t.Fatal("the swap never happened, so this proves nothing")
 	}
 
-	// The digests kept their version, which is exactly the mixing to prevent.
 	if res.SHA256 != want.sha256 || res.MD5 != want.md5 {
 		t.Errorf("hashes drifted from the version that was read first")
 	}
 	if res.Verdict != VerdictError || res.Error == nil {
-		t.Fatalf("verdict %v, err %v: hashes and matches may describe different versions", res.Verdict, res.Error)
+		t.Fatalf("changed source produced verdict %v, error %v", res.Verdict, res.Error)
 	}
 	if !strings.Contains(strings.Join(res.Warnings, "\n"), "changed while it was scanned") {
 		t.Fatalf("the report has to say what happened: %v", res.Warnings)
 	}
-	// YARA read the second version, so its matches are kept rather than dropped.
-	if got := ruleNames(res.YaraMatches); len(got) != 1 || got[0] != "swap_probe" {
-		t.Fatalf("YARA matches = %v, want swap_probe (the match must not be dropped)", got)
+	if len(res.YaraMatches) != 0 {
+		t.Fatalf("unstable file returned YARA evidence: %v", ruleNames(res.YaraMatches))
+	}
+}
+
+// Metadata is not content. A large file that keeps changing its own mode (or
+// any other ctime/mtime-only change) mid-scan must keep its verdict and its
+// evidence; otherwise an implant padded past the in-memory limit could chmod
+// itself in a loop and never be detected.
+func TestStreamedScanKeepsEvidenceOnMetadataChange(t *testing.T) {
+	const needle = "CAU_CHMOD_NEEDLE"
+	ys, _, err := LoadYaraRuleFiles([]RuleSource{{
+		Text: "rule chmod_probe { strings: $n = \"" + needle + "\" condition: $n }",
+	}}, WithWarnFunc(func(string, ...interface{}) {}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ys.Close()
+
+	body := bytes.Repeat([]byte{0x20}, 8192)
+	copy(body[5000:], needle)
+	path := writeTempFile(t, "streamed.bin", body)
+
+	e := &Engine{Yara: ys, MaxInMemory: 4096}
+	touched := 0
+	e.beforeDetector = func(string) {
+		touched++
+		mode := os.FileMode(0o600)
+		if touched%2 == 0 {
+			mode = 0o640
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			t.Error(err)
+		}
+		later := time.Now().Add(time.Duration(touched) * time.Hour)
+		if err := os.Chtimes(path, later, later); err != nil {
+			t.Error(err)
+		}
+	}
+	res, _ := e.ScanFile(path)
+	if touched == 0 {
+		t.Fatal("no metadata change happened, so this proves nothing")
+	}
+	if res.Error != nil || res.Verdict != VerdictMalicious || len(res.YaraMatches) == 0 {
+		t.Fatalf("metadata-only change cost the evidence: verdict %v, error %v, matches %v", res.Verdict, res.Error, ruleNames(res.YaraMatches))
+	}
+}
+
+// A real content change during a streamed scan makes the report an error, but
+// what was already found stays: a file that rewrites itself must not be able
+// to erase the hash match its earlier bytes produced.
+func TestStreamedScanKeepsEvidenceWhenContentChanges(t *testing.T) {
+	body := bytes.Repeat([]byte{0x20}, 8192)
+	copy(body[5000:], "CAU_HASH_SWAP")
+	path := writeTempFile(t, "streamed.bin", body)
+	db := NewSignatureDB()
+	if err := db.Add(Signature{HashType: "SHA256", Hash: hashBytes(body).sha256, ThreatName: "Test.SelfRewriting"}); err != nil {
+		t.Fatal(err)
+	}
+	ys, _, err := LoadYaraRuleFiles([]RuleSource{{Text: "rule never_matches { condition: false }"}},
+		WithWarnFunc(func(string, ...interface{}) {}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ys.Close()
+
+	e := &Engine{DB: db, Yara: ys, MaxInMemory: 4096}
+	rewrote := false
+	e.beforeDetector = func(name string) {
+		if name != "yara" || rewrote {
+			return
+		}
+		rewrote = true
+		// Same size, different bytes: only the re-hash can see this.
+		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer f.Close()
+		if _, err := f.WriteAt(bytes.Repeat([]byte{0x21}, len(body)), 0); err != nil {
+			t.Error(err)
+		}
+	}
+	res, _ := e.ScanFile(path)
+	if !rewrote {
+		t.Fatal("the rewrite never happened, so this proves nothing")
+	}
+	if res.Verdict != VerdictError || res.Error == nil {
+		t.Fatalf("content change not reported: verdict %v, error %v", res.Verdict, res.Error)
+	}
+	if !res.Detected || res.ThreatName != "Test.SelfRewriting" {
+		t.Fatalf("the hash match found before the rewrite was dropped: detected %v, threat %q", res.Detected, res.ThreatName)
 	}
 }

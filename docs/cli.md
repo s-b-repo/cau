@@ -9,6 +9,8 @@ cau defend    [flags]                chain every layer: incidents, real-time fil
 cau installed [flags]                audit already-installed packages' maintainer scripts
 cau inventory [flags]                list registered system software and collection coverage
 cau patches   [flags]                assess cached OS update and restart readiness
+cau posture   [flags]                read firewall and disk encryption settings
+cau notify    [flags]                show cau defend incidents as desktop notifications
 cau capabilities [flags]             report platform capability providers and support
 cau firmware  [flags] <image>        parse a UEFI firmware image: inventory, FV integrity, rules
 cau boot-scan [flags]                read the boot chain, read-only: MBR/GPT, the ESP, Secure Boot, firmware tables
@@ -341,16 +343,28 @@ sudo cau defend --respond stop --quarantine --block-exe \
 **Proactive.** A dropped script is flagged a few milliseconds after it lands, and a
 persistence entry that runs it confirms the incident tens of milliseconds later. A
 real binary takes as long as its scan, about 0.3 s for 1.4 MB on a quiet host: see
-[the measurements](../README.md#measured-not-asserted). Files are watched with inotify under the places attacks land
+the Linux measurements. Linux uses inotify under the places attacks land
 (`/tmp`, `/var/tmp`, `/dev/shm`, `/var/www`, `/srv`) and persist (cron, systemd
 units, profile, udev, MOTD, APT, sudoers, PAM and root's SSH directories), with
 `--watch` to replace that list. A file is scanned as soon as it lands and correlated
 against what the other layers last reported; a change to a persistence directory
 runs the audit immediately, and so does a newly flagged file, because the entry that
 restarts it may sit somewhere no watch covers. A file that gets `chmod +x` later is
-scanned again. What is already there is swept at startup, and after the kernel
-reports lost events. Symlinks are not followed. Reaching the 8,192-directory limit is
-reported.
+scanned again. Linux reports coverage gaps at its 8,192-directory limit.
+[Measured file and persistence detection](../README.md#measured-not-asserted)
+
+macOS uses FSEvents for shared temporary and LaunchAgents/LaunchDaemons
+directories and the current user's Downloads and LaunchAgents. Windows
+uses ReadDirectoryChangesW for the current user's temporary and Downloads
+directories and the available user and machine Startup directories.
+`--watch` replaces the default roots. Both providers subscribe to descendants
+recursively and report gaps when their 128-root limit is reached. Startup,
+notification loss and a directory moved into scope trigger sweeps. The desktop
+agent collects process, startup and connection evidence at each interval.
+Changes in watched startup directories also wake the startup audit. Windows
+and macOS can terminate confirmed processes when explicitly configured and
+when the OS grants access. Windows also supports temporary firewall filters.
+Linux supplies kernel response.
 
 Flagged files are remembered, because otherwise an attacker could beat correlation
 by waiting: a file dropped now joins the process that runs it an hour later, and the
@@ -387,7 +401,7 @@ response is always finished first. A file over 1 GiB is not read at all,
 because hashing streams to the end and a sparse file is any size for free. It raises
 a `file.too-large` alert instead, and is never quarantined for that alone. The
 watched trees are also swept every five minutes, which is what finds a file nothing
-reported: no inotify, or a directory past the watch limit.
+reported, including gaps when a watcher is unavailable or reaches its limit.
 
 **A crash is news.** A detector that panics on a file runs once more, and the other
 detectors are not affected. The panic is reported whether or not the retry worked,
@@ -655,11 +669,17 @@ process and can tear a line.
 
 ## cau persist
 
-Audits a Linux host for persistence (`internal/persist`): what will run after
-the next reboot or login, and the accounts and privileges that let an attacker
-back in. Read-only: it never edits a file, because the line it would remove may
-be the only evidence, and a machine-edited PAM or sudoers file can lock the
-operator out.
+Audits startup entries that run at reboot or login. macOS reads shared and
+current-account LaunchAgents and shared LaunchDaemons. Windows reads Run
+and RunOnce in both machine and current-account registry views, service
+commands, and scheduled task executable actions. Use `--all` to include
+lower-confidence observations.
+[Apple launchd documentation](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)
+[Windows Run and RunOnce documentation](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys)
+[Windows scheduled task documentation](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/get-scheduledtask)
+
+The Linux audit also reads accounts and privilege configuration. The checks
+listed below describe the Linux provider and the filesystem image mode.
 
 ```
 sudo cau persist                 # audit this host
@@ -691,21 +711,61 @@ cau persist --format json
 | `persist.caps.*` | root-equivalent file capabilities on interpreters | T1548.001 |
 | `persist.pam.*` | `auth sufficient pam_permit.so`; `pam_exec` from writable paths | T1556.003 |
 | `persist.suid.writable-dir` | set-uid programs in `/tmp`, `/var/tmp`, `/dev/shm` | T1548.001 |
+| `persist.android.*` | on Android: accessibility services and notification listeners granted to third-party apps, scored by where the app came from (an app store, or sideloaded: 9 and 8); sideloaded apps without a grant (observation) | T1516, T1517, T1476 |
+| `persist.plasma-session.*` | KDE Plasma login and logout scripts (`plasma-workspace/env` and `shutdown`, system and per user; Plasma 5 `autostart-scripts`); exported `LD_PRELOAD`; any such script (observation) | T1037, T1574.006 |
+| `persist.konsole-profile.*` | the `Command=` each Konsole profile starts in every new terminal | T1546.004 |
+| `persist.service-menu.*` | `Exec=` of user and `/usr/local` Dolphin/KIO service menus | T1546 |
+| `persist.dbus-activation.*` | `Exec=` of user and `/usr/local` session-bus activation files; a file claiming a bus name that brokers secrets, portals, polkit or the screen lock (`sensitive-name`) | T1546, T1555 |
+| `persist.plasma-package.*` | scripts in the user's Plasma widgets, global themes and KWin scripts; recursive deletes of home or `/` from a package that runs commands; widgets using the executable engine (observation) | T1546, T1485 |
 
 Autostart entries score on the same hostile-command recognisers as the package
 scanner, or on running from a world-writable or hidden location. Symlinks are
 not followed, so a root audit cannot be steered into quoting `/etc/shadow`. A link
 is judged by where it points instead, without opening the target, and one into a
 system tree is taken at face value: packages create them by the hundred.
+The Plasma package walk goes further and refuses a link anywhere between the
+home directory and the file, because those trees belong to the user.
 Run as root: without it `/etc/shadow`, other users' homes and their crontabs are
 skipped. Exit codes: 0 clean, 1 detections, 4 usage.
 
 ## cau ps
 
-A point-in-time threat scan of the **live process table**, read entirely from
-`/proc` (`internal/procscan`). The scan itself is **read-only**; only `--respond`
-ever touches a process. It complements the file scanner: a dropper that already decoded and executed in memory leaves nothing on disk for
-`cau scan`, but its process is still running.
+On macOS and Windows, the process scan checks visible command lines against
+CAU detections and the optional threat-intelligence feed. It includes
+executable paths when available. JSON identifies the provider and indicates
+when command lines were unavailable. Windows and macOS support explicit
+`--respond kill` for confirmed processes with a verified creation time and
+image. Windows uses a process handle. macOS requires the OS to grant task
+control access. The response reports access denied when that right is
+unavailable. Linux inspects process state from `/proc` and supports stop and
+kill.
+
+On Windows and macOS the image path is judged too: a system process name
+(`svchost.exe`, `lsass.exe`, `launchd`, `WindowServer`) running from outside
+its system folder, and a name one keystroke from one (`scvhost.exe`), are
+`procscan.masquerade.*` findings; an image in a temporary or shared writable
+folder (`AppData\Local\Temp`, `Users\Public`, `/tmp`, `/Users/Shared`) is
+`procscan.desktop.staging-image`, which scores 3 and only corroborates.
+
+A desktop kill never touches the responder or any ancestor it can see, and a
+"parent" created after its child is a reused PID that gets no protection.
+When the responder's ancestry cannot be traced to the root, which is always
+the case for a Windows service, a kill needs two independent kinds of
+malicious evidence (the command line, a threat-intel match, a masqueraded
+image, a staging-folder image); with the whole chain visible, one conclusive
+finding is enough. Operating-system images stay protected by location
+(`C:\Windows` apart from its user-writable folders; `/System`,
+`/usr/libexec`, `/usr/sbin`, `/sbin` and `/usr/lib` on macOS), except the
+script hosts and proxies attackers run code through: PowerShell, `cmd`,
+`mshta`, `rundll32`, `regsvr32` and other LOLBAS binaries on Windows, and the
+shells and interpreters in `/bin`, `/usr/bin` and Homebrew on macOS.
+
+On Android, `cau ps` reads `/proc` like Linux and `--respond stop|kill` uses
+signals. Android shows an app only its own processes, so a scan from an app
+sandbox such as Termux is marked partial; run it from `adb shell` or as root
+to see the rest.
+[Windows process fields](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-process)
+[macOS task access](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.debugger)
 
 ```
 cau ps                       # scan every process, text report
@@ -796,11 +856,32 @@ Exit codes: `0` nothing flagged, `1` one or more processes flagged, `4` usage.
 
 ## cau net
 
-A point-in-time threat scan of the **network plane**, read entirely from `/proc`
-and `/etc` (`internal/netscan`), plus the blocker that acts on it
-(`internal/netblock`). The scan is **read-only**: it opens no socket, sends no
-probe and captures no packets. See [network.md](network.md) for the design, the
-full class list and the response policy.
+On macOS and Windows, the network scan reads visible TCP and UDP endpoints
+and process owners. Findings include known-bad peers, listener indicators,
+and connection patterns. macOS visibility depends on the caller's access
+to processes. Windows UDP coverage consists of local endpoints. The scan
+sends no probes.
+[Windows TCP connection fields](https://learn.microsoft.com/powershell/module/nettcpip/get-nettcpconnection)
+[lsof field output](https://github.com/lsof-org/lsof/blob/master/docs/manpage.md)
+
+Linux adds resolver and neighbor evidence. Windows and macOS can block
+confirmed peers while running an interval scan or an explicitly configured
+`cau defend` service. On macOS, configure the PF anchor and enable the
+launchd firewall broker first.
+[macOS PF setup](network.md#macos-pf)
+[Network design](network.md)
+
+```powershell
+.\cau.exe net --respond block --interval 30s --block-ttl 15m
+.\cau.exe defend --netblock --block-ttl 15m
+```
+
+Windows uses temporary inbound and outbound filters. Positive lifetimes
+are required. Repeated detections renew a peer's lifetime. Stopping the owning
+CAU process releases its filters. A Windows administrator must grant
+filtering-platform access. The manual block management subcommands act on
+Linux firewalls.
+[Windows Filtering Platform object management](https://learn.microsoft.com/en-us/windows/win32/fwp/object-management)
 
 ```
 cau net                                       # one read of the network plane
@@ -816,7 +897,7 @@ sudo cau net unblock 203.0.113.9
 sudo cau net clear                            # remove every rule cau created
 ```
 
-Every socket the kernel holds is attributed to the process and the executable
+The Linux collector attributes sockets to the process and executable
 behind it, which is what makes a network finding something you can act on — and
 what lets the correlator join a connection to the file scanner's verdict on the
 same binary. Sockets are read **per network namespace**, so a container's
@@ -913,6 +994,13 @@ projection. The projection contains addresses. Per-interface routing,
 DNSSEC, and encrypted transports require their own observations.
 [systemd-resolved documentation](https://www.freedesktop.org/software/systemd/man/latest/systemd-resolved.service.html)
 
+On macOS, the client scope contains the addresses reported by `scutil --dns`,
+including scoped resolvers. On Windows, it contains DNS Client addresses on
+connected IP interfaces. Each is an aggregate of visible addresses. Routing,
+priority, and encryption require separate evidence.
+[Apple scutil manual](https://github.com/apple-oss-distributions/configd/blob/main/scutil.tproj/scutil.8)
+[Microsoft DNS Client documentation](https://learn.microsoft.com/en-us/powershell/module/dnsclient/get-dnsclientserveraddress)
+
 ```sh
 cau net dns --format json
 cau net dns --expect 192.0.2.53 --expect 2001:db8::53
@@ -920,7 +1008,7 @@ cau net dns --scope systemd-upstream --expect 192.0.2.53
 ```
 
 `--expect` compares an unordered address set from the selected source.
-`--scope` selects `client` (default) or `systemd-upstream`. JSON schema version
+`--scope` selects `client` (default) or Linux `systemd-upstream`. JSON schema version
 `"1"` includes observation time, source coverage and any missing or
 unexpected addresses. A partial source can identify an unexpected address.
 Establishing absence requires a complete source. Search and query names
@@ -1018,23 +1106,101 @@ cau patches --format json
   is the last successful search recorded by Automatic Updates and serves as a
   freshness indicator. A missing or older-than-seven-days timestamp makes an
   otherwise successful cached search `partial`.
+- On macOS, `--online` explicitly queries Software Update for offered updates.
+  Each result includes the native label, candidate version, and a
+  `requires_restart` field when Software Update advertises that requirement.
+  The query lists updates without installing them.
 - `restart` is independent of the update assessment. A regular Linux
   `/run/reboot-required` marker reports `pending`. An absent or unverifiable
   marker leaves restart readiness `unknown`. Windows Update Agent can report
   `pending` or `not_pending` for updates. On macOS the local result records the
-  installed OS version and build when available. Pending updates and restart
-  state require their own source.
+  installed OS version and build when available. The host's restart state
+  remains `unknown` even when an offered update requires one after installation.
 
 `--format` accepts `text` (default) or `json`. Exit `0` means the update
 assessment completed, even if it lists updates. Exit `2` delivers an
 incomplete or unsupported result, `3` signals an output error, and `4`
 signals invalid usage.
 
+## cau posture
+
+```sh
+cau posture --format json
+```
+
+On Windows, this reads Domain, Private, and Public firewall profile settings
+from the active policy store and BitLocker protection and conversion state for
+the Windows system volume. On macOS, it reads the application firewall and
+FileVault protection. FileVault conversion is reported when the system exposes
+it. FileVault protection and hardware storage encryption are separate.
+On Linux, the firewall is the nftables input policy: it counts as enabled when
+an input base chain drops by default or ends in an unconditional drop or
+reject, and CAU's own `inet cau` block table is ignored. Listing the ruleset
+needs root, so without it the firewall is unavailable. When the legacy
+iptables filter is loaded and nftables shows no input filtering, the result is
+partial rather than disabled. Disk encryption follows the root filesystem's
+block device through its device-mapper, LVM and RAID layers in sysfs, and is
+encrypted only when every path to a physical device passes through a LUKS,
+plain, BitLocker, TrueCrypt or FileVault 2 dm-crypt mapping. dm-verity and
+dm-integrity are not encryption. Root on tmpfs, overlay or a network
+filesystem is unavailable. Android keeps the unsupported provider.
+[Windows Firewall profiles](https://learn.microsoft.com/en-us/powershell/module/netsecurity/get-netfirewallprofile)
+[BitLocker volume reporting](https://learn.microsoft.com/en-us/powershell/module/bitlocker/get-bitlockervolume)
+[Apple FileVault deployment](https://support.apple.com/guide/deployment/dep0a2cb7686/web)
+
+JSON schema version `"1"` reports observation time and coverage for each
+provider. Exit `0` means both providers returned their settings, including
+when protection is disabled. Exit `2` indicates incomplete or unsupported
+coverage, `3` signals an output error, and `4` signals invalid usage.
+
+## cau notify
+
+```sh
+cau notify                      # follow /var/log/cau/defend.jsonl in this desktop session
+cau notify --once --dry-run     # print what the log holds now, as notifications would show it
+```
+
+Shows `cau defend` incidents as desktop notifications through the freedesktop
+notification service on the session bus, which KDE Plasma, GNOME and most
+other desktops implement. It runs as the desktop user, reads the incident log
+and changes nothing. A confirmed incident is critical and stays until it is
+dismissed; a suspicious one uses the server's normal timeout. One incident is
+shown once, and again only when it becomes confirmed or its score rises by 5.
+Past `--max-per-minute` notifications, the rest are counted into one summary
+that updates in place at most every 10 seconds. A notification the bus could
+not take is kept (up to 32) and retried.
+
+Incident text can come from an attacker (a file name, a peer, a command line),
+so it is shown as text: markup is escaped when the server renders it,
+control characters become spaces, and the format characters that reorder or
+hide text, such as the right-to-left override that makes `invoice‮fdp.exe`
+read as `invoiceexe.pdf`, are shown as their code points. Notifications carry
+no actions, so a click runs nothing. The bus is spoken to directly; no helper
+program is run.
+
+`cau defend` writes the log as `0600 root:root`. `make install-kde` adds a
+`cau-alerts` group, a tmpfiles rule that makes the log `0640 root:cau-alerts`,
+a `cau-defend.service` drop-in that reapplies it at every start (log rotation
+restarts the unit), and an autostart entry that runs `cau notify` in each
+desktop session. Then add each user who should see alerts to the group and
+log in again:
+
+```sh
+sudo make install-kde
+sudo usermod -aG cau-alerts "$USER"
+```
+
+The log follows from its end, so earlier incidents are not replayed unless
+`--from-start` is given; rotation and truncation are followed, and a line over
+1 MiB is skipped. Exit codes: 0 stopped cleanly, 2 the log or the session bus
+could not be used, 3 output error, 4 usage.
+
 ## cau capabilities
 
 List the platform providers for scanning, live file watching, quarantine and
-restore, software inventory, patch assessment, service health, and kernel
-integrity.
+restore, software inventory, patch assessment, resolver configuration,
+endpoint posture, service health, kernel integrity, process and persistence
+collection, and network detection and response.
 
 ```sh
 cau capabilities
@@ -1573,6 +1739,13 @@ recorded original path, or to `--to`, refusing to clobber an existing file
 unless `--force`. The store defaults to `$CAU_QUARANTINE_DIR`, else
 `$XDG_DATA_HOME/cau/quarantine`, else `~/.local/share/cau/quarantine`.
 
+On Linux and macOS, removing the original uses a private staging directory
+beside the source. CAU verifies the staged file before deletion. If the source
+changed and its name was reused before rollback, CAU preserves the staged file
+and prints its recovery path. On Windows, CAU verifies and removes through the
+original file handle. When the operating system or filesystem cannot perform
+safe removal, CAU retains the vault copy and reports the removal failure.
+
 The mask is reversible obfuscation for safety, not encryption for secrecy —
 the key is stored with the entry. Exit codes: 0 ok, 1 integrity failure, 3
 failed, 4 usage.
@@ -1779,9 +1952,11 @@ new), 3 failed, 4 usage.
 
 `--taxii` polls a **TAXII 2.1 collection** (`…/collections/<id>/`) for STIX
 objects, following the server's pagination, and feeds them to the STIX parser.
-`--taxii-state <file>` keeps the polling cursor (the server's
-`X-TAXII-Date-Added-Last`), so each run asks only for what was added since the
-last run that wrote; `--added-after` sets the cursor by hand. The
+`--taxii-state <file>` saves the server's pagination token when a bounded
+poll stops early, so the next committed poll starts at the first unread page.
+After all pages are ingested, the state advances to the latest
+`X-TAXII-Date-Added-Last` timestamp. `--added-after` sets the timestamp
+manually. The
 `Authorization` header value comes from the environment variable named by
 `--auth-env` (default `CAU_INTAKE_AUTH`). The collection must be `https://`
 unless `--allow-http` is given, a redirect to another host is refused, and the

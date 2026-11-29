@@ -172,4 +172,28 @@ fi
 printf '%s\n' "$out" | grep -Fq 'release signing requires the signing key and its trusted public key'
 [ ! -e "$work/unsigned-dist/SHA256SUMS" ]
 
+printf 'source fixture\n' > "$work/unsigned-dist/cau-1.2.3.tar.gz"
+printf 'Intel fixture\n' > "$work/unsigned-dist/cau-1.2.3-darwin-amd64.tar.gz"
+printf 'Apple Silicon fixture\n' > "$work/unsigned-dist/cau-1.2.3-darwin-arm64.tar.gz"
+if out=$(CAU_RELEASE_SIGNING_KEY=fixture CAU_RELEASE_PUBLIC_KEY=fixture \
+    bash "$scripts/sign-release.sh" 1.2.3 "$work/unsigned-dist" 2>&1); then
+    echo 'release signing accepted a missing Windows archive' >&2
+    exit 1
+fi
+printf '%s\n' "$out" | grep -Fq 'required release asset missing or invalid: cau-1.2.3-windows-amd64.zip'
+[ ! -e "$work/unsigned-dist/SHA256SUMS" ]
+
+printf 'Windows x64 fixture\n' > "$work/unsigned-dist/cau-1.2.3-windows-amd64.zip"
+for target in windows-arm64.zip darwin-amd64.pkg darwin-arm64.pkg windows-amd64.msi windows-arm64.msi; do
+    asset="cau-1.2.3-$target"
+    if out=$(CAU_RELEASE_SIGNING_KEY=fixture CAU_RELEASE_PUBLIC_KEY=fixture \
+        bash "$scripts/sign-release.sh" 1.2.3 "$work/unsigned-dist" 2>&1); then
+        echo "release signing accepted missing desktop asset $asset" >&2
+        exit 1
+    fi
+    printf '%s\n' "$out" | grep -Fq "required release asset missing or invalid: $asset"
+    [ ! -e "$work/unsigned-dist/SHA256SUMS" ]
+    printf 'desktop fixture\n' > "$work/unsigned-dist/$asset"
+done
+
 echo 'pipeline regressions: passed'

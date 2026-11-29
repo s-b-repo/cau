@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -47,5 +50,58 @@ func TestKernelCapabilityEvidenceRequiresCurrentVerifiedReport(t *testing.T) {
 				t.Fatalf("invalid report accepted: %+v, %q", evidence, reason)
 			}
 		})
+	}
+}
+
+// A report someone else could write must be refused before its contents are
+// judged: its fields, the boot id included, are all forgeable.
+func TestKernelReportMustBeProtected(t *testing.T) {
+	if _, err := os.Stat("/proc/sys/kernel/random/boot_id"); err != nil {
+		t.Skip("no Linux boot id")
+	}
+	dir := t.TempDir()
+	report := filepath.Join(dir, "drift.json")
+	if err := os.WriteFile(report, []byte(`{"schema_version":"1"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, setup := range map[string]func(t *testing.T) string{
+		"world-writable file": func(t *testing.T) string {
+			if err := os.Chmod(report, 0o666); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(report, 0o600) })
+			return report
+		},
+		"symlink": func(t *testing.T) string {
+			link := filepath.Join(dir, "link.json")
+			if err := os.Symlink(report, link); err != nil {
+				t.Fatal(err)
+			}
+			return link
+		},
+		"replaceable directory": func(t *testing.T) string {
+			open := filepath.Join(dir, "open")
+			if err := os.Mkdir(open, 0o777); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(open, 0o777); err != nil {
+				t.Fatal(err)
+			}
+			p := filepath.Join(open, "drift.json")
+			if err := os.WriteFile(p, []byte(`{}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return p
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			evidence, reason := readKernelReport(setup(t), time.Now())
+			if evidence != nil || !strings.Contains(reason, "not protected") {
+				t.Fatalf("unprotected report reached decoding: %+v, %q", evidence, reason)
+			}
+		})
+	}
+	if _, reason := readKernelReport(report, time.Now()); strings.Contains(reason, "not protected") {
+		t.Fatalf("a private report was refused as unprotected: %q", reason)
 	}
 }

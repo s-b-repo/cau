@@ -1,0 +1,15 @@
+# Dolphin / KIO service menu: right-click files or folders, "Scan with CAU".
+# Installed by `make install-kde` into $(PREFIX)/share/kio/servicemenus (KF6,
+# and KF5 from 5.85). KIO expands %F to absolute local paths, passed as
+# separate arguments with no shell, so a file name cannot become an option or a
+# command. The scan is read-only: nothing is quarantined from this menu.
+[Desktop Entry]
+Type=Service
+MimeType=all/allfiles;inode/directory;
+Actions=cauScan;
+X-KDE-Priority=TopLevel
+
+[Desktop Action cauScan]
+Name=Scan with CAU
+Icon=security-high
+Exec=konsole --hold -e cau scan %F

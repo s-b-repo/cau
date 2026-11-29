@@ -1,0 +1,4 @@
+# systemd-sysusers: the group whose members may read cau defend's incident log,
+# so `cau notify` can show incidents in their desktop session. Installed by
+# `make install-kde`; add users with `usermod -aG cau-alerts <user>`.
+g cau-alerts -

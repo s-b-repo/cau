@@ -9,6 +9,7 @@ import (
 
 	"github.com/s-b-repo/cau/internal/correlate"
 	"github.com/s-b-repo/cau/internal/ingest"
+	"github.com/s-b-repo/cau/internal/netscan"
 )
 
 // TestRemoteEvidenceExpires: an identification is a statement about an address
@@ -46,6 +47,16 @@ func TestRemoteEvidenceExpires(t *testing.T) {
 	now = now.Add(24*time.Hour + time.Minute)
 	if w := f.d.watchlist(); len(w) != 0 {
 		t.Fatalf("an identification past --ingest-max-age must be dropped, got %v", w)
+	}
+	// A newly observed local connection must not join stale evidence from
+	// the copy that ingest previously published for the correlator.
+	f.d.publish(viewNetwork, []correlate.Signal{
+		{Layer: correlate.LayerNetwork, Class: "local.connection", Score: 4, Peers: []string{"203.0.113.9"}},
+		{Layer: correlate.LayerNetwork, Class: netscan.ClassWatchlistEgress, Score: 6, Peers: []string{"203.0.113.9"}},
+	})
+	incidents, _ := f.d.join()
+	if len(incidents) != 1 || incidents[0].Confirmed || len(incidents[0].Signals) != 1 {
+		t.Fatalf("expired remote evidence still corroborated a local signal: %+v", incidents)
 	}
 	f.d.mu.Lock()
 	held := len(f.d.external)

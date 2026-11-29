@@ -19,7 +19,7 @@ _cau() {
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
     top="scan hash cluster add-hash add-fuzzy eval heldout rules coverage honesty
-quarantine canary peel evasion model firmware boot-scan hwid ps net persist defend installed inventory patches capabilities feed intake update selftest
+quarantine canary peel evasion model firmware boot-scan hwid ps net persist defend installed inventory patches posture notify capabilities feed intake update selftest
 verify-self bundle completion version help"
 
     # ── flags ────────────────────────────────────────────────────────────────
@@ -43,8 +43,14 @@ verify-self bundle completion version help"
 -sink-url -sink-format -sink-index -sink-auth-env -sink-ca -sink-insecure -sink-timeout
 -provenance -provenance-root"
                         ;;
-                    hash|inventory|patches)
+                    hash|inventory|posture)
                         flags="-format"
+                        ;;
+                    patches)
+                        flags="-format -online"
+                        ;;
+                    notify)
+                        flags="-log -from-start -min-score -max-per-minute -once -dry-run"
                         ;;
                     capabilities)
                         flags="-format -kernel-report"

@@ -45,6 +45,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -382,57 +383,78 @@ func fromPlain(data []byte, host string) ([]correlate.Signal, error) {
 // Reader reads new telemetry from a set of files or directories, remembering
 // where it got to in each. It is safe for concurrent use.
 type Reader struct {
-	opts    Options
-	mu      sync.Mutex
-	offsets map[string]int64
-	// ids remembers what each offset was taken from. Offsets are keyed by
-	// pathname, and a path is not a file: a rotation or a replacement puts
-	// different bytes under the same name, and only identity says whether the
-	// saved offset is past anything in what is there now.
-	ids map[string]fileID
+	opts     Options
+	mu       sync.Mutex
+	files    map[string]fileCursor
+	resumeAt string
 }
 
-// fileID is what a saved offset belongs to: the file itself — its device and
-// inode, compared through os.SameFile — and a digest of the bytes the offset
-// was taken past. Either changing means the path now holds something else: a
-// replacement under the same name, or the same file rewritten from its
-// beginning, and what is there now is read from the beginning whatever its
-// size. The size checks on their own catch only a file that shrank.
-type fileID struct {
-	info os.FileInfo
-	tail string
+type fileCursor struct {
+	info      os.FileInfo
+	offset    int64
+	tail      string
+	lineBytes int64
+	skipping  bool
+	pending   []correlate.Signal
 }
 
-// tailBytes is how much of the end of what was read is remembered. Enough that
-// a rewrite under the same name is seen, small enough to cost nothing per pass.
+// tailBytes is the size of the fingerprint window at the saved offset.
 const tailBytes = 512
 
 // NewReader returns a Reader that has seen nothing yet. Its first pass reads
-// each file from the beginning; every later pass reads only what was appended.
+// each file from the beginning; later passes continue at the saved offset.
 func NewReader(opts Options) *Reader {
-	return &Reader{opts: opts, offsets: map[string]int64{}, ids: map[string]fileID{}}
+	return &Reader{opts: opts, files: map[string]fileCursor{}}
 }
 
 // Collect reads what is new in each path and returns the signals found, with a
-// warning for every path that could not be read. Paths may be files or
-// directories; a directory contributes its .json, .jsonl and .log files, one
-// level deep.
-//
-// A pass produces at most MaxEvents signals. A file read up to that budget
-// leaves its offset at the last record actually emitted, so what the cap
-// dropped is read on the next pass rather than lost: the warning below promises
-// exactly that and has to be true.
+// warning for every path that could not be read. A directory contributes its
+// telemetry files one level deep. After hitting MaxEvents, start the next
+// collection with the next path so one busy sensor cannot starve the others.
 func (r *Reader) Collect(paths []string) ([]correlate.Signal, []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	var out []correlate.Signal
 	var warnings []string
+	files := expand(paths, &warnings)
+	// Some records produce more signals than fit in a pass. Keep delivering
+	// those already-read signals even if the source has since been rotated out
+	// of a requested directory.
+	var rotated []string
+	for path, cursor := range r.files {
+		if len(cursor.pending) == 0 || slices.Contains(files, path) {
+			continue
+		}
+		for _, root := range paths {
+			if root == path || filepath.Clean(root) == filepath.Dir(path) {
+				rotated = append(rotated, path)
+				break
+			}
+		}
+	}
+	sort.Strings(rotated)
+	files = append(files, rotated...)
+	start := 0
+	for i, path := range files {
+		if path == r.resumeAt {
+			start = i
+			break
+		}
+	}
+	r.resumeAt = ""
 	limit := r.opts.maxEvents()
-	for _, p := range expand(paths, &warnings) {
-		signals, warn, stopped := r.readFile(p, limit-len(out))
+	for n := range files {
+		i := (start + n) % len(files)
+		signals, warn, more := r.readFile(files[i], limit-len(out))
 		out = append(out, signals...)
 		warnings = append(warnings, warn...)
-		if stopped || len(out) >= limit {
-			warnings = append(warnings, fmt.Sprintf("ingest stopped at %d events this pass; the rest is read on the next one", limit))
-			return out, warnings
+		if len(out) == limit {
+			if more || n+1 < len(files) {
+				r.resumeAt = files[(i+1)%len(files)]
+				warnings = append(warnings, fmt.Sprintf("ingest stopped at %d events this pass; reading continues on later passes", limit))
+			}
+			break
 		}
 	}
 	return out, warnings
@@ -485,205 +507,137 @@ func expand(paths []string, warnings *[]string) []string {
 	return out
 }
 
-// readFile reads the part of one file that is new. budget is how many more
-// signals this pass may produce. It reports stopped=true when it left records
-// unread because the pass had spent its budget, so Collect says so out loud.
+// readFile reads the newly appended region of one file within this pass's
+// budgets. Its caller holds the reader lock from open through cursor update.
 func (r *Reader) readFile(path string, budget int) ([]correlate.Signal, []string, bool) {
-	// safefs opens with O_NONBLOCK and asks the open descriptor what it got, so
-	// a FIFO cannot hold this layer open for ever. That matters more here than
-	// anywhere else in the agent: an ingest directory is somewhere an operator
-	// points at another program's output, a named pipe is a plausible thing to
-	// find there, and a blocking open would hang the ingest layer, then
-	// shutdown, and then --once outright, because this layer runs first.
+	cursor := r.files[path]
+	n := min(budget, len(cursor.pending))
+	out := append([]correlate.Signal(nil), cursor.pending[:n]...)
+	clear(cursor.pending[:n])
+	cursor.pending = cursor.pending[n:]
+	if len(cursor.pending) == 0 {
+		cursor.pending = nil
+	}
+	defer func() { r.files[path] = cursor }()
+
+	// Finish delivering signals from the last complete record even if its
+	// source file was rotated between passes.
+	if len(out) == budget {
+		return out, nil, true
+	}
+
 	f, st, err := safefs.Open(path)
 	if err != nil {
-		return nil, []string{fmt.Sprintf("ingest %s: %v", path, err)}, false
+		return out, []string{fmt.Sprintf("ingest %s: %v", path, err)}, false
 	}
 	defer f.Close()
 
-	// The lock is held across the read, the parse and the offset write. Two
-	// concurrent Collect calls would otherwise both take the same saved offset
-	// and read the same region before either had advanced it, emitting every
-	// record in it twice.
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	offset := r.offsets[path]
-	// A file that shrank was rotated or replaced, so what is there now is new.
-	if st.Size() < offset {
-		offset = 0
+	if cursor.info == nil || !os.SameFile(cursor.info, st) || st.Size() < cursor.offset ||
+		(cursor.offset > 0 && (cursor.tail == "" || cursor.tail != tailDigest(f, cursor.offset))) {
+		cursor = fileCursor{}
 	}
-	// The path may hold a different file than the one this offset belongs to,
-	// or the same file rewritten from its beginning. Size alone cannot say so —
-	// a replacement at least as large as the offset would be read from the old
-	// offset and its beginning missed for ever — so identity and the bytes at
-	// the offset decide.
-	if prev, ok := r.ids[path]; ok && !sameFile(prev, f, st, offset) {
-		offset = 0
-	}
-	r.ids[path] = fileID{info: st, tail: tailDigest(f, offset)}
-	if st.Size() == offset {
-		return nil, nil, false
-	}
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return nil, []string{fmt.Sprintf("ingest %s: %v", path, err)}, false
+	available := st.Size() - cursor.offset
+	if available == 0 {
+		return out, nil, false
 	}
 
-	limit := r.opts.maxBytes()
 	opts := r.opts
 	if opts.Host == "" {
 		opts.Host = hostFromPath(path)
 	}
-	var out []correlate.Signal
+	window := min(available, opts.maxBytes())
+	reader := bufio.NewReaderSize(io.NewSectionReader(f, cursor.offset, window), 32<<10)
 	var warnings []string
-	// read is how much of the new region this pass has taken, complete how
-	// much of it may be remembered as read.
-	var read, complete int64
-	stopped := false
-	for !stopped && read < limit {
-		// A scanner ends for good when a record is over the line bound, so
-		// every round starts a fresh one and the oversized record is stepped
-		// over rather than left blocking the records after it.
-		sc := bufio.NewScanner(io.LimitReader(f, limit-read))
-		sc.Buffer(make([]byte, 0, 64<<10), maxLineBytes)
-		for sc.Scan() {
-			line := sc.Bytes()
-			read += int64(len(line)) + 1
-			// Only advance past a line that ended with a newline. A sensor
-			// that is mid-write would otherwise have its half-line consumed
-			// and lost.
-			ended := read <= limit && offset+read <= st.Size()
-			signals, err := ParseLine(line, opts)
-			if err != nil {
-				warnings = append(warnings, fmt.Sprintf("ingest %s: %v", path, err))
-				if ended {
-					complete = read
-				}
+	warn := func(format string, args ...any) {
+		warnings = append(warnings, fmt.Sprintf("ingest %s: %s", path, fmt.Sprintf(format, args...)))
+	}
+	for len(out) < budget {
+		chunk, err := reader.ReadSlice('\n')
+		if len(chunk) == 0 {
+			if err != nil && !errors.Is(err, io.EOF) {
+				warn("%v", err)
+			}
+			break
+		}
+		start := cursor.offset - cursor.lineBytes
+		cursor.offset += int64(len(chunk))
+		cursor.lineBytes += int64(len(chunk))
+		payloadBytes := cursor.lineBytes
+		if err == nil {
+			payloadBytes-- // exclude the newline from the record size limit
+		}
+		if !cursor.skipping && payloadBytes > maxLineBytes {
+			warn("record over %d bytes skipped", maxLineBytes)
+			cursor.skipping = true
+		}
+		if err != nil {
+			if errors.Is(err, bufio.ErrBufferFull) {
 				continue
 			}
-			// A record that would take the pass over its budget is not read:
-			// the offset stays at the last record that was, and the next pass
-			// reads it. A record holding more signals than one whole pass may
-			// produce fits in no pass at all, so leaving it unread would stall
-			// the file for ever: its prefix is taken and it is consumed.
-			if len(signals) > budget {
-				if len(signals) > r.opts.maxEvents() {
-					out = append(out, signals[:budget]...)
-					if ended {
-						complete = read
-					}
-				}
-				stopped = true
+			if !errors.Is(err, io.EOF) {
+				warn("%v", err)
+			}
+			break
+		}
+
+		// ReadSlice includes the delimiter. Parse only complete lines and
+		// remember byte positions verbatim, including CRLF line endings.
+		line := chunk[:len(chunk)-1]
+		skipping := cursor.skipping
+		cursor.lineBytes, cursor.skipping = 0, false
+		if skipping {
+			continue
+		}
+		if int64(len(line)) != payloadBytes {
+			// A line spanning buffer fills or passes is read back once, at
+			// most maxLineBytes. Most records fit in the existing buffer.
+			line = make([]byte, payloadBytes) // audit:ok bounded by maxLineBytes above
+			if _, err := f.ReadAt(line, start); err != nil {
+				warn("reading complete record: %v", err)
+				cursor.offset = start
 				break
 			}
-			out = append(out, signals...)
-			budget -= len(signals)
-			if ended {
-				complete = read
-			}
 		}
-		if serr := sc.Err(); serr != nil && !errors.Is(serr, bufio.ErrTooLong) {
-			warnings = append(warnings, fmt.Sprintf("ingest %s: %v", path, serr))
-			break
+		signals, err := ParseLine(line, opts)
+		if err != nil {
+			warn("%v", err)
+			continue
 		}
-		if !errors.Is(sc.Err(), bufio.ErrTooLong) {
-			break
-		}
-		// The record that ended this round was over the line bound. Leaving
-		// the offset where it is would stop every later pass on the same
-		// record again, and the records after it would never be ingested, so
-		// it is stepped over and reading carries on in this pass.
-		warnings = append(warnings, fmt.Sprintf("ingest %s: record over %d bytes skipped (bufio.Scanner: token too long), so the records after it are not blocked", path, maxLineBytes))
-		start := offset + read
-		if _, serr := f.Seek(start, io.SeekStart); serr != nil {
-			break
-		}
-		window := limit - read
-		if start+window > st.Size() {
-			window = st.Size() - start
-		}
-		skipped := skipToNewline(f, window)
-		if skipped <= 0 {
-			break
-		}
-		read += skipped
-		if offset+read <= st.Size() {
-			complete = read
+		n := min(len(signals), budget-len(out))
+		out = append(out, signals[:n]...)
+		if n < len(signals) {
+			cursor.pending = append([]correlate.Signal(nil), signals[n:]...)
 		}
 	}
-	r.offsets[path] = offset + complete
-	// What was read is remembered against the file it was read from, so the
-	// next pass can tell this file apart from whatever takes its name.
-	r.ids[path] = fileID{info: st, tail: tailDigest(f, offset+complete)}
-	return out, warnings, stopped
+	cursor.info, cursor.tail = st, tailDigest(f, cursor.offset)
+	moreBytes := cursor.offset < st.Size()
+	if moreBytes && len(out) < budget && window < available {
+		warn("reached the %d-byte pass limit; reading continues on the next pass", window)
+	}
+	return out, warnings, moreBytes || len(cursor.pending) > 0
 }
 
-// sameFile reports whether f is still the file a saved offset describes: the
-// same file, and still holding the bytes that offset was taken past. An
-// append-only sensor never changes the bytes it has already written, so a
-// digest that still matches means reading may carry on where it stopped.
-func sameFile(prev fileID, f *os.File, st os.FileInfo, offset int64) bool {
-	if !os.SameFile(prev.info, st) {
-		return false
-	}
-	if offset <= 0 {
-		return true
-	}
-	return prev.tail == tailDigest(f, offset)
-}
-
-// tailDigest digests at most tailBytes ending at offset. An unreadable tail
-// reads as no match at all: the safe direction is to read the file again rather
-// than to trust an offset that cannot be placed.
+// tailDigest fingerprints the consumed bytes nearest the cursor. An unreadable
+// fingerprint forces a reread before trusting the cursor on the next pass.
 func tailDigest(f *os.File, offset int64) string {
-	n := int64(tailBytes)
-	if n > offset {
-		n = offset
-	}
+	n := min(tailBytes, offset)
 	if n <= 0 {
 		return ""
 	}
-	buf := make([]byte, n) // audit:ok bounded: n is min(tailBytes, offset) and tailBytes is a constant
-	if _, err := f.ReadAt(buf, offset-n); err != nil && !errors.Is(err, io.EOF) {
+	var buf [tailBytes]byte
+	if _, err := f.ReadAt(buf[:n], offset-n); err != nil { // audit:ok the caller rejects an empty fingerprint and rereads the file
 		return ""
 	}
-	sum := sha256.Sum256(buf)
+	sum := sha256.Sum256(buf[:n])
 	return hex.EncodeToString(sum[:8])
-}
-
-// skipToNewline consumes at most window bytes of r looking for the end of an
-// oversized record, and returns how far it got. It never allocates in
-// proportion to the record it skips: a record over the line bound is by
-// definition larger than any buffer this layer should hold.
-func skipToNewline(r io.Reader, window int64) int64 {
-	if window <= 0 {
-		return 0
-	}
-	buf := make([]byte, 32<<10)
-	var n int64
-	for n < window {
-		want := int64(len(buf))
-		if want > window-n {
-			want = window - n
-		}
-		got, err := r.Read(buf[:want])
-		n += int64(got)
-		if i := bytes.IndexByte(buf[:got], '\n'); i >= 0 {
-			return n - int64(got) + int64(i) + 1
-		}
-		if err != nil {
-			return n
-		}
-	}
-	return n
 }
 
 // Rewind forgets how far reading got, so the next pass re-reads everything.
 func (r *Reader) Rewind() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.offsets = map[string]int64{}
-	r.ids = map[string]fileID{}
+	clear(r.files)
+	r.resumeAt = ""
 }
 
 // hostFromPath attributes an event to the file it came from, so a fleet that
