@@ -135,7 +135,9 @@ make eval-lab
 ```
 
 Positives are split **by tool or payload**, stratified by class, so no sibling of a
-dev sample sits in heldout. The assignment is a pure function of the group name.
+dev sample sits in heldout. A group shared by multiple classes is assigned once;
+the builder balances each class's independent groups and rejects duplicate sample
+hashes or groups across the split boundary. The assignment is deterministic.
 Detection content is written against `dev` only. From `heldout` only aggregates
 are read, and only to report: per-sample misses and false positives there are
 never looked at, because fixing them would turn the number into a tuning score.

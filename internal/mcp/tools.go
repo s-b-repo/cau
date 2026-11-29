@@ -335,14 +335,10 @@ func (s *Server) toolScanDir(raw json.RawMessage) (interface{}, *rpcError) {
 	if err != nil {
 		return toolErr("scan_dir: %v", err)
 	}
-	results, heurs := s.deps.Engine.ScanDirectory(real, nil)
-	byPath := make(map[string]*scanner.HeuristicResult, len(heurs))
-	for i := range heurs {
-		byPath[heurs[i].FilePath] = &heurs[i]
-	}
-
-	sum := dirSummary{Path: args.Path, Files: len(results)}
-	for _, r := range results {
+	sum := dirSummary{Path: args.Path}
+	s.deps.Engine.ScanDirectoryEach(real, func(r scanner.ScanResult, h *scanner.HeuristicResult) {
+		sum.Files++
+		suspicious := isSuspicious(r)
 		switch r.Verdict {
 		case scanner.VerdictMalicious:
 			sum.Malicious++
@@ -350,24 +346,24 @@ func (s *Server) toolScanDir(raw json.RawMessage) (interface{}, *rpcError) {
 			sum.Errors++
 		default:
 			// a clean verdict may still be the SUSPICIOUS tier via fusion/static
-			if isSuspicious(r) {
+			if suspicious {
 				sum.Suspicious++
 			} else {
 				sum.Clean++
 			}
 		}
-		if r.Verdict == scanner.VerdictMalicious || isSuspicious(r) || r.Verdict == scanner.VerdictError {
+		if r.Verdict == scanner.VerdictMalicious || suspicious || r.Verdict == scanner.VerdictError {
 			if len(sum.Flagged) < maxListItems {
 				rel := strings.TrimPrefix(r.FilePath, real)
 				rel = strings.TrimPrefix(rel, string(os.PathSeparator))
-				fsum := s.summarize(r, byPath[r.FilePath])
+				fsum := s.summarize(r, h)
 				fsum.Path = rel
 				sum.Flagged = append(sum.Flagged, fsum)
 			} else {
 				sum.Omitted++
 			}
 		}
-	}
+	})
 	return jsonResult(sum)
 }
 

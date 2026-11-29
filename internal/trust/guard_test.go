@@ -2,12 +2,34 @@ package trust
 
 import (
 	"crypto/ed25519"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/s-b-repo/cau/internal/selftest"
 )
+
+func TestGuardRequiresSignedResourcePaths(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, _ := baseline(t, priv, nil)
+	manifest, err := selftest.ReadManifest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest.Schema = selftest.ManifestSchemaLegacy
+	manifest.Sign(priv)
+	if err := selftest.WriteManifest(path, manifest); err != nil {
+		t.Fatal(err)
+	}
+	guard, err := NewGuard(path, pub)
+	if !errors.Is(err, selftest.ErrUnsignedPaths) || guard.Loaded() || guard.Signed() {
+		t.Fatalf("legacy baseline trusted: loaded=%v signed=%v error=%v", guard.Loaded(), guard.Signed(), err)
+	}
+}
 
 // baseline writes a signed-or-unsigned manifest over one resource file and
 // returns the manifest path and the resource path.

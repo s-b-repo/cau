@@ -332,6 +332,22 @@ func (m Manifest) VerifySignature(pub ed25519.PublicKey) error {
 	return nil
 }
 
+// ErrUnsignedPaths means a legacy manifest authenticates digests without
+// authenticating the paths whose contents will be checked.
+var ErrUnsignedPaths = errors.New("selftest: signature does not cover resource paths; re-record with the current schema")
+
+// VerifyPathSignature verifies the signature used to trust recorded paths.
+// VerifySignature remains available for inspecting older on-disk signatures.
+func (m Manifest) VerifyPathSignature(pub ed25519.PublicKey) error {
+	if err := m.VerifySignature(pub); err != nil {
+		return err
+	}
+	if m.Schema < ManifestSchema {
+		return ErrUnsignedPaths
+	}
+	return nil
+}
+
 // Drift is one resource that no longer matches the baseline.
 type Drift struct {
 	Name   string

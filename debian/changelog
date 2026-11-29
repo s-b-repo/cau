@@ -1,3 +1,31 @@
+cau (0.4.0-1) unstable; urgency=medium
+
+  * New upstream release v0.4.0.
+  * Security: a forged Zip64 member count no longer skips archive inspection;
+    streamed scans of large files keep their evidence when only metadata
+    changes; quarantine cannot be blocked by a planted staging directory; a
+    kernel drift report other users could write is refused.
+  * KDE Plasma session persistence: login and logout scripts, Konsole profile
+    commands, Dolphin service menus, session-bus activation files (and those
+    claiming secret, portal, polkit or screen-lock names), and scripts in user
+    Plasma widgets, themes and KWin scripts.
+  * cau notify shows cau defend incidents as desktop notifications through
+    the freedesktop notification service; make install-kde installs it with a
+    Dolphin "Scan with CAU" menu and a cau-alerts group.
+  * Linux cau posture reads the nftables input policy and the root volume's
+    dm-crypt layers.
+  * Android: a release build for phones and emulators, cau ps over /proc, and
+    a cau persist audit of accessibility services, notification listeners and
+    sideloaded apps.
+  * Windows and macOS: native file watching, process, startup, connection and
+    posture collection, network response through WFP and PF, and process
+    response that needs two kinds of evidence when the responder's ancestry
+    cannot be traced.
+  * Releases are signed; desktop installers are published only once their
+    code-signing certificates are configured.
+
+ -- Stephan Botes <stephanbotes0@gmail.com>  Sun, 29 Nov 2026 21:00:00 +0200
+
 cau (0.3.1-1) unstable; urgency=medium
 
   * New upstream release v0.3.1.

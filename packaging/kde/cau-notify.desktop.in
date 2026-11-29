@@ -1,0 +1,14 @@
+# XDG autostart entry installed by `make install-kde`: runs `cau notify` in each
+# desktop session (KDE Plasma, GNOME and others). It only reads the incident
+# log, which needs membership of the cau-alerts group; for other users it
+# waits quietly. Remove a user's copy with the desktop's autostart settings.
+[Desktop Entry]
+Type=Application
+Name=CAU alerts
+Comment=Show CAU EDR incidents as desktop notifications
+Exec=@BINDIR@/cau notify
+Icon=security-high
+NoDisplay=true
+Terminal=false
+X-KDE-autostart-phase=2
+X-GNOME-Autostart-enabled=true

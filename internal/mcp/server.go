@@ -159,13 +159,6 @@ func (s *Server) Serve(in io.Reader, out io.Writer) error {
 			}
 			// trailing line without newline: process then stop
 		} else if errors.Is(err, errLineTooLong) {
-			// An over-long request is a protocol violation, not an I/O
-			// failure. Drop the rest of the line so the next request stays
-			// framed, answer the client, and keep serving — the same way the
-			// HTTP transport answers an over-cap body.
-			if derr := discardLine(br); derr != nil && !errors.Is(derr, io.EOF) {
-				return derr
-			}
 			if werr := s.write(rpcResponse{JSONRPC: "2.0", Error: errf(codeInvalidRequest, "request line exceeds the %d-byte limit", maxRequestLine)}); werr != nil {
 				return werr
 			}
@@ -301,14 +294,24 @@ func (s *Server) onInitialize(json.RawMessage) (interface{}, *rpcError) {
 // ── small helpers ────────────────────────────────────────────────────────────
 
 // readLine returns the next line, including its newline delimiter. A line is
-// capped at maxRequestLine, so a newline-free stream can never grow the
-// accumulated line in proportion to the input: the loop bails out with
-// errLineTooLong once the cap would be exceeded.
+// capped at maxRequestLine bytes before its newline. Oversized lines are
+// consumed through their own delimiter before returning errLineTooLong.
 func readLine(br *bufio.Reader) ([]byte, error) {
 	var line []byte
 	for {
 		frag, err := br.ReadSlice('\n')
-		if len(line)+len(frag) > maxRequestLine {
+		size := len(line) + len(frag)
+		if err == nil {
+			size-- // the framing delimiter is outside the request body
+		} else if !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
+			return nil, err
+		}
+		if size > maxRequestLine {
+			if errors.Is(err, bufio.ErrBufferFull) {
+				if derr := discardLine(br); derr != nil && !errors.Is(derr, io.EOF) {
+					return nil, derr
+				}
+			}
 			return nil, errLineTooLong
 		}
 		line = append(line, frag...)

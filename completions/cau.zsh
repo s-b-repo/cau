@@ -14,7 +14,7 @@ _cau() {
     local -a top
     top=(
         scan hash cluster add-hash add-fuzzy eval heldout rules coverage honesty
-        quarantine canary peel evasion model firmware boot-scan hwid ps net persist defend installed feed intake update
+        quarantine canary peel evasion model firmware boot-scan hwid ps net persist defend installed inventory patches posture notify capabilities feed intake update
         selftest verify-self bundle version help
     )
 
@@ -46,7 +46,25 @@ _cau() {
                     sub=(list check update help)
                     ;;
                 net)
-                    sub=(block unblock blocks clear)
+                    sub=(block unblock blocks clear dns)
+                    ;;
+                inventory|posture)
+                    _arguments '--format[output format]:format:(text json)'
+                    return
+                    ;;
+                patches)
+                    _arguments '--format[output format]:format:(text json)' '--online[query macOS Software Update]'
+                    return
+                    ;;
+                notify)
+                    _arguments '--log[incident log to follow]:file:_files' '--from-start[also show incidents already in the log]' \
+                        '--min-score[ignore incidents scoring below this]:score:' '--max-per-minute[notifications per minute before summarising]:count:' \
+                        '--once[show what the log holds now and exit]' '--dry-run[print instead of sending]'
+                    return
+                    ;;
+                capabilities)
+                    _arguments '--format[output format]:format:(text json)' '--kernel-report[saved Linux kernel drift report]:file:_files'
+                    return
                     ;;
                 bundle)
                     sub=(update checksums sbom keygen)

@@ -359,11 +359,14 @@ func honestySelftest(manifest, pubKeyFile, db, rules, fuzzyDB string) honesty.Se
 	keyWanted := pubKeyFile != "" || os.Getenv(envSelftestKey) != ""
 	switch {
 	case key.set:
-		switch err := baseline.VerifySignature(key.key); {
+		switch err := baseline.VerifyPathSignature(key.key); {
 		case err == nil:
 			in.Signature = honesty.SignatureVerified
 		case errors.Is(err, selftest.ErrUnsigned):
 			in.Signature = honesty.SignatureMissing
+		case errors.Is(err, selftest.ErrUnsignedPaths):
+			in.Signature = honesty.SignatureBad
+			in.Err = err.Error()
 		default:
 			in.Signature = honesty.SignatureBad
 		}

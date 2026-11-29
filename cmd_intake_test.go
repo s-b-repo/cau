@@ -1,14 +1,17 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/s-b-repo/cau/internal/intake"
 	"github.com/s-b-repo/cau/internal/report"
 )
 
@@ -173,6 +176,94 @@ func mustRead(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestCLIIntakePersistsTAXIIContinuation(t *testing.T) {
+	pageCount := intake.DefaultTAXIIMaxPages
+	hashes := []string{testSHA256, strings.Repeat("4", 64)}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page := 0
+		if token := r.URL.Query().Get("next"); token != "" {
+			var err error
+			page, err = strconv.Atoi(token)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+		}
+		w.Header().Set("Content-Type", intake.TAXIIMediaType)
+		objects := "[]"
+		if page == 0 || page == pageCount {
+			hash := hashes[0]
+			date := "2026-11-05T11:00:00Z"
+			if page == pageCount {
+				hash = hashes[1]
+				date = "2026-11-05T11:00:01Z"
+			}
+			w.Header().Set("X-TAXII-Date-Added-Last", date)
+			objects = fmt.Sprintf(`[{"type":"indicator","name":"fixture","pattern":"[file:hashes.'SHA-256' = '%s']"}]`, hash)
+		}
+		fmt.Fprintf(w, `{"objects":%s,"more":%t,"next":"%d"}`, objects, page < pageCount, page+1)
+	}))
+	defer srv.Close()
+
+	work := t.TempDir()
+	db := filepath.Join(work, "db")
+	if err := os.WriteFile(db, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(work, "state")
+	col := srv.URL + "/collections/c1/"
+	args := []string{"intake", "--taxii", col, "--allow-http", "--taxii-state", state, "--db", db}
+	for pass := range 2 {
+		if code, _, stderr := runCLI(t, args...); code != report.ExitOK {
+			t.Fatalf("pass %d failed with exit %d: %s", pass+1, code, stderr)
+		}
+		st, err := intake.LoadTAXIIState(state, col)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pass == 0 && (st.Next != strconv.Itoa(pageCount) || st.AddedAfter != "") {
+			t.Fatalf("incomplete poll saved %+v", st)
+		}
+		if pass == 1 && (st.Next != "" || st.AddedAfter != "2026-11-05T11:00:01Z") {
+			t.Fatalf("complete poll saved %+v", st)
+		}
+	}
+	for _, hash := range hashes {
+		if !strings.Contains(string(mustRead(t, db)), hash) {
+			t.Errorf("database is missing %s", hash)
+		}
+	}
+}
+
+func TestCLIIntakeRetriesAfterProvenanceWriteFailure(t *testing.T) {
+	work := t.TempDir()
+	db, input := filepath.Join(work, "db"), filepath.Join(work, "feed.json")
+	if err := os.WriteFile(db, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"type":"bundle","objects":[{"type":"indicator","name":"fixture","pattern":"[file:hashes.'SHA-256' = '` + testSHA256 + `']"}]}`
+	if err := os.WriteFile(input, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Join(work, "provenance")
+	log := filepath.Join(parent, "log.jsonl")
+	args := []string{"intake", "--format", "stix", "--input", input, "--db", db, "--provenance", log}
+	if code, _, _ := runCLI(t, args...); code != report.ExitRunFailed || len(mustRead(t, db)) != 0 {
+		t.Fatalf("failed provenance write committed a signature or returned exit %d", code)
+	}
+	if err := os.Mkdir(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runCLI(t, args...); code != report.ExitOK {
+		t.Fatalf("retry failed with exit %d: %s", code, stderr)
+	}
+	for _, path := range []string{db, log} {
+		if count := strings.Count(string(mustRead(t, path)), testSHA256); count != 1 {
+			t.Errorf("%s contains %d records, want 1", path, count)
+		}
+	}
 }
 
 func TestCLIIntakeTAXIIUsage(t *testing.T) {

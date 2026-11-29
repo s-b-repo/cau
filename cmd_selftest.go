@@ -323,7 +323,7 @@ func selftestVerify(resources []selftest.Resource, mpath string, pubKey selftest
 	// Signature check first: a required signature that is absent or bad is a
 	// tamper finding, not merely a content drift.
 	if pubKey.set {
-		if err := baseline.VerifySignature(pubKey.key); err != nil {
+		if err := baseline.VerifyPathSignature(pubKey.key); err != nil {
 			return fail(stderr, report.ExitThreat, "manifest signature: %v", err)
 		}
 		fmt.Fprintln(stdout, "[*] manifest signature verified against the pinned key")

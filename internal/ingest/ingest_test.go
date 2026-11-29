@@ -332,6 +332,18 @@ func TestReaderDoesNotConsumeAHalfWrittenLine(t *testing.T) {
 	}
 }
 
+// A directory with a telemetry name is skipped with a reason.
+func TestADirectoryNamedLikeTelemetryIsSkipped(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "nested.jsonl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, warnings := NewReader(Options{}).Collect([]string{dir})
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "not a regular file") {
+		t.Errorf("warnings = %v", warnings)
+	}
+}
+
 func TestReaderOverADirectory(t *testing.T) {
 	dir := t.TempDir()
 	for name, body := range map[string]string{
@@ -386,8 +398,92 @@ func TestReaderBoundsOnePass(t *testing.T) {
 	if len(got) != 10 {
 		t.Fatalf("one pass produced %d signals, want the cap of 10", len(got))
 	}
-	if len(warns) != 1 || !strings.Contains(warns[0], "next one") {
+	if len(warns) != 1 || !strings.Contains(warns[0], "later passes") {
 		t.Errorf("the cap must be said out loud: %v", warns)
+	}
+}
+
+func TestReaderResumesLargeRecordsAndServicesOtherFiles(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "first.jsonl")
+	second := filepath.Join(dir, "second.jsonl")
+	if err := os.WriteFile(first, []byte("{\"incident\":{\"signals\":[{\"class\":\"one\"},{\"class\":\"two\"},{\"class\":\"three\"}]}}\r\n{\"class\":\"four\"}\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(second, []byte("{\"class\":\"other\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewReader(Options{MaxEvents: 1})
+	for _, want := range []string{"one", "external.other", "two", "three", "external.four"} {
+		signals, warnings := r.Collect([]string{dir})
+		if len(signals) != 1 || signals[0].Class != want {
+			t.Fatalf("got %+v, want %q (warnings: %v)", signals, want, warnings)
+		}
+	}
+	if signals, warnings := r.Collect([]string{dir}); len(signals) != 0 || len(warnings) != 0 {
+		t.Fatalf("caught-up reader returned %+v, warnings %v", signals, warnings)
+	}
+}
+
+func TestReaderDeliversPendingSignalsAfterRotation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sensor.jsonl")
+	body := "{\"incident\":{\"signals\":[{\"class\":\"one\"},{\"class\":\"two\"}]}}\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := NewReader(Options{MaxEvents: 1})
+	if signals, _ := r.Collect([]string{dir}); len(signals) != 1 || signals[0].Class != "one" {
+		t.Fatalf("first pass returned %+v", signals)
+	}
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if signals, _ := r.Collect([]string{dir}); len(signals) != 1 || signals[0].Class != "two" {
+		t.Fatalf("pending signals after rotation: %+v", signals)
+	}
+}
+
+func TestReaderResumesByteLimitedLinesAndSkipsOversizedRecords(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sensor.jsonl")
+	first := "{\"class\":\"one\",\"detail\":\"" + strings.Repeat("x", 80<<10) + "\"}"
+	last := "{\"class\":\"two\"}"
+	body := first + "\r\n" + strings.Repeat("x", maxLineBytes+(256<<10)) + "\n" + last
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := NewReader(Options{MaxBytes: 64 << 10})
+	var got []string
+	skips := 0
+	for range 25 {
+		signals, warnings := r.Collect([]string{path})
+		for _, s := range signals {
+			got = append(got, s.Class)
+		}
+		for _, w := range warnings {
+			if strings.Contains(w, "bytes skipped") {
+				skips++
+			}
+		}
+	}
+	if strings.Join(got, ",") != "external.one" || skips != 1 {
+		t.Fatalf("before appending newline got %v and %d oversized-record warnings", got, skips)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprintln(f); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	signals, warnings := r.Collect([]string{path})
+	if len(signals) != 1 || signals[0].Class != "external.two" || len(warnings) != 0 {
+		t.Fatalf("after appending newline got %+v, warnings %v", signals, warnings)
 	}
 }
 

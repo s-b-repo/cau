@@ -37,6 +37,29 @@ a leg that failed to build fails the release instead of shipping a package no
 digest authenticates. The checkout is full-depth, so `git describe` stamps the
 tag version into a package instead of a commit sha.
 
+The build job transfers the staged assets to the `release` environment's
+publish job. Configure that environment with the
+`CAU_RELEASE_SIGNING_KEY` secret and the matching `CAU_RELEASE_PUBLIC_KEY`
+variable. For the first signed release, generate the pair with
+`cau bundle keygen --out <protected-directory>` and back up the private key
+in your signing vault. Keep the same key for later releases so existing
+verifiers can keep using their trusted public key. The signing step checks
+the signed manifest against all staged assets before the publisher runs.
+[GitHub environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+
+```sh
+gh secret set CAU_RELEASE_SIGNING_KEY --env release < "$CAU_SIGN_DIR/cau-release.key"
+gh variable set CAU_RELEASE_PUBLIC_KEY --env release < "$CAU_SIGN_DIR/cau-release.pub"
+```
+
+The source-archive script checks selected source paths against the public
+repository layout before writing the archive. Release staging checks Debian,
+Kali and Arch package member paths against the neutral install list before
+copying the validated packages into `dist/`. Update these checks when an
+authorized public source area or installed path changes. `make pipeline-check`
+exercises both checks offline with harmless fixtures. It uses Python 3,
+`dpkg-deb` and zstd in addition to the ordinary shell tools.
+
 `scripts/package-smoke.sh` is distro-agnostic and asserts the behaviour a user
 buys the package for:
 
@@ -250,7 +273,70 @@ GitHub's codeload archive respects that attribute and `actions/checkout`
 downloads the archive rather than cloning — marking `debian/` export-ignore
 removes `debian/` from every CI checkout.
 
-## What is not automated yet
+## Desktop build and signing
+
+The native workflow builds Intel and Apple Silicon macOS tarballs and
+Windows x64 and ARM64 ZIPs with static libyara. The jobs build unsigned
+PKG and MSI fixtures and exercise installation, service start, upgrade, log
+retention and uninstall on clean runners. The tests compare the versions
+reported by CAU's inventory with each installer stage. The release workflow
+signs the installers from the tested archives before staging package checksums.
+
+| Release environment setting | Contents |
+|---|---|
+| `CAU_MAC_CERT_P12_B64`, `CAU_MAC_CERT_PASSWORD` | Base64 PKCS#12 with Developer ID Application and Installer private keys, and its password |
+| `CAU_MAC_APP_IDENTITY`, `CAU_MAC_INSTALLER_IDENTITY` | Identity names from those certificates |
+| `CAU_MAC_NOTARY_KEY_B64`, `CAU_MAC_NOTARY_KEY_ID`, `CAU_MAC_NOTARY_ISSUER` | Base64 App Store Connect API private key, key ID, and team issuer ID |
+| `CAU_WINDOWS_CERT_PFX_B64`, `CAU_WINDOWS_CERT_PASSWORD` | Base64 Authenticode PFX with its private key and password |
+| `CAU_WINDOWS_TIMESTAMP_URL` | HTTPS RFC 3161 timestamp server |
+
+The GitHub `release` environment allows the `main` and `beta` branches and
+tags matching `v*`. Add the signing settings there.
+
+For macOS, create an Apple Account, enable two-factor authentication, and
+enroll in the Apple Developer Program. Enroll the legal entity as an
+organization if it will be CAU's publisher. The account holder can issue
+Developer ID Application and Developer ID Installer certificates. Export
+those identities with their private keys as a single password-protected
+PKCS#12. Create a team API key in App Store Connect for notarization and
+keep its `.p8` file private.
+[Apple Developer Program enrollment](https://developer.apple.com/help/account/membership/program-enrollment/)
+[Developer ID certificates](https://developer.apple.com/help/account/certificates/create-developer-id-certificates)
+[App Store Connect team keys](https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-api/)
+
+Windows signing can use an existing Authenticode PFX with its private key
+and a valid code-signing trust chain. If the signing key is held by a
+hardware token or managed signing service, use that provider's CI
+integration. [Windows code signing options](https://learn.microsoft.com/windows/apps/package-and-deploy/code-signing-options)
+
+Keep the certificate containers, key and passwords in release environment
+secrets. Set the identity names, key ID, issuer and timestamp URL as release
+environment variables. Pipe encoded files directly to GitHub CLI to keep
+them out of shell history. Enter passwords through the masked prompts.
+
+```sh
+base64 < "$CAU_MAC_P12" | tr -d '\n' | gh secret set CAU_MAC_CERT_P12_B64 --env release
+base64 < "$CAU_MAC_NOTARY_P8" | tr -d '\n' | gh secret set CAU_MAC_NOTARY_KEY_B64 --env release
+gh secret set CAU_MAC_CERT_PASSWORD --env release
+
+base64 < "$CAU_WINDOWS_PFX" | tr -d '\n' | gh secret set CAU_WINDOWS_CERT_PFX_B64 --env release
+gh secret set CAU_WINDOWS_CERT_PASSWORD --env release
+```
+
+macOS signing verifies the code signature, PKG
+signature and stapled notarization. Windows signs and verifies both
+executables and the MSI. The MSI uses the numeric release version and permits
+replacement between releases that differ only by a version suffix.
+
+Once the release workflow is on `main`, test signed installers by dispatching
+it with a version and `desktop-artifacts-only` enabled. Set
+`desktop-platform` to `windows` or `macos` to test each signing setup
+independently. Download the
+`cau-desktop-installer-*` artifacts from that run. This mode finishes after
+signing and signature verification without creating a GitHub release.
+[Desktop installation](installation.md#desktop-installers)
+
+## Remaining automation
 
 - **Kali Linux repository.** Kali packages are built from Kali's own
   repositories. The `.deb` installs on Kali unchanged; landing it in Kali's repos
@@ -263,8 +349,6 @@ removes `debian/` from every CI checkout.
   where the build dependencies (`golang`, `yara-devel`) and the systemd
   scriptlet macros resolve for real. Build it with
   `rpmbuild -ba packaging/rpm/cau.spec --define "cau_version <version>" --define "_sourcedir <dir holding cau-<version>.tar.gz>"`.
-- **No Homebrew core.** The macOS path stays build-from-source
-  ([installation.md](installation.md)).
 - **arm64 user-space libraries.** The arm64 package is built on an arm64 runner
   against that image's libyara, so it links only what the image provides. A
   distro that ships an older libyara than the base image would need a rebuild

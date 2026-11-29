@@ -9,8 +9,10 @@
 | pkg-config | any | go-yara locates libyara through it |
 | a C compiler | any | cgo, for the libyara binding |
 
-Supported targets are Linux and macOS. Windows builds work with a libyara
-installation that pkg-config can find, but are not exercised by CI.
+Native CI builds the engine on Linux, Intel and Apple Silicon macOS, and
+Windows x64 and ARM64. Windows uses the UCRT64 MinGW toolchain on x64 and
+CLANGARM64 on ARM64. The desktop release binaries link libyara and its crypto
+dependency statically. A local macOS source build can use Homebrew libyara.
 
 ```sh
 # Debian / Ubuntu / Kali
@@ -22,6 +24,127 @@ sudo pacman -S --needed base-devel go yara pkgconf
 # macOS
 brew install go yara pkg-config
 ```
+
+## Desktop installers
+
+Signed `.pkg` and `.msi` installers are published only once the release has an
+Apple Developer ID and a Windows code-signing certificate (the
+`CAU_DESKTOP_INSTALLERS` repository variable); until then a release carries the
+desktop release archives below, which the signed `SHA256SUMS` covers, and no
+installer at all, never an unsigned one.
+
+The desktop release workflow builds a macOS PKG for Intel or Apple Silicon
+and a Windows MSI for x64 or ARM64. Both install a report-only service and
+the matching rules and signatures. Upgrades restart the service and retain
+existing logs.
+Verify the installer and the signed release checksum before installing.
+
+On macOS, run `pkgutil --check-signature` on the PKG, then open it in Installer
+or run `sudo installer -pkg <package.pkg> -target /`. The binaries and
+bundled resources go in `/Library/Application Support/CAU`. The launchd job
+is `org.cau.defend` and logs are in `/var/log/cau`.
+
+```sh
+sudo "/Library/Application Support/CAU/uninstall.sh"
+```
+
+The uninstaller removes the installed service and package files and retains
+logs and local additions. If you enabled the firewall broker, remove the
+CAU anchor from the site's PF configuration after uninstalling.
+
+On Windows, verify the MSI with `Get-AuthenticodeSignature`, then open it or
+run `msiexec.exe /i <package.msi>` from an elevated prompt. The `CauDefend`
+service uses `C:\Program Files\CAU` and writes logs to its `Logs` directory.
+Remove the service and binaries through Installed Apps or `msiexec.exe /x`.
+
+## Desktop release archives
+
+Extract the archive for your architecture and keep `rules` and `signatures`
+beside the two executables. The desktop release binaries include libyara.
+
+```sh
+./cau version
+./cau capabilities
+./cau scan --file ./example.txt
+```
+
+On Windows, use `.\cau.exe` followed by the same arguments. See
+`cau capabilities` for the providers available on the current system.
+Release archives are covered by the signed release checksum manifest.
+
+### Run the desktop agent as a service
+
+On macOS, install the extracted files in a root-owned
+`/Library/Application Support/CAU` directory. Place `org.cau.defend.plist` in
+`/Library/LaunchDaemons` with owner `root:wheel` and mode `0644`.
+Create a root-owned `/var/log/cau` directory with mode `0700`.
+
+```sh
+sudo launchctl bootstrap system /Library/LaunchDaemons/org.cau.defend.plist
+sudo launchctl print system/org.cau.defend
+sudo launchctl bootout system/org.cau.defend
+```
+
+On Windows, extract into an administrator-writable-only directory such as
+`C:\Program Files\CAU`. Create a log directory writable by the service
+account and administrators. From elevated PowerShell, register the service
+with absolute paths to the executable and the log directory.
+
+```powershell
+$binary = 'C:\Program Files\CAU\cau.exe'
+$logs = 'C:\Program Files\CAU\Logs'
+New-Item -Force -ItemType Directory -Path $logs
+$command = '"' + $binary + '" --windows-service "' + $logs + '" --report-only'
+New-Service -Name CauDefend -BinaryPathName $command -StartupType Automatic
+Start-Service -Name CauDefend
+Get-Service -Name CauDefend
+Stop-Service -Name CauDefend
+```
+
+Both examples run in report-only mode and write incidents to
+`incidents.jsonl` and diagnostics to `defend.log`. Service defaults watch
+paths for the service account and shared startup locations. Use repeatable
+`--watch` arguments to monitor other directories. Stop the service before
+replacing its files, keep the rules and signatures alongside the executables,
+then start it again. Retain or rotate logs according to the host's policy.
+
+On Windows, enabling `--netblock` in an active service starts a temporary
+Windows Filtering Platform session. macOS uses an [opt-in PF
+service](network.md#macos-pf). On both desktop platforms, an explicit
+`--respond kill` enables termination of confirmed processes with a verified
+identity and the required operating system access. Remove the report-only
+flag to enable response.
+
+## Android
+
+The `android` GitHub Actions workflow builds `cau` for Android phones
+(`arm64`) and x86_64 emulators on every push and pull request, and on demand
+from the Actions tab (**Run workflow**). Download the `cau-android-arm64-…`
+artifact from the run; it holds the binary, the rules, the signatures and a
+`SHA256SUMS` file. The build is not signed: check the digests against the
+run's log before installing.
+
+`adb shell` sees what an app cannot, so run it from there:
+
+```sh
+unzip cau-android-arm64-*.zip -d cau-android && cd cau-android
+sha256sum -c SHA256SUMS
+adb push . /data/local/tmp/cau
+adb shell chmod 755 /data/local/tmp/cau/cau-*-android-arm64
+adb shell 'cd /data/local/tmp/cau && ./cau-*-android-arm64 persist'          # accessibility, notification listeners, sideloaded apps
+adb shell 'cd /data/local/tmp/cau && ./cau-*-android-arm64 ps'               # processes
+adb shell 'cd /data/local/tmp/cau && ./cau-*-android-arm64 scan --rules rules /sdcard/Download'
+```
+
+In Termux the same binary runs from the app's home directory, but Android
+hides other apps' processes and settings from it: `cau ps` is marked partial,
+and `cau persist` reports the package list or settings it was refused as
+incomplete rather than clean. `cau capabilities` lists what this build does on
+Android; network scanning and blocking, the Linux persistence audit and
+desktop notifications are not available there. libyara is built without
+OpenSSL, so a custom rule importing `hash`, or the signatures of `pe`, does not
+compile on this build. To build locally: `ANDROID_NDK_HOME=<ndk>
+scripts/build-android.sh arm64 android-out`.
 
 ## Build from source
 
@@ -182,7 +305,9 @@ or build from source.
 `SHA256SUMS` is signed with the release key, and `cau verify-self` checks a
 binary against it, but it only covers what the release job staged into its own
 `dist/` before signing: the source tarball `cau-<tag>-linux-amd64.tar.gz`, the
-binaries `cau-<tag>-linux-amd64` and `cau-<tag>-linux-arm64`, the update bundle
+binaries `cau-<tag>-linux-amd64` and `cau-<tag>-linux-arm64`, the Android
+binaries and archives `cau-<tag>-android-arm64` and `cau-<tag>-android-amd64`,
+the Windows and macOS release archives, the update bundle
 (`hashes.txt`, `manifest.json`, `manifest.json.sig`), the integrity baseline
 `integrity.json`, the pinned public key `release-pubkey.hex` and the distro
 packages built for the tag. Those are the assets a signed digest exists for, so

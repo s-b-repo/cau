@@ -119,6 +119,29 @@ func TestInitializeAndToolsList(t *testing.T) {
 	}
 }
 
+func TestServePreservesRequestFollowingAnOversizedLine(t *testing.T) {
+	const ping = `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+	for _, extra := range []int{1, 1 << 20} {
+		input := strings.Repeat(" ", maxRequestLine+extra) + "\n" + ping + "\n"
+		var out bytes.Buffer
+		if err := testServer(t).Serve(strings.NewReader(input), &out); err != nil {
+			t.Fatal(err)
+		}
+		decoder := json.NewDecoder(&out)
+		var rejected, accepted rpcResponse
+		if err := decoder.Decode(&rejected); err != nil || rejected.Error == nil || rejected.Error.Code != codeInvalidRequest {
+			t.Fatalf("oversized line produced %+v, decode error %v", rejected, err)
+		}
+		if err := decoder.Decode(&accepted); err != nil || accepted.Error != nil || string(accepted.ID) != "1" {
+			t.Fatalf("following request produced %+v, decode error %v", accepted, err)
+		}
+	}
+	exact := strings.Repeat(" ", maxRequestLine-len(ping)) + ping
+	if got := drive(t, testServer(t), exact)[1]; string(got.ID) != "1" || got.Error != nil {
+		t.Fatalf("request at the size limit produced %+v", got)
+	}
+}
+
 func TestScanHashMatch(t *testing.T) {
 	srv := testServer(t)
 	resp := drive(t, srv,
@@ -218,8 +241,12 @@ func TestYaraTestRuleMatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := testServer(t, root)
-	rule := `rule t { strings: $a = \"marker_xyz\" condition: $a }`
-	req := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"yara_test_rule","arguments":{"rule":"` + rule + `","paths":["` + f + `"]}}}`
+	rule := `rule t { strings: $a = "marker_xyz" condition: $a }`
+	args, err := json.Marshal(map[string]any{"rule": rule, "paths": []string{f}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"yara_test_rule","arguments":` + string(args) + `}}`
 	resp := drive(t, srv, req)
 	var out struct {
 		Compiled bool `json:"compiled"`

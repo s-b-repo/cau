@@ -5,6 +5,42 @@ All notable changes to CAU EDR. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-29
+
+### Security
+
+- **A forged Zip64 member count no longer skips archive inspection.** The
+  pre-count decides on the archive's real central-directory records, and an
+  end record it cannot place is left to the standard reader again.
+- **A large file that changes its own metadata keeps its evidence.** Streamed
+  scans decide "changed" by identity, size and a content re-hash, not ctime;
+  a real content change marks the report an error and keeps the matches.
+- **Quarantine cannot be blocked by a planted staging name.** Each removal
+  creates its own unpredictable staging directory and removes it afterwards.
+- **`cau capabilities --kernel-report` refuses a report other users could
+  write** before judging its contents.
+
+### Added
+
+- **KDE Plasma session persistence** in `cau persist`: Plasma login and logout
+  scripts, Konsole profile commands, Dolphin service menus, session-bus
+  activation files (and those claiming secret, portal, polkit or screen-lock
+  bus names), and scripts in user Plasma widgets, themes and KWin scripts.
+- **`cau notify`**: `cau defend` incidents as desktop notifications through
+  the freedesktop notification service, with alert text made inert.
+  `make install-kde` installs it with a Dolphin "Scan with CAU" menu and a
+  `cau-alerts` group that may read the incident log.
+- **Linux `cau posture`**: the nftables input policy and the root volume's
+  dm-crypt layers.
+- **Android**: a GitHub Actions build for phones and emulators, `cau ps` over
+  `/proc` with signal response, and `cau persist` auditing accessibility
+  services, notification listeners and sideloaded apps.
+- **Windows and macOS process response** acts without a fully traced
+  responder ancestry when two independent kinds of evidence agree, can stop
+  the script hosts attackers live off, and protects only real ancestors.
+  Masqueraded system process names and images in staging folders are new
+  process findings.
+
 ## [0.3.1] - 2026-11-12
 
 ### More recall, from behaviour rather than from names

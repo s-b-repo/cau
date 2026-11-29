@@ -277,14 +277,94 @@ def sha256(path):
 
 
 def assign_groups(groups_by_class):
-    """Stratified, deterministic 50/50: within a class, order groups by a hash
-    of their name and alternate. Keeps both splits populated in small classes."""
+    """Assign each independent group once, balancing every class deterministically.
+
+    A group can occur in more than one class (for example, an msfvenom payload
+    produces both an executable and a shellcode sample). The old per-class
+    alternation overwrote shared groups' assignments, which could skew the
+    class split depending on dictionary order. This greedy partition handles
+    shared groups globally and chooses the side that best meets each class's
+    half-split target. Group membership always stays intact across splits.
+    """
+    group_classes = {}
+    for cls, groups in sorted(groups_by_class.items()):
+        for group in groups:
+            group_classes.setdefault(group, set()).add(cls)
+
+    targets = {}
+    counts = {}
+    for cls in sorted(groups_by_class):
+        n = len(set(groups_by_class[cls]))
+        targets[cls] = {"dev": (n + 1) // 2, "heldout": n // 2}
+        counts[cls] = {"dev": 0, "heldout": 0}
+
+    def stable_hash(group):
+        return hashlib.sha256(group.encode()).hexdigest()
+
+    ordered = sorted(group_classes, key=lambda g: (-len(group_classes[g]), stable_hash(g)))
     split = {}
-    for cls, groups in groups_by_class.items():
-        ordered = sorted(groups, key=lambda g: hashlib.sha256(g.encode()).hexdigest())
-        for i, g in enumerate(ordered):
-            split[g] = "dev" if i % 2 == 0 else "heldout"
+    assigned = {"dev": 0, "heldout": 0}
+
+    def cost(group, side):
+        total = 0
+        for cls in group_classes[group]:
+            for candidate in ("dev", "heldout"):
+                count = counts[cls][candidate] + (candidate == side)
+                total += (count - targets[cls][candidate]) ** 2
+        return total
+
+    for group in ordered:
+        dev_cost = cost(group, "dev")
+        heldout_cost = cost(group, "heldout")
+        if dev_cost < heldout_cost:
+            side = "dev"
+        elif heldout_cost < dev_cost:
+            side = "heldout"
+        elif assigned["dev"] < assigned["heldout"]:
+            side = "dev"
+        elif assigned["heldout"] < assigned["dev"]:
+            side = "heldout"
+        else:
+            side = "dev" if int(stable_hash("split-tie:" + group), 16) % 2 == 0 else "heldout"
+        split[group] = side
+        assigned[side] += 1
+        for cls in group_classes[group]:
+            counts[cls][side] += 1
     return split
+
+
+def validate_split_pair(splits, dev_name, heldout_name):
+    """Fail closed if exact samples or positive groups cross the split boundary."""
+    owners_by_hash = {}
+    owners_by_group = {}
+    class_groups = {dev_name: {}, heldout_name: {}}
+    for split_name in (dev_name, heldout_name):
+        for sample in splits[split_name]:
+            digest = sample.get("sha256")
+            if not digest:
+                raise ValueError(f"{split_name}: sample {sample.get('id', '<unknown>')} has no sha256")
+            previous = owners_by_hash.get(digest)
+            if previous is not None:
+                relation = "crosses" if previous != split_name else "is duplicated within"
+                raise ValueError(f"sample sha256 {digest} {relation} {previous}/{split_name}")
+            owners_by_hash[digest] = split_name
+
+            label = sample.get("label", "")
+            groups = [tag[6:] for tag in sample.get("tags", []) if tag.startswith("group:")]
+            if label != "clean" and not groups:
+                raise ValueError(f"{split_name}: positive sample {sample.get('id')} has no group tag")
+            for group in groups:
+                previous = owners_by_group.setdefault(group, split_name)
+                if previous != split_name:
+                    raise ValueError(f"group {group!r} crosses {previous}/{split_name}")
+                if label != "clean":
+                    class_groups[split_name].setdefault(label, set()).add(group)
+
+    labels = sorted(set(class_groups[dev_name]) | set(class_groups[heldout_name]))
+    for label in labels:
+        dev_count = len(class_groups[dev_name].get(label, set()))
+        heldout_count = len(class_groups[heldout_name].get(label, set()))
+        print(f"  {label:24s} independent groups: dev {dev_count:4d}  heldout {heldout_count:4d}")
 
 
 def manifest():
@@ -331,6 +411,9 @@ def manifest():
             "tags": [f"bucket:{bucket}"],
             "provenance": {"source": "local-install", "license": "as-shipped", "retrieved": RETRIEVED},
         })
+
+    print("split integrity and independent-group balance:")
+    validate_split_pair(out, "dev", "heldout")
 
     LAB.mkdir(parents=True, exist_ok=True)
     for name, samples in out.items():
@@ -461,6 +544,8 @@ def sources(root):
         seen.add(row[4])
         key = "catalog" if row[0] != "revshell-oneliner" else f"revshell-{split[row[1]]}"
         out[key].append(sample(*row))
+    print("reverse-shell split integrity and independent-group balance:")
+    validate_split_pair(out, "revshell-dev", "revshell-heldout")
     for key, samples in out.items():
         doc = {"schema_version": "1", "name": f"lab-{key}", "description": f"{key}: generated by scripts/build-lab-corpus.py sources.",
                "root": "/", "samples": samples}

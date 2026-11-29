@@ -106,13 +106,15 @@ sectors of disks named with \fB\-disk\fR, the EFI System Partition, Secure
 Boot state and boot entries, the WPBT table and PCI option ROMs.
 .TP
 .B cau ps \fR[\fPflags\fR]
-Scan the live process table for fileless, masquerade, injection and network
-shell indicators; \fB\-\-respond\fR stops or kills confirmed processes.
+Scan visible command lines on Linux, macOS and Windows. Windows and macOS
+support \fB\-\-respond kill\fR subject to operating system access checks. Linux adds fileless,
+masquerade, injection and network shell indicators and supports stop and kill.
 .TP
-.B cau net \fR[\fPflags\fR] | \fR<\fBblock\fP|\fBunblock\fP|\fBblocks\fP|\fBclear\fR>
-Scan the network plane, read entirely from /proc and /etc: every socket the
-kernel holds, per network namespace, attributed to the process and the
-executable behind it, plus the resolver configuration and the neighbour table.
+.B cau net \fR[\fPflags\fR] | \fR<\fBblock\fP|\fBunblock\fP|\fBblocks\fP|\fBclear\fP|\fBdns\fR>
+Scan visible connections on Linux, macOS and Windows. Linux adds network
+namespace, resolver and neighbour coverage. Windows and macOS support
+temporary firewall response through an interval scan or an explicitly
+configured agent. macOS requires the CAU PF anchor and launchd firewall broker.
 Reports fileless egress and bind shells, known-bad peers from the abuse-intel
 feed, handler ports, DNS-plane escape, connect sweeps, beaconing cadence and
 default-gateway MAC churn. \fB\-\-respond block\fR drops a confirmed finding's
@@ -120,6 +122,8 @@ peers in cau's own nftables table or iptables chains; the block expires
 (\fB\-\-block\-ttl\fR, 1h by default) and never covers loopback, this host's own
 addresses, its gateways or its resolvers. The subcommands manage blocks by hand;
 \fBclear\fR removes exactly what cau created.
+Use \fBcau net dns\fR to read resolver configuration and compare it with
+expected nameserver addresses.
 .TP
 .B cau defend \fR[\fPflags\fR]
 Chain every detection layer: correlate process, file, network, persistence,
@@ -135,6 +139,30 @@ SSH keys, accounts, sudoers, PAM and set-uid programs in writable directories.
 .B cau installed \fR[\fPflags\fR]
 Audit installed-package maintainer scripts (dpkg and pacman) for root-level
 tradecraft.
+.TP
+.B cau inventory \fR[\fPflags\fR]
+Report registered software from local system package and installer sources,
+with per-provider coverage and text or JSON output.
+.TP
+.B cau patches \fR[\fPflags\fR]
+Assess cached OS updates and restart readiness. On APT systems this reports
+an offline, read-only upgrade simulation and the age of the local indexes.
+On macOS, \fB\-\-online\fR lists offered updates through Software Update.
+.TP
+.B cau posture \fR[\fPflags\fR]
+Read firewall and system disk encryption settings on macOS, Windows or Linux.
+Use \fB\-\-format json\fR for source coverage and protection state.
+.TP
+.B cau notify \fR[\fPflags\fR]
+Show cau defend incidents as desktop notifications through the freedesktop
+notification service (KDE Plasma, GNOME). Alert text is escaped and spoofing
+characters are made visible. Use \fB\-\-once \-\-dry\-run\fR to print instead.
+.TP
+.B cau capabilities \fR[\fPflags\fR]
+List platform-provided scan, watch, vault, inventory, patch, DNS, security posture, service and kernel
+capabilities and distinguish supported providers from unavailable integrations.
+Use \fB\-\-format json\fR for the versioned report or
+\fB\-\-kernel-report file\fR to read a saved Linux kernel drift observation.
 .TP
 .B cau feed \fR<\fBlist\fP|\fBcheck\fP|\fBupdate\fR>
 Manage the local abuse-intel feed from its offline cache.
