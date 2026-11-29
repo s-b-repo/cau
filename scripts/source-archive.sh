@@ -24,7 +24,7 @@ public_source_path() {
     esac
     if [[ $path != */* ]]; then
         case "$path" in
-            .gitattributes|.gitignore|*.go|go.mod|go.sum|Makefile|LICENSE|CHANGELOG.md|PLAN.md|README.md|SECURITY.md|SUPPORT.md|gaps.md|pricing.toml|cau-guide.html|cau-guide.pdf)
+            .gitattributes|.gitignore|*.go|go.mod|go.sum|Makefile|LICENSE|CHANGELOG.md|DISCLAIMER.md|PLAN.md|README.md|SECURITY.md|SUPPORT.md|gaps.md|pricing.toml|cau-guide.html|cau-guide.pdf)
                 return 0 ;;
         esac
     fi

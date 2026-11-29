@@ -58,10 +58,12 @@ func TestDetectsDesktopSessionFootholds(t *testing.T) {
 	}
 }
 
-// Stock desktop content must stay below the threshold: the distro session
+// Stock Plasma content must stay below the threshold: the distro session
 // script, a benign widget that runs a command, a normal service menu, and
 // user-level activation of a name that brokers nothing.
-func TestDesktopSessionBenign(t *testing.T) {
+// (Named TestPlasma, not TestDesktop: the native smoke run on Windows and
+// macOS selects TestDesktop*, and this fixture relies on Unix permissions.)
+func TestPlasmaSessionBenign(t *testing.T) {
 	files := map[string]string{
 		"etc/passwd":                                                                                                   passwd,
 		"etc/xdg/plasma-workspace/env/env.sh":                                                                          "if [ -z \"${XDG_CONFIG_DIRS}\" ] ; then\n   XDG_CONFIG_DIRS=/etc/xdg:/usr/share/desktop-base/kf5-settings\n   export XDG_CONFIG_DIRS\nfi\n",
