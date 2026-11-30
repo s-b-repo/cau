@@ -309,7 +309,11 @@ install-kde:
 
 # The optional scheduled-scan units are installed but not enabled: a security
 # scanner that starts walking the filesystem at install time is a surprise, not
-# a feature. The Debian package and the PKGBUILD install these too.
+# a feature. The Debian package and the PKGBUILD install these too. The
+# tmpfiles rule travels with them because it is what creates /var/log/cau and
+# /var/lib/cau: cau-defend.service cannot create the directory it appends to,
+# so a package that shipped the units without it shipped a unit that could not
+# start.
 install-systemd:
 	install -d $(DESTDIR)$(PREFIX)/lib/systemd/system
 	install -m 0644 packaging/systemd/cau-daemon.service $(DESTDIR)$(PREFIX)/lib/systemd/system/
@@ -320,6 +324,8 @@ install-systemd:
 	install -m 0644 packaging/systemd/cau-update.timer $(DESTDIR)$(PREFIX)/lib/systemd/system/
 	install -d $(DESTDIR)$(PREFIX)/lib/sysusers.d
 	install -m 0644 packaging/cau.sysusers $(DESTDIR)$(PREFIX)/lib/sysusers.d/cau.conf
+	install -d $(DESTDIR)$(PREFIX)/lib/tmpfiles.d
+	install -m 0644 packaging/cau.tmpfiles $(DESTDIR)$(PREFIX)/lib/tmpfiles.d/cau.conf
 
 # Rotation for what the resident daemon writes. This is not optional polish for
 # a service designed to be left running: cau-defend.service appends to

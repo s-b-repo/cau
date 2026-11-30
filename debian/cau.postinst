@@ -1,6 +1,7 @@
 #!/bin/sh
 # Create the unprivileged system user that the optional cau-daemon.service and
-# cau-scan.service units run as. Harmless if the units are never enabled.
+# cau-scan.service units run as, and the directories those units write into.
+# Harmless if the units are never enabled.
 set -e
 
 case "$1" in
@@ -9,6 +10,19 @@ case "$1" in
             adduser --system --group --no-create-home --home /var/lib/cau \
                     --shell /usr/sbin/nologin cau
         fi
+        # /var/log/cau and /var/lib/cau. LogsDirectory=/StateDirectory= cannot
+        # create these in time for cau-defend.service to use them: systemd opens
+        # a unit's standard output before it applies either, and that unit's
+        # StandardOutput is append:/var/log/cau/defend.jsonl, so it starts and
+        # immediately fails with "Failed at step STDOUT", status 209, until the
+        # directory exists. 0.4.1 shipped exactly that.
+        #
+        # packaging/cau.tmpfiles is the portable form of this and is applied by
+        # the systemd package's dpkg trigger and at every boot; these two lines
+        # make it true at configure time on a host where that trigger never
+        # runs, which is a container or an install without systemd.
+        install -d -m 0750 /var/log/cau /var/lib/cau
+        chown cau:cau /var/log/cau /var/lib/cau 2>/dev/null || true
         ;;
     abort-upgrade|abort-remove|abort-deconfigure)
         ;;
