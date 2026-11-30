@@ -77,6 +77,17 @@ has "usr/share/bash-completion/completions/cau" || fail "missing bash completion
 has "usr/share/zsh/site-functions/_cau"         || fail "missing zsh completion"
 has "usr/share/fish/vendor_completions.d/cau.fish" || fail "missing fish completion"
 has "usr/lib/systemd/system/cau-scan.timer"     || fail "missing the scheduled-scan unit"
+# cau-defend.service appends to /var/log/cau/defend.jsonl, and systemd opens a
+# unit's stdout before it applies LogsDirectory=, so the unit cannot create that
+# directory itself. A package that ships the unit without this rule ships a unit
+# that fails to start with "Failed at step STDOUT", status 209.
+has "usr/lib/tmpfiles.d/cau.conf"               || fail "missing the tmpfiles rule"
+# No 2>/dev/null on the grep: if the rule cannot be read, the reason why is the
+# finding, and throwing stderr away is what this repo's regex sweep refuses.
+for d in /var/log/cau /var/lib/cau; do
+    grep -q "^d $d " "$root/usr/lib/tmpfiles.d/cau.conf" \
+        || fail "the tmpfiles rule does not create $d"
+done
 echo "   ok"
 
 echo "== version =="

@@ -99,6 +99,7 @@ sudo apt install ../cau_*_amd64.deb
 | `/usr/share/man/man1/cau.1`, `cau-mcp.1` | man pages |
 | `/usr/share/{bash,zsh,fish}/completions/...` | completions, all three shells |
 | `/usr/lib/systemd/system/cau-{daemon,scan}.service`, `cau-scan.timer` | optional scheduled-scan units |
+| `/usr/lib/tmpfiles.d/cau.conf` | creates `/var/log/cau` and `/var/lib/cau` at install and at boot |
 | `/usr/share/doc/cau/`, `/usr/share/licenses/cau/LICENSE` | docs and license |
 
 Runtime behaviour worth knowing before you ship an update:
@@ -106,6 +107,16 @@ Runtime behaviour worth knowing before you ship an update:
 - `debian/cau.postinst` creates the unprivileged system user `cau` that the
   units run as. On `remove`, the user stays (a reinstall must keep the uid the
   quarantine vault was written with); `purge` removes it.
+- It also creates `/var/log/cau` and `/var/lib/cau`, because
+  `cau-defend.service` cannot create the directory it appends to: systemd opens
+  a unit's standard output *before* it applies `LogsDirectory=`, so that unit
+  fails to start with `Failed at step STDOUT`, status 209, until the directory
+  exists. `packaging/cau.tmpfiles` is the portable form of the same rule —
+  applied by the systemd package's dpkg trigger and at every boot — so the RPM
+  and source installs get it from `make install-systemd` rather than from a
+  postinstall. Both directories are owned by the `cau` service user, the only
+  ownership the shipped units leave open: the scans run as `cau` and defend runs
+  as root. The vault's contents stay root-owned 0600.
 - The units are installed but never enabled or started: a security scanner that
   starts walking the filesystem at install time is a surprise, not a feature.
   `systemctl enable --now cau-scan.timer` is the operator's decision.

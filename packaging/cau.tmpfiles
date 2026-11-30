@@ -1,0 +1,34 @@
+# systemd-tmpfiles: create the directories cau's units write into.
+#
+# `d` creates the directory with the mode and ownership given, and adjusts the
+# mode and ownership of one that already exists. The trailing `-` disables
+# age-based cleanup, which is right for a log directory that is rotated by
+# logrotate instead: logrotate owns retention, and an empty rule here would race
+# it.
+#
+# systemd applies this three times for a .deb: at install, through the dpkg
+# trigger the systemd package declares on /usr/lib/tmpfiles.d; at every boot,
+# through systemd-tmpfiles-setup.service; and by hand with
+#
+#   systemd-tmpfiles --create /usr/lib/tmpfiles.d/cau.conf
+#
+# The explicit --create is how an RPM %post or a postinstall applies it on a
+# distribution that shipped the file while systemd was not running, which is why
+# one rule covers the Debian, RPM and source installs alike.
+#
+# Why this exists: cau-defend.service appends its incident log to
+# /var/log/cau/defend.jsonl, and systemd opens a unit's standard output *before*
+# it applies LogsDirectory=, so the unit cannot create the directory it writes
+# into itself. A package that ships the unit without shipping the directory
+# leaves cau-defend.service failing to start with "Failed at step STDOUT",
+# status 209 — which is exactly what 0.4.1 shipped.
+#
+# Both directories are owned by the cau service user, and that is not a
+# preference but the only choice the shipped units leave: cau-scan.service and
+# cau-daemon.service run as User=cau with StateDirectory=cau and
+# LogsDirectory=cau, so they need to own both, while cau-defend.service runs as
+# root and writes whether or not it owns them. The vault's contents are not
+# affected: defend writes them root-owned 0600, so the unprivileged account the
+# scans run as cannot read quarantined malware out of them.
+d /var/log/cau 0750 cau cau -
+d /var/lib/cau 0750 cau cau -
