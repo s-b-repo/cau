@@ -38,7 +38,15 @@ foreach ($name in 'cau.exe', 'cau-mcp.exe') {
 $wixArch = @{amd64 = 'x64'; arm64 = 'arm64'}[$Arch]
 $outputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
 $source = Join-Path $PSScriptRoot '../packaging/windows/CAU.wxs'
-& $Wix build -arch $wixArch -d "Payload=$payloadPath" -d "ProductVersion=$productVersion" -o $outputPath $source
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $outputPath -PathType Leaf)) {
+# Bounded, for the same reason the smoke scripts bound their external calls: an
+# unbounded `& $Wix build` keeps the step it was started from alive past that
+# step's own timeout-minutes, because GitHub's step timeout reaches this shell
+# and not the child it started. Two of these run before anything else in the
+# installer smoke, so a hung one was the most expensive thing the job could do.
+. "$PSScriptRoot/bounded.ps1"
+$build = Invoke-BoundedNative -Path $Wix `
+    -ArgumentList @('build', '-arch', $wixArch, '-d', "Payload=$payloadPath", '-d', "ProductVersion=$productVersion", '-o', $outputPath, $source) `
+    -Seconds 600 -What 'WiX build'
+if ($build.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $outputPath -PathType Leaf)) {
     throw "WiX did not build $outputPath"
 }
