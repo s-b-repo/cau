@@ -30,6 +30,10 @@ func PowerShell(ctx context.Context, script string) ([]byte, bool, error) {
 	for i, ch := range command {
 		binary.LittleEndian.PutUint16(encoded[2*i:], ch)
 	}
-	return run(ctx, filepath.Join(powershellDir, "powershell.exe"), env, nil, false,
-		"-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(encoded))
+	// Retried on a cold start, which the whole of a caller's budget can be spent
+	// on: see retryOnDeadline.
+	return retryOnDeadline(ctx, func(c context.Context) ([]byte, bool, error) {
+		return run(c, filepath.Join(powershellDir, "powershell.exe"), env, nil, false,
+			"-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(encoded))
+	})
 }
