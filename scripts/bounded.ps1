@@ -19,7 +19,12 @@
 function Invoke-BoundedNative {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
-        [AllowEmpty()][string[]]$ArgumentList = @(),
+        # No [AllowEmpty()] on this: that attribute type does not exist — the
+        # collection one is [AllowEmptyCollection()] — and an attribute that
+        # fails to resolve is a parse error, which took both windows jobs down
+        # on PR #23. It is also not needed: the parameter is not mandatory, so
+        # a caller omitting it gets @() from the default.
+        [string[]]$ArgumentList = @(),
         [int]$Seconds = 300,
         [string]$What = 'native command'
     )
