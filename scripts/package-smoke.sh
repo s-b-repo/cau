@@ -82,8 +82,10 @@ has "usr/lib/systemd/system/cau-scan.timer"     || fail "missing the scheduled-s
 # directory itself. A package that ships the unit without this rule ships a unit
 # that fails to start with "Failed at step STDOUT", status 209.
 has "usr/lib/tmpfiles.d/cau.conf"               || fail "missing the tmpfiles rule"
+# No 2>/dev/null on the grep: if the rule cannot be read, the reason why is the
+# finding, and throwing stderr away is what this repo's regex sweep refuses.
 for d in /var/log/cau /var/lib/cau; do
-    grep -q "^d $d " "$root/usr/lib/tmpfiles.d/cau.conf" 2>/dev/null \
+    grep -q "^d $d " "$root/usr/lib/tmpfiles.d/cau.conf" \
         || fail "the tmpfiles rule does not create $d"
 done
 echo "   ok"
