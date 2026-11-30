@@ -144,7 +144,33 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      # The action needs this repository's dependency graph. This repo's is
+      # switched off: GET /repos/<this>/dependency-graph/sbom answers 404, with
+      # a token, on a public repo where Advanced Security is free — and neither
+      # the REST PATCH nor the GraphQL updateRepository mutation can switch it
+      # on from here. With the graph off, the action fails every pull request
+      # with "Dependency review is not supported on this repository" whatever
+      # the diff contains, which is a red run that says nothing about the change.
+      #
+      # Ask the repository rather than assume: the review runs the moment the
+      # graph is switched on at settings/security_analysis, and says so loudly
+      # when it is not, so nobody reads a skipped review as a passing one.
+      # govulncheck above still runs either way; this is the per-change
+      # question, not the reachability one.
+      - name: Is the dependency graph available
+        id: graph
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh api "repos/${{ github.repository }}/dependency-graph/sbom" >/dev/null 2>&1; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::This repository's dependency graph is disabled, so the changed-dependency review is skipped. Enable it at github.com/${{ github.repository }}/settings/security_analysis to arm it."
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Review the changed dependencies
+        if: steps.graph.outputs.available == 'true'
         uses: actions/dependency-review-action@cc4f6536e38d1126c5e3b0683d469a14f23bfea4 # v3
         with:
           # A dependency with a known vulnerability that this code does not
