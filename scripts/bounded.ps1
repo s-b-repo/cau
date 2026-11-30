@@ -10,7 +10,6 @@
 # timeout-minutes: 12, ran 31m46s, and the whole job was cancelled at its 35-minute
 # budget — so the run reported a cancellation, and nothing about what had hung.
 #
-# The shape is Invoke-Msi's, which native-installer-smote.ps1 already uses for
 # The shape is Invoke-Msi's, which native-installer-smoke.ps1 already uses for
 # msiexec and which is proven on the runners: a -PassThru handle, a WaitForExit
 # with a deadline, and a Kill that takes the child with it past it. The output
@@ -25,7 +24,10 @@ function Invoke-BoundedNative {
         [string]$What = 'native command'
     )
 
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "$What: no executable at $Path" }
+    # ${What}, not $What: inside double quotes a colon after a bare name is read
+    # as a scope modifier ($env:, $global:, ...), so "$What: ..." is a parse
+    # error rather than a sentence. The braces delimit the name.
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "${What}: no executable at $Path" }
     $capture = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString('N') + '.out')
     # No -NoNewWindow: Invoke-Msi below does not use it either, and the two
     # redirection flags and -NoNewWindow are not a combination worth betting on.
