@@ -39,7 +39,7 @@ A roll-up of the OSS engine as it stands; the phase sections below hold the
 detail and the open items. Everything here is measured and gated in CI
 (`make ci`: vet, race tests, rule lint, coverage gate, eval gate).
 
-**Detectors (seven, single-pass, plus a fusion lattice):**
+**Detectors (ten, single-pass, plus a fusion lattice):**
 - Hash signatures, YARA (in-process libyara), string/API heuristics.
 - Static structure — own bounds-checked PE and ELF parsers, entropy, packer,
   overlay, Authenticode, TLSH/ssdeep/imphash similarity.
@@ -49,6 +49,15 @@ detail and the open items. Everything here is measured and gated in CI
 - Shell Link (.lnk) pass (`scanner/lnk`) — [MS-SHLLINK] parser reading
   weaponised-shortcut signals (interpreter arguments, encoded/hidden-window
   flags, env-var path obfuscation, executable target, icon lure, overlay).
+- OLE macro pass (`scanner/ole`) — [MS-CFB] parser + [MS-OVBA] decompression
+  reading VBA-macro tradecraft (auto-exec entry points, shell/interpreter and
+  download calls, obfuscation, embedded-object/Equation-Editor lures).
+- PDF document pass (`scanner/pdf`) — bounded lexical scan with `#xx` name
+  de-obfuscation reading malicious-PDF tradecraft (auto-run actions, embedded
+  JavaScript, Launch, embedded files, JS exploit primitives).
+- ISO container pass (`scanner/iso`) — bounded, cycle-safe ISO 9660 (+Joliet)
+  directory enumeration reading the mark-of-the-web-bypass smuggling shape
+  (a .lnk paired with an executable payload, hidden payloads, autorun.inf).
 - Fusion lattice — corroboration of sub-threshold detectors; never lowers a
   verdict.
 
@@ -70,10 +79,16 @@ detail and the open items. Everything here is measured and gated in CI
 - Detection-robustness harnesses for all four content detectors; they found and
   closed two case-sensitivity gaps (wannacry, generic-ransomware extensions).
 
-**ATT&CK coverage of shipped content:** T1140 and T1027.013 covered by the
-encoded-executable detector; **T1564.001 is the sole remaining declared content
-gap** (sensor-owned — a file scanner could only anchor on an attacker-controlled
-name, which the analytic-design rule forbids).
+**ATT&CK coverage of shipped content:** the engine now covers 46 techniques
+with content, and the expectation (`baselines/attack-coverage.txt`) carries no
+hard `gap` rows left — the document/archive detectors closed the last ones. The
+honest incompleteness is now carried by **`partial`** rows: T1057 and T1082
+(discovery via string/import patterns only) and T1564.001 (the ISO-container
+hidden-payload facet ships; host-filesystem hidden executables remain a Phase 11
+sensor row). Limitations are still published — as `partial` states and the
+"content with no ATT&CK technique" list — rather than as `gap` rows. A
+follow-up worth taking: widen the expectation to track genuinely-uncovered
+techniques as new published gaps, so the counterfactual stays visible.
 
 **Not yet shipped (see phases):** intelligence feeds
 and the EU-framework bindings (Phase 4), the ML ladder (Phase 5), the full
@@ -611,9 +626,24 @@ is part of the deliverable.
   **LNK shipped 2026-10-30** as `scanner/lnk` ([MS-SHLLINK] parser + detection, wired
   through the engine, fusion, ATT&CK coverage and all four reporters; `--no-lnk` /
   `--lnk-threshold`; adds coverage of T1204.002 and the T1059 family / T1027 from
-  shortcuts). OLE, PDF, CHM and ISO remain; OLE semantics go through the Phase 5 sidecar
-  runtime if Go ports lag — the corpus harness decides, not convenience. Each lands with
-  its own fuzz harness (see the parser-fuzzing gate).
+  shortcuts). **OLE shipped 2026-10-30** as `scanner/ole` ([MS-CFB] parser + [MS-OVBA]
+  decompression + VBA-macro detection, wired the same way; `--no-ole` / `--ole-threshold`;
+  adds coverage of T1137 and T1203 and joins T1105 / T1027 / the T1059 family /
+  T1204.002). Go-native, no sidecar needed. Macro-stomping is deferred (needs the
+  MODULEOFFSET dir-record parse; the v1 signature-scan locates CompressedContainers
+  without it — measure-or-don't-ship). **PDF shipped 2026-10-30** as `scanner/pdf`
+  (bounded lexical scan with `#xx` name de-obfuscation + malicious-document detection,
+  wired the same way; `--no-pdf` / `--pdf-threshold`; adds coverage of T1059.007 and
+  T1204.001 and joins T1027 / T1059 / T1105 / T1204.002). **ISO shipped 2026-10-30** as
+  `scanner/iso` (bounded, cycle-safe ISO 9660 + Joliet directory enumeration reading the
+  mark-of-the-web-bypass smuggling shape; `--no-iso` / `--iso-threshold`; adds coverage of
+  T1091, takes T1564.001 to *partial* — the ISO-container hidden-payload facet; the
+  host-filesystem facet is still the Phase 11 sensor row — and joins T1204.002). **CHM
+  deferred**: meaningful CHM detection needs LZX decompression (the malicious `<OBJECT>`
+  ShortCut command lives in the LZX-compressed HTML topics); a structural-only CHM pass
+  would sit below the FP bar, so per measure-or-don't-ship it waits for the LZX work
+  rather than shipping weak. Each shipped parser lands with its own fuzz harness (see the
+  parser-fuzzing gate).
 - [ ] Quarantine + canary primitives in the OSS engine: quarantine DB with
   integrity-checked restore, decoy/canary files as cheap ground truth for the behavior
   engine. The console ships full response by design; OSS analysts still need an honest
@@ -630,11 +660,12 @@ is part of the deliverable.
   Phase 1 gates.
   Progress: **every parser shipped so far is fuzzed** — `FuzzParsePE`,
   `FuzzParseELF`, `FuzzAnalyze` (static), `FuzzScan` (stego),
-  `FuzzScanHeuristicsData`, and `FuzzAnalyze` (encchain, added 2026-10-30), all
-  in `make fuzz` with seed corpora that also run as fast unit tests under `make
-  test`. The item stays open for the parsers not yet written (UEFI → Phase 8,
-  OLE/archives → Phase 9 document & archive vectors); each lands with its fuzz
-  harness in the same change.
+  `FuzzScanHeuristicsData`, `FuzzAnalyze` (encchain), `FuzzAnalyze` (lnk),
+  `FuzzAnalyze` (ole, the [MS-CFB] + [MS-OVBA] parsers), `FuzzAnalyze` (pdf) and
+  `FuzzAnalyze` (iso, the ISO 9660 enumerator), all in `make fuzz` with seed
+  corpora that also run as fast unit tests under `make test`. The item stays
+  open for the parsers not yet written (UEFI → Phase 8, CHM → Phase 9, pending
+  its LZX decompressor); each lands with its fuzz harness in the same change.
 - [ ] macOS decision, explicitly: Mach-O scanner plus the LOOBins content already
   ingested. Scope is set at the end of Phase 2 — OSS engine only, or console sensor
   surface. The one thing not accepted is drifting half-committed for two releases.
