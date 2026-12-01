@@ -27,6 +27,19 @@ All notable changes to CAU EDR. The format follows
 
 ### Added
 
+- **The persistence audit flags an executable hiding in a login-autostart
+  directory** (`persist.hidden-executable`, T1564.001). The anchor is the
+  location, never the name: an autostart directory exists so code runs at
+  login, so an executable hidden in it is an implant-shaped object — the same
+  dotfile in a home directory is a user's business and is never read. The
+  judgement is a directory listing plus the file's own mode and magic (ELF,
+  PE, Mach-O; no exec bit and no program header is a hidden file, which is not
+  this finding), a hidden `.desktop` is excluded because the autostart check
+  already reads its `Exec=` line, and a hidden symlink is never opened.
+  Measured on this host: 0 findings across the readable autostart surface
+  (`/etc/xdg/autostart`, 23 entries; the user's autostart, 1; `/root`'s is
+  unreadable unprivileged). This is the engine's facet of T1564.001; the
+  host-wide facet stays the Phase 11 sensor row and the coverage note says so.
 - **The coverage matrix publishes what it does not cover.**
   `baselines/attack-coverage.txt` declares the 20 genuinely-uncovered
   techniques of the PLAN Phase 11 matrix — every row whose owner is the sensor

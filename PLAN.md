@@ -231,8 +231,11 @@ uses every declared state: `covered`, the three `partial` rows above, and the
 `none` rows published below. The
 honest incompleteness inside what ships is carried by **`partial`** rows: T1057
 and T1082 (discovery via string/import patterns only) and T1564.001 (the
-ISO-container hidden-payload facet ships; host-filesystem hidden executables
-remain a Phase 11 sensor row). Limitations are still published — as `partial`
+ISO-container hidden-payload facet and the engine's autostart facet ship —
+`cau persist` flags an executable hidden in a login-autostart directory,
+measured 0 findings across this host's 25-entry autostart surface; hidden
+executables elsewhere on the host remain a Phase 11 sensor row). Limitations
+are still published — as `partial`
 states and the
 "content with no ATT&CK technique" list — rather than padded to full coverage.
 

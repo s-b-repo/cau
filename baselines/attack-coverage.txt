@@ -112,7 +112,7 @@ T1557       covered   Adversary-in-the-Middle (tradecraft)
 T1561.002   covered   Disk Wipe: Disk Structure Wipe (tradecraft)
 T1562.001   covered   Impair Defenses: Disable or Modify Tools (linuxpkg, tradecraft)
 T1562.002   covered   Impair Defenses: Disable Windows Event Logging (tradecraft)
-T1564.001   partial   Hide Artifacts: Hidden Files and Directories: ISO-container hidden payloads only (iso); host-filesystem hidden executables remain a Phase 11 sensor row
+T1564.001   partial   Hide Artifacts: Hidden Files and Directories: ISO-container hidden payloads (iso) plus executables hidden in login-autostart directories (persist); hidden executables elsewhere on the host remain a Phase 11 sensor row
 T1564.003   covered   Hide Artifacts: Hidden Window (tradecraft)
 T1564.007   covered   Hide Artifacts: VBA Stomping (archive, ole)
 T1571       covered   Non-Standard Port (linuxpkg)
