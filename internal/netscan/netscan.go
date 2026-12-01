@@ -35,6 +35,9 @@
 //     that is neither local nor a documented public one.
 //   - Connect sweeps: one process with established-or-pending connections to
 //     many distinct peers, the shape of service discovery (T1046).
+//   - Port sharing: two listeners on one port, in one namespace, that are not
+//     one program — the shape the plan catalogues as NOVEL-003, with no ATT&CK
+//     mapping because the technique has none yet.
 //   - Beaconing: repeated short connections to one peer at a regular interval,
 //     measured across samples by History (T1071.001).
 //   - Neighbour-table tampering: the default gateway's MAC changing under us, or

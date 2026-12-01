@@ -27,6 +27,22 @@ All notable changes to CAU EDR. The format follows
 
 ### Added
 
+- **The port-sharing bind-shell shape** (`netscan.listen.shared-port`,
+  NOVEL-003's engine half): two listeners on one port, in one network
+  namespace, that are not one program. The kernel's socket tables already carry
+  the socket-group membership, so a bind shell answering on the port of the
+  service it hides behind is told apart by its owner — while one binary's own
+  SO_REUSEPORT workers are excluded by the same-executable rule, systemd socket
+  activation is one socket handed to one service, and the grouping is keyed by
+  namespace so a container's published port is not this signal. Each binder's
+  bound address and executable are named in the finding. It corroborates
+  rather than acts (score 7, no live state) because the shape is not the
+  identity: an operator can deliberately run two SO_REUSEPORT services on one
+  port. Measured live on the development host: port 5353 reported —
+  kdeconnectd plus a second binder whose holder the unprivileged scan could not
+  read. The "which program should own this port" half of NOVEL-003 waits on a
+  service inventory this engine does not have, and the limitation is recorded
+  in `docs/limitations.md`.
 - **The rename-storm tripwire — the plan's missing ransomware canonical.**
   `cau defend` now counts renamed paths per data directory over a 30-second
   window (200 names trips it) and reports the directories past it as

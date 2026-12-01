@@ -76,7 +76,115 @@ func detect(socks []Socket, opts Options) []Finding {
 		}
 		out = append(out, socketFindings(s, ctx)...)
 	}
-	return append(out, sweepFindings(socks)...)
+	out = append(out, sweepFindings(socks)...)
+	return append(out, sharedPortFindings(socks)...)
+}
+
+// sharedPortFindings is the per-port binder reconciliation (NOVEL-003): two
+// listeners on one port, in one network namespace, that are not the same
+// program. The port-sharing shape is how a bind shell coexists with the real
+// service it hides behind, and the kernel's socket-group membership is in the
+// table already: SO_REUSEPORT gives each binder its own socket, so the
+// listeners are told apart by inode and by owner.
+//
+// The benign shapes are excluded by construction. One binary's own workers
+// under SO_REUSEPORT share an executable, and workers are excluded; systemd
+// socket activation is ONE socket handed to one service, not two binders; and
+// a container's sockets live in that container's namespace, which the grouping
+// is keyed by. What is left is two different programs answering on one port,
+// which no ordinary service does — reported, never acted on, because the shape
+// is the evidence and an operator can arrange it deliberately.
+func sharedPortFindings(socks []Socket) []Finding {
+	type binder struct {
+		exe string
+		pid int
+		at  string // the bound address, so the report can say which listener
+	}
+	// The group is keyed by proto, namespace and port; the port rides along
+	// so the finding never re-parses a port back out of the key it made.
+	type group struct {
+		port int
+		exes map[string]binder
+	}
+	byPort := map[string]*group{}
+	for _, s := range socks {
+		if !s.listening() || s.Local.Port == 0 {
+			continue
+		}
+		key := s.Proto + "/" + s.NetNS + ":" + strconv.Itoa(s.Local.Port)
+		g := byPort[key]
+		if g == nil {
+			g = &group{port: s.Local.Port, exes: map[string]binder{}}
+			byPort[key] = g
+		}
+		exe := TrimDeleted(s.Exe)
+		if prev, ok := g.exes[exe]; ok {
+			// Same executable again: a worker, an inherited descriptor, or a
+			// dual-stack bind. One binder, however many sockets it holds.
+			if prev.pid == 0 {
+				prev.pid, prev.at = s.PID, s.Local.String()
+				g.exes[exe] = prev
+			}
+			continue
+		}
+		g.exes[exe] = binder{exe: exe, pid: s.PID, at: s.Local.String()}
+	}
+	ports := make([]string, 0, len(byPort))
+	for p := range byPort {
+		ports = append(ports, p)
+	}
+	sort.Strings(ports)
+
+	var out []Finding
+	for _, key := range ports {
+		g := byPort[key]
+		if len(g.exes) < 2 {
+			continue
+		}
+		// An unattributed listener counts as a second binder only when
+		// something on the port is attributable: without root, another user's
+		// process can hold a socket whose executable cannot be read, and one
+		// nameless socket beside nothing else is not a reconciliation.
+		named := 0
+		for exe := range g.exes {
+			if exe != "" {
+				named++
+			}
+		}
+		if named == 0 {
+			continue
+		}
+		holders := make([]string, 0, len(g.exes))
+		for _, exe := range sortedKeys(g.exes) {
+			b := g.exes[exe]
+			who := b.at + ": an unattributed listener (its holder was not readable)"
+			if exe != "" {
+				who = b.at + ": " + exe
+				if b.pid > 0 {
+					who += " pid " + strconv.Itoa(b.pid)
+				}
+			}
+			holders = append(holders, who)
+		}
+		out = append(out, Finding{
+			Class: "netscan.listen.shared-port", Score: 7, Technique: "",
+			Detail: fmt.Sprintf("%s is held by %d binders that are not one program: %s. The port-sharing shape (the plan catalogues it as NOVEL-003): a bind shell can answer on the port of the service it hides behind",
+				sharedPortLabel(key), len(holders), strings.Join(holders, "; ")),
+			Evidence: sharedPortLabel(key), Port: g.port,
+		})
+	}
+	return out
+}
+
+// sharedPortLabel renders the group as proto/address:port, so a dual-stack
+// pair or two namespaces never render as the same unnamed port.
+func sharedPortLabel(key string) string {
+	slash := strings.IndexByte(key, '/')
+	colon := strings.LastIndexByte(key, ':')
+	if slash < 0 || colon < slash {
+		return key
+	}
+	return key[:slash] + " " + key[slash+1:colon]
 }
 
 // socketFindings scores one socket. It is a pure function of the row and the
