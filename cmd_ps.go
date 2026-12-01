@@ -246,7 +246,9 @@ const kernelBlockTimeout = 30 * time.Second
 // firewall: an operator reading "block-exe armed" on a host where it cannot work
 // is the same untruth the netblock warning exists to prevent.
 func kernelGuardCanBlock(bin string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), kernelBlockTimeout)
+	// Same standing as kernelBlock: no caller holds a context here, and this
+	// deadline is what bounds the startup probe.
+	ctx, cancel := context.WithTimeout(context.Background(), kernelBlockTimeout) // audit:ok no caller holds a context here, and this deadline bounds the one-shot startup probe
 	defer cancel()
 	out, err := exec.CommandContext(ctx, bin, "enforce", "status").CombinedOutput()
 	if err != nil {
