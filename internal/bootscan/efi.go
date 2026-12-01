@@ -41,9 +41,15 @@ type EFIReport struct {
 	Variables int    `json:"variables"`
 	// SecureBoot and SetupMode are nil when the variable is absent or
 	// unreadable: unknown is a state, and it is not reported as "off".
-	SecureBoot  *bool       `json:"secure_boot,omitempty"`
-	SetupMode   *bool       `json:"setup_mode,omitempty"`
-	BootCurrent string      `json:"boot_current,omitempty"`
+	SecureBoot  *bool  `json:"secure_boot,omitempty"`
+	SetupMode   *bool  `json:"setup_mode,omitempty"`
+	BootCurrent string `json:"boot_current,omitempty"`
+	// BootNext is the pending one-shot override, the variable a firmware
+	// update sets to boot the updater once. It is read, not baselined:
+	// updates use it legitimately, so a change in it is not drift — but an
+	// override that points nowhere is reported, and an override still
+	// pending at rest is reported as the observation it is.
+	BootNext    string      `json:"boot_next,omitempty"`
 	BootOrder   []string    `json:"boot_order,omitempty"`
 	BootEntries []BootEntry `json:"boot_entries,omitempty"`
 
@@ -283,6 +289,15 @@ func ScanEFIVars(dir, dbxReference string) (*EFIReport, []Finding, []string) {
 	if data, ok := readVar(dir, "BootCurrent", guidGlobal); ok && len(data) >= 2 {
 		rep.BootCurrent = fmt.Sprintf("%04X", binary.LittleEndian.Uint16(data))
 	}
+	if data, ok := readVar(dir, "BootNext", guidGlobal); ok && len(data) >= 2 {
+		rep.BootNext = fmt.Sprintf("%04X", binary.LittleEndian.Uint16(data))
+		// A one-shot entry whose variable is unreadable is still the entry the
+		// next boot will use, so an unreadable target is named rather than
+		// silently dropped.
+		if _, bad := readVar(dir, "Boot"+rep.BootNext, guidGlobal); bad {
+			rep.Unreadable = append(rep.Unreadable, "Boot"+rep.BootNext)
+		}
+	}
 	inOrder := map[string]bool{}
 	if data, ok := get("BootOrder", guidGlobal); ok {
 		for i := 0; i+1 < len(data) && len(rep.BootOrder) < maxBootEntries; i += 2 {
@@ -331,6 +346,27 @@ func ScanEFIVars(dir, dbxReference string) (*EFIReport, []Finding, []string) {
 		if !bootIDs[id] {
 			out = append(out, finding("efi.bootorder-dangling", "BootOrder",
 				"BootOrder names Boot"+id+", which does not exist", ""))
+		}
+	}
+	if rep.BootNext != "" {
+		// An override that points at an entry that does not exist: the next
+		// boot has nowhere to go, so it is a hostile or broken redirect
+		// rather than an update that forgot to clear its variable.
+		if !bootIDs[rep.BootNext] {
+			out = append(out, finding("efi.bootnext-dangling", "BootNext",
+				"BootNext redirects the next boot to Boot"+rep.BootNext+", which does not exist: a one-shot override pointing nowhere", "Boot"+rep.BootNext))
+		} else if inOrder[rep.BootNext] {
+			// In order and in BootOrder: the ordinary shape a firmware update
+			// leaves behind, and it is reported as the observation it is —
+			// never scored, because judging it would flag the update.
+			out = append(out, finding("efi.bootnext-pending", "BootNext",
+				"BootNext redirects the next boot to Boot"+rep.BootNext+", which BootOrder also lists: the one-shot shape updates use, observed not judged", "Boot"+rep.BootNext))
+		} else {
+			// Exists but is not in the order: the next boot goes somewhere
+			// this host would never choose by itself, and the entry it names
+			// is the thing to read.
+			out = append(out, finding("efi.bootnext-outside-order", "BootNext",
+				"BootNext redirects the next boot to Boot"+rep.BootNext+", which is not in BootOrder: a one-shot entry outside the host's own order", "Boot"+rep.BootNext))
 		}
 	}
 

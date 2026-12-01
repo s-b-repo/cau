@@ -27,6 +27,16 @@ All notable changes to CAU EDR. The format follows
 
 ### Added
 
+- **The one-shot boot override is read and reported** (`efi.bootnext-pending`,
+  `efi.bootnext-outside-order`, `efi.bootnext-dangling`). `BootNext` redirects
+  the *next* boot to one entry — the shape a firmware update uses to boot its
+  updater once, and the shape an attacker uses to boot a loader once. A pending
+  override in the host's own order is observed and never scored (that is the
+  update shape); an override to an entry BootOrder does not list is scored; an
+  override to an entry that does not exist is scored highest, because the next
+  boot then has nowhere to go. It is deliberately not part of the signed
+  baseline: the updates that set it legitimately would make every baseline
+  stale, which is the same reasoning that keeps dbx growth judged by counts.
 - **The port-sharing bind-shell shape** (`netscan.listen.shared-port`,
   NOVEL-003's engine half): two listeners on one port, in one network
   namespace, that are not one program. The kernel's socket tables already carry

@@ -989,8 +989,13 @@ command, not part of the per-file `cau scan`. The remaining Phase 8 items below 
   tampered baseline or an unusable key fails the run. Measured: 10 checks on one host
   within one boot, 0 differences. **Open:** stability across reboots is unmeasured;
   SBAT and MOK are not checked against published revocation levels; the reference dbx
-  is operator-supplied; dbx growth is judged by counts plus a digest; `BootNext` is
-  not recorded; ROM and WPBT contents are not read.
+  is operator-supplied; dbx growth is judged by counts plus a digest; ROM and WPBT
+  contents are not read. **BootNext is now read and reported (2026-12-01)** — a
+  one-shot override is still pending at rest is the observation (`efi.bootnext-pending`,
+  never scored, because updates use the same shape), an override to an entry outside
+  BootOrder is scored, and an override to an entry that does not exist is scored
+  highest. It is deliberately *not* in the baseline: the updates that set it
+  legitimately would make every baseline stale.
 - [x] `cau boot-scan` — OSS, strictly read-only: local ESP scan + firmware capsule/EFIVAR
   inventory, MBR/VBR/GPT sanity check (Petya-class bootkit coverage). Hard boundary: the
   engine never images or flashes live chips; SPI/eSPI work stays with opt-in operator
