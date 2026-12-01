@@ -2516,6 +2516,16 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 				b.Backend(), blockDuration(b), strings.Join(b.Protected(), " "))
 		}
 	}
+	// A guard that cannot refuse one file cannot answer --block-exe, and the
+	// engine says so once at startup rather than per incident, the same bargain
+	// the firewall probe above makes. The rest of the defence is unaffected.
+	if *blockExe {
+		if err := kernelGuardCanBlock(*kernelBin); err != nil {
+			status("[WARN] --block-exe: %v", err)
+			*blockExe = false
+		}
+	}
+
 	d.ready()
 
 	// The signed baseline, read once at startup. Everything that asks "is this

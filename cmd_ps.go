@@ -231,6 +231,35 @@ func kernelBlock(bin, path string) error {
 
 const kernelBlockTimeout = 30 * time.Second
 
+// kernelGuardCanBlock reports whether the guard this engine shells out to would
+// actually refuse a file if asked.
+//
+// `cau-kernel enforce block <path>` denies one inode through lsm/file_open, and
+// that program is only loaded when the operator started the guard as
+// `enforce run --core <lsm_fileopen.bpf.o>`. It is a separate, opt-in residency
+// from the one that ships by default: `enforce run` attaches the global
+// execution-freeze latch and carries no per-inode policy. Without the CO-RE
+// program every block attempt fails with "no resident enforcer is running".
+//
+// Ask, rather than assume, so the engine reports this once at startup instead of
+// failing per incident the way the network layer already reports a host with no
+// firewall: an operator reading "block-exe armed" on a host where it cannot work
+// is the same untruth the netblock warning exists to prevent.
+func kernelGuardCanBlock(bin string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), kernelBlockTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "enforce", "status").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s enforce status: %v: %s", bin, err, strings.TrimSpace(string(out)))
+	}
+	// The pinned control map is what `enforce block` writes to, so without it the
+	// command cannot refuse anything however successfully it runs.
+	if strings.Contains(string(out), "no resident enforcer") {
+		return fmt.Errorf("the guard has no resident enforcer: start `cau-kernel enforce run --core lsm_fileopen.bpf.o` to make per-file blocks possible")
+	}
+	return nil
+}
+
 func truncStr(s string, n int) string {
 	if len(s) > n {
 		return s[:n] + "…"
