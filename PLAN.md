@@ -37,6 +37,26 @@ detection or prevention capability the free agent lacks**. Nothing a lone agent
 can do is ever moved behind the paywall; the paid surface is structurally the
 multi-agent pane, not a crippled feature of the agent.
 
+### Declined: an MDR web dashboard in this repo
+
+The consumer-suite ask — a browser page over the agent, the thing Avast-style
+MDR dashboards ship — is declined here, on purpose, and recorded so it is not
+re-litigated as a forgotten gap. It is a new **authenticated API surface in a
+security tool**: a listener, a session and auth model, an exposure boundary and
+a stateful server that outlives any scan. That is a design conversation with
+acceptance criteria (socket vs. port, auth model, what every endpoint exposes,
+anti-tamper of the API itself) — and the easy shape of it is the one the
+hardening section already refuses: *no listening network ports on the host
+(console-relay model with mTLS and per-identity keys)*. Bolting a page on first
+creates exactly the surface this repo's own comments keep declining, on a host
+where a lone operator needs nothing but artifacts. The free agent's answer is
+machine-readable outputs (text, versioned JSON, SARIF 2.1.0, OCSF 1.3.0, CEF /
+LEEF / ECS / OTLP, STIX 2.1, tab-separated syslog) plus the read-only MCP
+server, which is where an operator's own tooling — a dashboard they build —
+attaches without the engine growing a listener. Fleet-scale management is the
+proprietary console's structural boundary (see the licensing rows), and the
+console's web GUI is where an MDR dashboard belongs.
+
 ---
 
 ## Endpoint management and platform coverage
@@ -207,15 +227,26 @@ last written, and from 46 after the Linux software-package detector landed
 T1098.004, T1548.003, T1222.002, T1543.002, T1053.003, T1546.004, T1105,
 T1571, T1027, T1070, and T1542.001 System Firmware from the UEFI scan), and the
 expectation (`baselines/attack-coverage.txt`)
-carries no hard `gap` rows left — the document/archive detectors closed the
-last ones. The
-honest incompleteness is now carried by **`partial`** rows: T1057 and T1082
-(discovery via string/import patterns only) and T1564.001 (the ISO-container
-hidden-payload facet ships; host-filesystem hidden executables remain a Phase 11
-sensor row). Limitations are still published — as `partial` states and the
-"content with no ATT&CK technique" list — rather than as `gap` rows. A
-follow-up worth taking: widen the expectation to track genuinely-uncovered
-techniques as new published gaps, so the counterfactual stays visible.
+uses every declared state: `covered`, the three `partial` rows above, and the
+`none` rows published below. The
+honest incompleteness inside what ships is carried by **`partial`** rows: T1057
+and T1082 (discovery via string/import patterns only) and T1564.001 (the
+ISO-container hidden-payload facet ships; host-filesystem hidden executables
+remain a Phase 11 sensor row). Limitations are still published — as `partial`
+states and the
+"content with no ATT&CK technique" list — rather than padded to full coverage.
+
+**The counterfactual shipped 2026-12-01** (the follow-up this paragraph used to
+name as "worth taking"): the expectation now declares the 20 genuinely-uncovered
+techniques of the Phase 11 matrix below — every row whose owner is the sensor or
+the console — as `none` rows with the owner and the analytic named, so the
+matrix reads 95 with content / 20 declared not-covered instead of a silent
+short list. A declared row that ever gains engine content fails the gate the
+same way a lost technique does. **No detection content was written for them:**
+writing YARA blind against a recall/specificity corpus this repo does not have
+is how an engine ends up flagging its own repo — the `none` state is the honest
+endpoint for sensor- and console-owned requirements, and their analytics stay
+where the plan's own table puts them.
 
 **Measured 2026-11-11** (`v0.3.0-2-g8cdb25b`, re-run end to end): the first
 recall number that is not synthetic. A local lab
@@ -1477,6 +1508,16 @@ T1091 (unimplemented in the corpus) is dropped.
 | T1041 | Exfil over C2 | covered by the C2 channel analytics above | sensor |
 | T1048.003 | Exfil via URL params | NOVEL-006 egress check | console |
 | T1485 / T1489 / T1498 | Impact | mass permission/ownership-change alerts; kill-pool; egress flood shaping with attribution | sensor |
+
+**Declared, not padded (2026-12-01):** every row of this table the engine does
+not already cover is declared `none` in `baselines/attack-coverage.txt`, with
+this table's owner and analytic carried into the note: T1573.002, T1008,
+T1037.004, T1546.016, T1046, T1016, T1033, T1083, T1110.001, T1110.003,
+T1552.001, T1003.008, T1021.004, T1210, T1005, T1119, T1041, T1048.003, T1485,
+T1489, T1498. The gate fails both ways: a covered row that loses content, and a
+declared row that gains content without being recorded on purpose. A technique
+this table assigns to the sensor or the console is a *published* not-covered
+row in the engine's matrix, never an omission.
 
 - [x] `cau coverage --format sarif`: per-technique state rendered as detected / partial /
   planned / none. Same honesty rule as the Phase 4 matrix: techniques with no rule are

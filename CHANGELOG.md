@@ -5,6 +5,34 @@ All notable changes to CAU EDR. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The coverage matrix publishes what it does not cover.**
+  `baselines/attack-coverage.txt` declares the 20 genuinely-uncovered
+  techniques of the PLAN Phase 11 matrix — every row whose owner is the sensor
+  or the console — as `none` rows with the owner and the analytic named
+  (T1573.002, T1008, T1037.004, T1546.016, T1046, T1016, T1033, T1083,
+  T1110.001, T1110.003, T1552.001, T1003.008, T1021.004, T1210, T1005, T1119,
+  T1041, T1048.003, T1485, T1489, T1498). `cau coverage` renders them in its
+  text table, JSON `gaps`, grey Navigator entries and SARIF informational
+  results that name the owning engine, and
+  `cau honesty` counts them ("declared gaps: 20, owned by sensor/console"). The
+  gate still fails both ways — a covered row that loses its content, and a
+  declared row that gains it without being recorded on purpose — so an
+  uncovered technique can no longer hide by having no row at all. The ATT&CK
+  catalog gained the matching names (data, not a coverage claim) so no
+  expected row renders blank. No detection content was written for these rows:
+  their analytics are runtime telemetry the file scanner does not own.
+
+### Changed
+
+- **PLAN: the MDR-dashboard ask is declined on the record.** A browser
+  dashboard over the agent is a new authenticated API surface in a security
+  tool, and its easy shape is the one the hardening section already refuses
+  (no listening ports on the host). Recorded under "Product shape" with the
+  reason and the free-agent alternative (machine-readable outputs plus the
+  read-only MCP server), so it is a decision rather than a forgotten gap.
+
 ## [0.4.1] - 2026-11-29
 
 The first published release of the 0.4 line. 0.4.0 was tagged, but its

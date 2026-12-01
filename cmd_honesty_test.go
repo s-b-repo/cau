@@ -6,12 +6,14 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/s-b-repo/cau/internal/coverage"
 	"github.com/s-b-repo/cau/internal/eval"
 	"github.com/s-b-repo/cau/internal/honesty"
 	"github.com/s-b-repo/cau/internal/report"
@@ -232,23 +234,38 @@ func TestHonestyTextAndMarkdown(t *testing.T) {
 	}
 
 	// Declared gaps are listed by id in both renderings. The committed
-	// expectation may declare none, so add two rows to a copy of it: a planned
-	// gap and one owned by the sensor.
+	// expectation already declares its sensor/console rows (the counterfactual
+	// that shipped 2026-12-01), so add two rows to a copy of it: a planned gap
+	// and one owned by the sensor, both on ids the committed file does not
+	// carry (a duplicate row fails the expectation parse instead).
 	committed, err := os.ReadFile(honestyDefaultExpect)
 	if err != nil {
 		t.Fatal(err)
 	}
+	prev, err := coverage.LoadExpect(honestyDefaultExpect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownedNone := 0
+	for _, r := range prev.Rows {
+		if r.State == coverage.StateNone {
+			ownedNone++
+		}
+	}
 	withGaps := filepath.Join(t.TempDir(), "expect.txt")
-	rows := "T1200  gap   hardware additions: no content yet\nT1046  none  network telemetry; the sensor owns it\n"
+	rows := "T1200  gap   hardware additions: no content yet\nT1199  none  hardware absence: the sensor owns it\n"
 	if err := os.WriteFile(withGaps, append(committed, rows...), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// The committed file's none rows plus the two appended rows: one planned,
+	// one more owned by the sensor/console.
+	wantCount := fmt.Sprintf("%d (1 planned, %d owned by sensor/console)", ownedNone+2, ownedNone+1)
 	for _, format := range []string{"text", "markdown"} {
 		code, out, errOut := runHonesty(t, honestyRepoArgs(t, "--strict", "--format", format, "--expect", withGaps)...)
 		if code != report.ExitOK {
 			t.Fatalf("%s with declared gaps: exit %d\n%s\n%s", format, code, errOut, out)
 		}
-		for _, want := range []string{"T1200", "T1046", "planned", "none", "hardware additions", "the sensor owns it", "2 (1 planned, 1 owned by sensor/console)"} {
+		for _, want := range []string{"T1200", "T1199", "planned", "none", "hardware additions", "the sensor owns it", wantCount} {
 			if !strings.Contains(out, want) {
 				t.Errorf("%s does not show the declared gap detail %q", format, want)
 			}

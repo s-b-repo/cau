@@ -89,6 +89,7 @@ var tacticToPhase = map[string]string{
 	attack.Discovery:       Discovery,
 	attack.LateralMovement: LateralMovement,
 	attack.Collection:      Collection,
+	attack.Exfiltration:    Exfiltration,
 	attack.C2:              CommandAndControl,
 	attack.Impact:          Impact,
 }

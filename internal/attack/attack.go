@@ -36,6 +36,7 @@ const (
 	Discovery       = "Discovery"
 	LateralMovement = "Lateral Movement"
 	Collection      = "Collection"
+	Exfiltration    = "Exfiltration"
 	C2              = "Command and Control"
 	Impact          = "Impact"
 )
@@ -163,6 +164,36 @@ var catalog = map[string]Technique{
 	"T1556.003": {"T1556.003", "Modify Authentication Process: Pluggable Authentication Modules", []string{CredAccess, DefenseEvasion, Persistence}},
 	"T1562.001": {"T1562.001", "Impair Defenses: Disable or Modify Tools", []string{DefenseEvasion}},
 	"T1571":     {"T1571", "Non-Standard Port", []string{C2}},
+
+	// Techniques the coverage expectation declares as not covered: the PLAN
+	// Phase 11 rows owned by the sensor or the console, catalogued so the
+	// expectation's gap/none rows render with a name and tactics. The catalog
+	// is data, not a claim of coverage: the matrix says what is detected, this
+	// only says what an id is called.
+	"T1008":     {"T1008", "Fallback Channels", []string{C2}},
+	"T1037":     {"T1037", "Boot or Logon Initialization Scripts", []string{Persistence, PrivEsc}},
+	"T1037.004": {"T1037.004", "Boot or Logon Initialization Scripts: RC Scripts", []string{Persistence, PrivEsc}},
+	"T1005":     {"T1005", "Data from Local System", []string{Collection}},
+	"T1016":     {"T1016", "System Network Configuration Discovery", []string{Discovery}},
+	"T1021.004": {"T1021.004", "Remote Services: SSH", []string{LateralMovement}},
+	"T1033":     {"T1033", "System Owner/User Discovery", []string{Discovery}},
+	"T1046":     {"T1046", "Network Service Discovery", []string{Discovery}},
+	"T1083":     {"T1083", "File and Directory Discovery", []string{Discovery}},
+	"T1119":     {"T1119", "Automated Collection", []string{Collection}},
+	"T1202":     {"T1202", "Indirect Command Execution", []string{DefenseEvasion}},
+	"T1210":     {"T1210", "Exploitation of Remote Services", []string{LateralMovement}},
+	"T1485":     {"T1485", "Data Destruction", []string{Impact}},
+	"T1489":     {"T1489", "Service Stop", []string{Impact}},
+	"T1498":     {"T1498", "Network Denial of Service", []string{Impact}},
+	"T1552.001": {"T1552.001", "Unsecured Credentials: Credentials In Files", []string{CredAccess}},
+	"T1546.016": {"T1546.016", "Event Triggered Execution: Installer Packages", []string{Persistence, PrivEsc}},
+	"T1573":     {"T1573", "Encrypted Channel", []string{C2}},
+	"T1573.002": {"T1573.002", "Encrypted Channel: Asymmetric Cryptography", []string{C2}},
+	"T1041":     {"T1041", "Exfiltration Over C2 Channel", []string{Exfiltration}},
+	"T1048":     {"T1048", "Exfiltration Over Alternative Protocol", []string{Exfiltration}},
+	"T1048.003": {"T1048.003", "Exfiltration Over Alternative Protocol: Exfiltration Over Unencrypted Non-C2 Protocol", []string{Exfiltration}},
+	"T1110.001": {"T1110.001", "Brute Force: Password Guessing", []string{CredAccess}},
+	"T1110.003": {"T1110.003", "Brute Force: Password Spraying", []string{CredAccess}},
 }
 
 var idRe = regexp.MustCompile(`^T[0-9]{4}(\.[0-9]{3})?$`)

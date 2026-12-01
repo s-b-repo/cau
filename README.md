@@ -201,7 +201,7 @@ measurement tests named in [docs/evaluation.md](docs/evaluation.md).
 | kernel guards load and behave | the running kernel in QEMU, real verifier and real `execve` (`cau-kernel`: `make vm-test`) | 57/57 scenarios through the real CLI, including `ssh host cmd` shells, inetd listeners, blocking a running file, the guard's process identity and fail-open |
 | the response really happens, and only where it should | the running kernel in QEMU, the real binary with its defaults as real root (`make vm-respond`) | 19/19: a shell on a TCP socket and a deleted binary stopped, one killed, a file moved to the vault and caught again when re-dropped; argv text, `/etc` and PID 1 left alone |
 | nothing regresses silently | `corpus/smoke` on every push | 100 % recall, 0 false positives, gated in CI against the committed baseline |
-| coverage claims are derived, not typed | `cau coverage` on every push | 95 techniques with content — 92 covered, 3 held honestly as `partial` — and no declared gaps, gated against `baselines/attack-coverage.txt`; every bundled rule passes `cau rules lint` |
+| coverage claims are derived, not typed | `cau coverage` on every push | 95 techniques with content — 92 covered, 3 held honestly as `partial` — and 20 declared not-covered (`none`, owned by sensor/console, named with their analytic), gated against `baselines/attack-coverage.txt`; every bundled rule passes `cau rules lint` |
 
 Details and caveats in [docs/evaluation.md](docs/evaluation.md).
 

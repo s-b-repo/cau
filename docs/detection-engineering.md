@@ -35,11 +35,27 @@ technique is a regression; a rule that adds one has to be recorded on
 purpose. Each technique carries one of four states: detected (content maps to it),
 partial (content maps but the coverage is acknowledged incomplete, as the
 discovery command-pattern analytics are), planned (a declared gap on the
-roadmap: T1027.013, T1140, T1564.001) and none (no content and none planned
-because the sensor or console owns it). The planned gaps are rendered in the
-Navigator layer in grey and as SARIF warnings rather than left blank, which
-is the DETT&CT principle of scoring visibility honestly instead of implying
-coverage.
+engine's own roadmap — the expectation carries none today) and none (no content
+and none planned because the sensor or the console owns it). The `none` rows
+are the counterfactual published below. Not-covered rows are never left blank:
+they render in the Navigator layer in grey and in SARIF as informational
+results stating which engine owns them — a `planned` row is the one state the
+SARIF renders as a warning — which is the DETT&CT principle of scoring
+visibility honestly instead of implying coverage.
+
+### The declared gaps are the counterfactual
+
+As of 2026-12-01 the expectation carries **20 `none` rows** beside its 92
+covered and 3 partial: every technique of the PLAN Phase 11 matrix that this
+engine does not cover and that the sensor or the console owns (T1573.002,
+T1008, T1037.004, T1546.016, T1046, T1016, T1033, T1083, T1110.001, T1110.003,
+T1552.001, T1003.008, T1021.004, T1210, T1005, T1119, T1041, T1048.003, T1485,
+T1489, T1498), each with the owner and the declared analytic in its note. They
+are rendered by `cau coverage` (text table, JSON `gaps`, grey Navigator
+entries, SARIF informational results that name the owning engine) and counted
+by `cau honesty` ("Declared gaps: 20, 0 planned, 20 owned by sensor/console").
+Declaring them costs nothing and closes the one gap the matrix used to hide: a
+technique with no row anywhere was indistinguishable from one without content.
 
 ## The content behind the matrix
 
@@ -59,7 +75,8 @@ coverage.
 | | | `similarity` | 3 |
 
 **355 entries in total.** They map to **95 ATT&CK techniques with content** —
-92 covered and 3 partial (T1057, T1082, T1564.001) — with **0 declared gaps**
+92 covered and 3 partial (T1057, T1082, T1564.001) — with **20 sensor/console
+rows declared not covered** (`none`; see below)
 and 22 entries carrying content that maps to no technique. `cau honesty`
 reports the same three numbers in the same words, and the expectation file
 `baselines/attack-coverage.txt` carries one row per technique, which CI
