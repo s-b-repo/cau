@@ -48,9 +48,12 @@ All notable changes to CAU EDR. The format follows
   bound address and executable are named in the finding. It corroborates
   rather than acts (score 7, no live state) because the shape is not the
   identity: an operator can deliberately run two SO_REUSEPORT services on one
-  port. Measured live on the development host: port 5353 reported —
-  kdeconnectd plus a second binder whose holder the unprivileged scan could not
-  read. The "which program should own this port" half of NOVEL-003 waits on a
+  port. Measured live on the development host, and the measurement is the reason
+  for the one exclusion the check carries: the first run reported UDP 5353 held
+  by kdeconnectd and an unattributed second binder, which is avahi-daemon —
+  mDNS is the protocol where every responder binds 5353 with SO_REUSEPORT.
+  That port is excluded as protocol-shared (the port beside it still reports).
+  The "which program should own this port" half of NOVEL-003 waits on a
   service inventory this engine does not have, and the limitation is recorded
   in `docs/limitations.md`.
 - **The rename-storm tripwire — the plan's missing ransomware canonical.**

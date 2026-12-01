@@ -62,6 +62,32 @@ func TestTheFindingNamesEachListener(t *testing.T) {
 	}
 }
 
+// mDNS is the protocol that expects many binders: every responder binds UDP
+// 5353 with SO_REUSEPORT, and the first live measurement of this check produced
+// avahi-daemon and kdeconnectd sharing it and nothing else. A port the protocol
+// shares is the network working, not the port-sharing shape.
+func TestTheMDNSPortIsNotPortSharing(t *testing.T) {
+	f := newFakeProc(t)
+	f.proc(1, "systemd", "/usr/lib/systemd/systemd", "ns1")
+	f.proc(925, "avahi-daemon", "/usr/sbin/avahi-daemon", "ns1", "6001")
+	f.proc(1688, "kdeconnectd", "/usr/bin/kdeconnectd", "ns1", "6002")
+	f.sock("ns1", "udp", hexEP(t, "0.0.0.0", 5353), hexEP(t, "0.0.0.0", 0), "07", "6001")
+	f.sock("ns1", "udp", hexEP(t, "0.0.0.0", 5353), hexEP(t, "0.0.0.0", 0), "07", "6002")
+	res := Scan(Options{ProcRoot: f.build(), EtcRoot: etcDir(t, "", "")})
+	if got := has(res, "netscan.listen.shared-port"); got != nil {
+		t.Errorf("mDNS responders reported as port sharing: %+v", got)
+	}
+	// The port beside it is not mDNS, and the same two binders on it are the
+	// shape: the exclusion is the port's, not a blanket one.
+	f.proc(1689, "kdeconnectd", "/usr/bin/kdeconnectd", "ns1", "6003")
+	f.sock("ns1", "udp", hexEP(t, "0.0.0.0", 5354), hexEP(t, "0.0.0.0", 0), "07", "6003")
+	f.sock("ns1", "udp", hexEP(t, "0.0.0.0", 5354), hexEP(t, "0.0.0.0", 0), "07", "6004")
+	res = Scan(Options{ProcRoot: f.build(), EtcRoot: etcDir(t, "", "")})
+	if got := has(res, "netscan.listen.shared-port"); got == nil {
+		t.Error("two binders on a non-mDNS port must still be reported")
+	}
+}
+
 // One binary's own workers under SO_REUSEPORT are the documented benign shape:
 // the same executable is one binder however many sockets it holds.
 func TestOneProgramsWorkersAreNotPortSharing(t *testing.T) {

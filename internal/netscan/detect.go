@@ -94,6 +94,20 @@ func detect(socks []Socket, opts Options) []Finding {
 // is keyed by. What is left is two different programs answering on one port,
 // which no ordinary service does — reported, never acted on, because the shape
 // is the evidence and an operator can arrange it deliberately.
+// sharedPortBenign are the ports where the protocol itself expects many
+// binders, so two of them is the network working rather than a shape. UDP 5353
+// is mDNS: every responder on the segment binds it with SO_REUSEPORT, and on a
+// desktop host avahi-daemon and kdeconnectd both hold it as a matter of course.
+// The first live measurement of this check produced that pair and nothing else,
+// which is why the exclusion is here rather than in a tuning pass after release.
+var sharedPortBenignPort = 5353
+
+// benignSharedPort reports whether the protocol at this port expects many
+// binders by design.
+func benignSharedPort(proto string, port int) bool {
+	return port == sharedPortBenignPort && (proto == "udp" || proto == "udp6")
+}
+
 func sharedPortFindings(socks []Socket) []Finding {
 	type binder struct {
 		exe string
@@ -110,6 +124,9 @@ func sharedPortFindings(socks []Socket) []Finding {
 	for _, s := range socks {
 		if !s.listening() || s.Local.Port == 0 {
 			continue
+		}
+		if benignSharedPort(s.Proto, s.Local.Port) {
+			continue // a port the protocol shares is not a shape
 		}
 		key := s.Proto + "/" + s.NetNS + ":" + strconv.Itoa(s.Local.Port)
 		g := byPort[key]
