@@ -11,7 +11,19 @@
 # To watch before you let it act, add --report-only to ExecStart and read
 # /var/log/cau/defend.jsonl for a while. It still detects, alerts and forwards;
 # it just changes nothing. The same switch lives in /etc/cau/cau.conf as
-# `report-only = true`, which does not need this unit edited. A cau.conf that is
+# `report-only = true`, which does not need this unit edited.
+#
+# The vault needs the same attention. The default is under $HOME, which for this
+# unit — running as root — is /root, and ReadWritePaths below does not include it,
+# so ProtectSystem=strict leaves it read-only and every quarantine fails against
+# the daemon's own sandbox: confirmed incidents, an empty vault, nothing in the
+# log to say why. Set `quarantine-store = /var/lib/cau/quarantine` in
+# /etc/cau/cau.conf, or pass --quarantine-store below; either way re-run
+# `cau selftest --record` so the change is the trusted one. /var/lib/cau is
+# already created for this unit by packaging/cau.tmpfiles and is already in
+# ReadWritePaths.
+#
+# A cau.conf that is
 # broken or refused — wrong owner, group-writable, a line the parser rejects —
 # falls back to the built-in defaults, and those act: the agent keeps defending
 # rather than failing closed. On a host that must never act, put --report-only on

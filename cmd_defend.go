@@ -2320,7 +2320,7 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 			status("[WARN] %s: unknown setting %q, ignored", cfg.Path, k)
 		}
 	}
-	applyConfigDefaults(cfg, given, respond, quarantineFlag, blockExe, netblockOn, reportOnly, feedPath)
+	applyConfigDefaults(cfg, given, respond, quarantineFlag, blockExe, netblockOn, reportOnly, feedPath, store)
 
 	if *format != "text" && *format != "json" {
 		return fail(stderr, report.ExitUsage, "--format must be text or json")
@@ -2328,11 +2328,19 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 	// report-only is the one switch that turns the whole response surface off,
 	// so an operator who wants to watch first does not have to find and negate
 	// every action individually.
-	applyReportOnly(*reportOnly, respond, quarantineFlag, blockExe, netblockOn)
-	action := procscan.Action(*respond)
-	if action != "" && action != procscan.ActionStop && action != procscan.ActionKill {
+	//
+	// It has to come after the respond check, not before it: it collapses
+	// respond to "", and a check written as "anything but empty" then has
+	// nothing left to reject. With report-only on — which is what a host that
+	// has watched for a while looks like — `cau defend --respond nuke` used to
+	// be accepted and the daemon started, instead of being a usage error.
+	if action := procscan.Action(*respond); action != "" && action != procscan.ActionStop && action != procscan.ActionKill {
 		return fail(stderr, report.ExitUsage, "--respond must be stop, kill or none")
 	}
+	applyReportOnly(*reportOnly, respond, quarantineFlag, blockExe, netblockOn)
+	// Re-read it: report-only rewrites respond, and the branches below need the
+	// value that is actually in force rather than the one that was rejected.
+	action := procscan.Action(*respond)
 	if desktopHost {
 		*blockExe = false
 		if action == procscan.ActionStop && (given["respond"] || cfg.Respond != "") {
@@ -2856,7 +2864,7 @@ func cfgOrigin(cfg trust.Config) string {
 // did not type. Precedence is built-in default, then the file, then the command
 // line: a flag that was given always wins, because it is the more recent and
 // more specific statement of intent.
-func applyConfigDefaults(cfg trust.Config, given map[string]bool, respond *string, quarantine, blockExe, netblock, reportOnly *bool, feed *string) {
+func applyConfigDefaults(cfg trust.Config, given map[string]bool, respond *string, quarantine, blockExe, netblock, reportOnly *bool, feed *string, store *string) {
 	if cfg.Respond != "" && !given["respond"] {
 		*respond = cfg.Respond
 	}
@@ -2871,6 +2879,9 @@ func applyConfigDefaults(cfg trust.Config, given map[string]bool, respond *strin
 	}
 	if cfg.ReportOnly != nil && !given["report-only"] {
 		*reportOnly = *cfg.ReportOnly
+	}
+	if cfg.QuarantineStore != "" && !given["quarantine-store"] {
+		*store = cfg.QuarantineStore
 	}
 	if cfg.Feed != "" && !given["feed"] {
 		*feed = cfg.Feed

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -17,34 +18,62 @@ func boolp(b bool) *bool { return &b }
 // line. The last of those is the one an operator just typed, so it has to win.
 func TestConfigDoesNotOverrideAnExplicitFlag(t *testing.T) {
 	respond, quarantine, blockExe, netblock, reportOnly := "stop", true, true, true, false
-	feed := ""
+	feed, store := "", ""
 	cfg := trust.Config{
 		Respond: "kill", Quarantine: boolp(false), BlockExe: boolp(false),
-		Netblock: boolp(false), ReportOnly: boolp(true), Feed: "/from/config",
+		Netblock: boolp(false), ReportOnly: boolp(true), Feed: "/from/config", QuarantineStore: store,
 	}
 	// The operator typed every one of them, so the file changes nothing.
 	given := map[string]bool{
 		"respond": true, "quarantine": true, "block-exe": true,
 		"netblock": true, "report-only": true, "feed": true,
 	}
-	applyConfigDefaults(cfg, given, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed)
-	if respond != "stop" || !quarantine || !blockExe || !netblock || reportOnly || feed != "" {
-		t.Errorf("an explicit flag must win over the config file: respond=%q q=%v b=%v n=%v ro=%v feed=%q",
-			respond, quarantine, blockExe, netblock, reportOnly, feed)
+	cfg.QuarantineStore = ""
+	applyConfigDefaults(cfg, given, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store)
+	if respond != "stop" || !quarantine || !blockExe || !netblock || reportOnly || feed != "" || store != "" {
+		t.Errorf("an explicit flag must win over the config file: respond=%q q=%v b=%v n=%v ro=%v feed=%q store=%q",
+			respond, quarantine, blockExe, netblock, reportOnly, feed, store)
 	}
 }
 
 func TestConfigFillsWhatWasNotTyped(t *testing.T) {
 	respond, quarantine, blockExe, netblock, reportOnly := "stop", true, true, true, false
-	feed := ""
+	feed, store := "", ""
 	cfg := trust.Config{
 		Respond: "kill", Quarantine: boolp(false), BlockExe: boolp(false),
-		Netblock: boolp(false), ReportOnly: boolp(true), Feed: "/from/config",
+		Netblock: boolp(false), ReportOnly: boolp(true), Feed: "/from/config", QuarantineStore: store,
 	}
-	applyConfigDefaults(cfg, map[string]bool{}, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed)
+	applyConfigDefaults(cfg, map[string]bool{}, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store)
 	if respond != "kill" || quarantine || blockExe || netblock || !reportOnly || feed != "/from/config" {
 		t.Errorf("the config file should fill in untyped settings, got respond=%q q=%v b=%v n=%v ro=%v feed=%q",
 			respond, quarantine, blockExe, netblock, reportOnly, feed)
+	}
+}
+
+// The vault location is the one setting an operator most often needs to change
+// after the unit's ReadWritePaths moves: cau-defend.service runs as root, the
+// vault's default is under $HOME, and ProtectSystem=strict makes /root read-only,
+// so on a packaged host every quarantine used to fail and leave the vault empty.
+// The file is the one place that change can be signed into the integrity baseline.
+func TestConfigFillsTheVaultLocation(t *testing.T) {
+	respond, quarantine, blockExe, netblock, reportOnly := "stop", true, true, true, false
+	feed, store := "", ""
+	cfg := trust.Config{
+		Respond: "kill", Quarantine: boolp(false), BlockExe: boolp(false),
+		Netblock: boolp(false), ReportOnly: boolp(true), Feed: "/from/config",
+		QuarantineStore: "/var/lib/cau/quarantine",
+	}
+	applyConfigDefaults(cfg, map[string]bool{}, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store)
+	if store != "/var/lib/cau/quarantine" {
+		t.Errorf("the config file should set the vault location, got %q", store)
+	}
+
+	// And the flag still wins, because it is the more recent statement of intent.
+	store = "/from/argv"
+	applyConfigDefaults(cfg, map[string]bool{"quarantine-store": true},
+		&respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store)
+	if store != "/from/argv" {
+		t.Errorf("an explicit --quarantine-store must win, got %q", store)
 	}
 }
 
@@ -52,11 +81,11 @@ func TestConfigFillsWhatWasNotTyped(t *testing.T) {
 // than reading as "false".
 func TestEmptyConfigKeepsDefaults(t *testing.T) {
 	respond, quarantine, blockExe, netblock, reportOnly := "stop", true, true, true, false
-	feed := ""
-	applyConfigDefaults(trust.Config{}, map[string]bool{}, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed)
-	if respond != "stop" || !quarantine || !blockExe || !netblock || reportOnly {
-		t.Errorf("an empty config must change nothing, got respond=%q q=%v b=%v n=%v ro=%v",
-			respond, quarantine, blockExe, netblock, reportOnly)
+	feed, store := "", ""
+	applyConfigDefaults(trust.Config{}, map[string]bool{}, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store)
+	if respond != "stop" || !quarantine || !blockExe || !netblock || reportOnly || store != "" {
+		t.Errorf("an empty config must change nothing, got respond=%q q=%v b=%v n=%v ro=%v store=%q",
+			respond, quarantine, blockExe, netblock, reportOnly, store)
 	}
 }
 
@@ -622,3 +651,50 @@ func TestCertPinWithoutABaselineIsUsedAsConfigured(t *testing.T) {
 		t.Errorf("no baseline means nothing to report, got %+v", inc)
 	}
 }
+
+// The shipped configuration file documents its keys commented out, so a normal
+// read of it says nothing about whether the parser understands them. Every key
+// the file documents is uncommented here and the result parsed: a key that lands
+// in Unknown is a line promising a setting that silently does nothing, which is
+// the failure this file already had once for the vault location. Trusting that
+// whoever edits packaging/cau.conf also re-runs the daemon is not a gate.
+func TestShippedConfigIsFullyUnderstood(t *testing.T) {
+	src, err := os.ReadFile("packaging/cau.conf")
+	if err != nil {
+		t.Fatalf("read packaging/cau.conf: %v", err)
+	}
+	// A documented key is a commented assignment. Prose comments do not match,
+	// so only settings are uncommented.
+	var lines []string
+	for _, line := range strings.Split(string(src), "\n") {
+		if trimmed := strings.TrimLeft(line, " \t"); strings.HasPrefix(trimmed, "#") {
+			candidate := strings.TrimLeft(strings.TrimPrefix(trimmed, "#"), " \t")
+			if configKeyLine.MatchString(candidate) {
+				line = strings.Repeat(" ", len(line)-len(trimmed)) + candidate
+			}
+		}
+		lines = append(lines, line)
+	}
+	dir := t.TempDir()
+	uncommented := filepath.Join(dir, "cau.conf")
+	if err := os.WriteFile(uncommented, []byte(strings.Join(lines, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := trust.LoadConfig(uncommented)
+	if err != nil {
+		t.Fatalf("LoadConfig with every documented key active: %v", err)
+	}
+	if len(cfg.Unknown) != 0 {
+		t.Errorf("packaging/cau.conf documents %d key(s) the parser does not know: %v",
+			len(cfg.Unknown), cfg.Unknown)
+	}
+	// The vault key is the reason this test exists, so pin it to the file rather
+	// than rely on the comment above it surviving the next edit.
+	if cfg.QuarantineStore == "" {
+		t.Error("packaging/cau.conf should document quarantine-store, and it should parse")
+	}
+}
+
+// configKeyLine matches an uncommented setting line: a key of lowercase words and
+// hyphens, an equals sign, and a value.
+var configKeyLine = regexp.MustCompile(`^[a-z][a-z0-9-]*[[:space:]]*=`)

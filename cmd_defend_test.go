@@ -393,6 +393,39 @@ func TestDefendFlags(t *testing.T) {
 	}
 }
 
+// report-only collapses respond to "", and the respond check is written as
+// "anything but empty". So on a host that has watched for a while — report-only
+// is exactly what such a host's cau.conf carries — an invalid --respond used to
+// be accepted and the daemon started, instead of failing with usage. TestDefendFlags
+// only catches this because this host's /etc/cau/cau.conf happens to set
+// report-only; a config file makes it deterministic everywhere.
+func TestRespondIsRejectedEvenWhenReportOnlyHidesIt(t *testing.T) {
+	conf := filepath.Join(t.TempDir(), "cau.conf")
+	if err := os.WriteFile(conf, []byte("report-only = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var o, e bytes.Buffer
+	if code := cmdDefend([]string{"--config", conf, "--respond", "nuke"}, &o, &e); code != 4 {
+		t.Fatalf("exit %d, want usage: an invalid --respond must be rejected whatever report-only says", code)
+	}
+	if want := "--respond must be stop, kill or none"; !strings.Contains(e.String(), want) {
+		t.Errorf("want the respond diagnosis %q, got %q", want, e.String())
+	}
+
+	// The same check must still be reached with a valid respond, not skipped. A
+	// valid --respond starts the daemon rather than returning, so it cannot be
+	// asserted directly here; pairing it with a second invalid flag reaches the
+	// same validation path without starting anything.
+	o.Reset()
+	e.Reset()
+	if code := cmdDefend([]string{"--config", conf, "--respond", "kill", "--format", "xml"}, &o, &e); code != 4 {
+		t.Fatalf("exit %d, want usage: --format xml is invalid on the same path", code)
+	}
+	if want := "--format must be text or json"; !strings.Contains(e.String(), want) {
+		t.Errorf("want the format diagnosis %q, got %q", want, e.String())
+	}
+}
+
 func TestDefendJSONIsOneObjectPerLine(t *testing.T) {
 	f := newFixture(t)
 	f.d.enqueue(f.implant(t))

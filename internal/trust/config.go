@@ -74,6 +74,16 @@ type Config struct {
 	Netblock   *bool
 	ReportOnly *bool
 
+	// QuarantineStore is where confirmed files are moved. It is settable here
+	// because the daemon is a system service and the vault is not: the default
+	// is under $HOME, which for a root-run cau-defend.service is /root, and the
+	// unit's ProtectSystem=strict with ReadWritePaths makes everything outside
+	// that list read-only — so on a packaged host every quarantine attempt
+	// failed and the vault stayed empty. An operator can fix that here, in the
+	// one file whose contents can be signed into the integrity baseline, rather
+	// than by editing a unit file. See packaging/cau.conf.
+	QuarantineStore string
+
 	// Feed is the threat-intel feed path, when it is not the default.
 	Feed string
 
@@ -186,6 +196,8 @@ func (c *Config) set(key, value string) error {
 		return boolean(&c.Netblock)
 	case "report-only":
 		return boolean(&c.ReportOnly)
+	case "quarantine-store":
+		c.QuarantineStore = value
 	case "feed":
 		c.Feed = value
 	default:
