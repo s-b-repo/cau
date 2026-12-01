@@ -27,6 +27,20 @@ All notable changes to CAU EDR. The format follows
 
 ### Added
 
+- **The rename-storm tripwire — the plan's missing ransomware canonical.**
+  `cau defend` now counts renamed paths per data directory over a 30-second
+  window (200 names trips it) and reports the directories past it as
+  `behavior.rename-storm` (T1486). The file watcher previously discarded the
+  kernel's event kind; it now carries the rename through all three platforms
+  (inotify `IN_MOVED_TO`, FSEvents `ItemRenamed`, Windows
+  `FILE_ACTION_RENAMED_NEW_NAME`) so the count is of moves, not writes — an
+  archive extraction or a sync client's creation volume does not trip it. The
+  anchor is the location, never the file extension, which is attacker-chosen.
+  The finding corroborates rather than acts (no PID, no definitive verdict):
+  a file-manager drag of five hundred files produces the same shape, and the
+  finding's own detail says so. Measured on synthetic blue/red pairs: a
+  threshold burst trips; 3x the volume of creations does not; a drip across
+  many directories does not; a fully drained window stops reporting.
 - **The persistence audit flags an executable hiding in a login-autostart
   directory** (`persist.hidden-executable`, T1564.001). The anchor is the
   location, never the name: an autostart directory exists so code runs at

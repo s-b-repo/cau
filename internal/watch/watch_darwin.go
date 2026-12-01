@@ -145,11 +145,15 @@ func cauFileEvent(context C.uintptr_t, path *C.char, flags C.uint32_t) {
 	if !directoryChange && flags&C.kFSEventStreamEventFlagItemIsFile == 0 {
 		return
 	}
+	kind := KindAppeared
+	if flags&C.kFSEventStreamEventFlagItemRenamed != 0 {
+		kind = KindRenamed
+	}
 	name := filepath.Clean(C.GoString(path))
 	for _, root := range w.roots {
 		relative, err := filepath.Rel(root, name)
 		if err == nil && filepath.IsLocal(relative) {
-			w.reportPath(root, name, directoryChange)
+			w.reportPath(root, name, directoryChange, kind)
 			return
 		}
 	}

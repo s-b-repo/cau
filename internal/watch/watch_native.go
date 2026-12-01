@@ -112,14 +112,18 @@ func (w *nativeWatch) publish(event Event) {
 	}
 }
 
-func (w *nativeWatch) reportPath(root, path string, checkDirectory bool) {
+// reportPath publishes one path the platform reported. newTree is true when
+// the name is new here, so a directory's whole subtree arrived with it; kind
+// says how the name appeared, which the rename-cadence tripwire counts
+// separately from a creation.
+func (w *nativeWatch) reportPath(root, path string, newTree bool, kind Kind) {
 	relative, err := filepath.Rel(root, path)
 	if err != nil || !filepath.IsLocal(relative) || relative == "." {
 		return
 	}
 	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		w.publish(Event{Path: path})
+		w.publish(Event{Path: path, Kind: kind})
 		return
 	}
 	if err != nil || (!info.Mode().IsRegular() && !info.IsDir()) {
@@ -130,13 +134,13 @@ func (w *nativeWatch) reportPath(root, path string, checkDirectory bool) {
 		return
 	}
 	if info.IsDir() {
-		if checkDirectory {
+		if newTree {
 			// A complete directory tree can move in with a single event.
 			w.publish(Event{Overflow: true})
 		}
 		return
 	}
-	w.publish(Event{Path: path})
+	w.publish(Event{Path: path, Kind: kind})
 }
 
 func samePath(a, b string) bool {

@@ -214,7 +214,14 @@ func (w *Watcher) handle(ev *syscall.InotifyEvent, name string, fn func(Event)) 
 		if ev.Mask&syscall.IN_ATTRIB == 0 {
 			w.closed(p)
 		}
-		fn(Event{Path: p})
+		// A rename is kept apart from a creation: the plan's rename-cadence
+		// tripwire counts one and ignores the other, and a platform that
+		// flattened both would make it a write-volume counter instead.
+		kind := KindAppeared
+		if ev.Mask&syscall.IN_MOVED_TO != 0 {
+			kind = KindRenamed
+		}
+		fn(Event{Path: p, Kind: kind})
 	}
 }
 

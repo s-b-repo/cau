@@ -437,6 +437,11 @@ type defender struct {
 	network    bool
 	etcRoot    string
 	netHistory *netscan.History
+	// flux is the rename-storm tripwire: a windowed count of renamed paths
+	// per directory, fed from the file watcher and read by the behaviour
+	// layer. It is state across cycles, which is the one thing a cycle-shaped
+	// check cannot be.
+	flux *behavior.Flux
 	// blocker is the firewall. Network blocking is on by default, so this is
 	// normally set; it is nil when --netblock=false or --report-only turned it
 	// off, and also when the host has neither nftables nor iptables, which is
@@ -563,6 +568,7 @@ func (d *defender) ready() *defender {
 	d.wakeSelftest, d.wakeFeed = newWakeup(), newWakeup()
 	d.wakeNetwork, d.wakeIngest = newWakeup(), newWakeup()
 	d.netHistory = netscan.NewHistory()
+	d.flux = behavior.NewFlux()
 	d.files, d.hits, d.seen = map[string]fileEntry{}, map[string]correlate.Signal{}, map[string]bool{}
 	d.views = map[layerID][]correlate.Signal{}
 	d.tamperMemo = map[string]string{}
@@ -1314,8 +1320,12 @@ func (d *defender) behaviorLayer() { d.publish(viewBehavior, d.behaviorSignals()
 // re-read every package's file list on every pass.
 func (d *defender) behaviorSignals() []correlate.Signal {
 	res := behavior.Check(behavior.Options{ProcRoot: d.procRoot, Root: d.hostRoot, Resolver: d.provenance})
-	out := make([]correlate.Signal, 0, len(res.Findings))
-	for _, f := range res.Findings {
+	// The flux findings come from the watcher's stream, not from a read: the
+	// tripwire is the one behaviour check that needs what happened since the
+	// last cycle, which is exactly what a resident agent has and a scan does not.
+	findings := append(append([]behavior.Finding{}, res.Findings...), d.flux.Findings()...)
+	out := make([]correlate.Signal, 0, len(findings))
+	for _, f := range findings {
 		out = append(out, correlate.Signal{
 			Layer:  correlate.LayerBehavior,
 			Class:  f.Class,
@@ -2196,6 +2206,10 @@ func (d *defender) run(w *watch.Watcher, interval time.Duration, stop <-chan str
 					d.requestSweep()
 					d.wakeHostLayers()
 				} else {
+					// The rename-storm tripwire counts what moved, not what was
+					// written: a platform that names the kind gives it a rename,
+					// and a creation is not the behavior it watches for.
+					d.flux.Record(e.Path, e.Kind == watch.KindRenamed)
 					d.enqueue(e.Path)
 				}
 			})

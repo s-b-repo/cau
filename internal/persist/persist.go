@@ -611,7 +611,14 @@ func (a *audit) hiddenExecWhy(dir, name string) string {
 		return "mode " + fi.Mode().Perm().String() + " makes it executable"
 	}
 	head := make([]byte, 8)
-	n, _ := io.ReadFull(f, head)
+	// A file shorter than the magic window is just short, and its emptiness is
+	// the answer; a read that could not finish is a file that could not be
+	// judged, which is recorded as unverified rather than clean.
+	n, rerr := io.ReadFull(f, head)
+	if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
+		a.noteUnreadable(name)
+		return ""
+	}
 	head = head[:n]
 	for _, m := range execMagics {
 		if bytes.HasPrefix(head, m) {

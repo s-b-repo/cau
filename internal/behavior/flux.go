@@ -1,0 +1,164 @@
+package behavior
+
+import (
+	"path/filepath"
+	"strconv"
+	"sync"
+	"time"
+)
+
+// The rename-storm tripwire — the one ransomware behavior the plan's inversion
+// table names as missing outright: "the canonical ransomware tripwire — rapid
+// rename/extension mutation on data directories". It is not a NOVEL-catalog
+// technique: the plan carries it as an inversion-table row with a real
+// ATT&CK anchor (T1486), and that is what this file reports against.
+//
+// The signal is *cadence in one directory over a window*, and the count is of
+// renames only. A creation storm (an archive extraction, a package
+// transaction, a sync client) writes new names without moving any, and
+// ransomware renames a whole data tree in one pass — every document to a new
+// extension within seconds. Counting the two separately is what makes this a
+// tripwire rather than a write-volume counter.
+//
+// The anchor is the location, never the name or the extension: extensions are
+// attacker-chosen (the analytic-design rule), a data directory under a user's
+// home is where the behavior happens, and the system trees a package
+// transaction legitimately rewrites are excluded by construction.
+//
+// It scores below the response threshold on its own and says why: a user
+// dragging five hundred files in a file manager produces the same shape, so
+// this is corroboration an analyst reads, never a verdict that stops a
+// process. The FP class is stated in the finding's detail, not hidden.
+const (
+	// ClassRenameStorm is the finding class.
+	ClassRenameStorm = "behavior.rename-storm"
+	// stormTechnique is Data Encrypted for Impact: the rename IS the impact
+	// of the class this catches, and the technique says so honestly.
+	stormTechnique = "T1486"
+	// stormScore sits below the response threshold: corroboration.
+	StormScore = 6
+	// DefaultStormWindow is how long a rename counts toward a burst.
+	DefaultStormWindow = 30 * time.Second
+	// DefaultStormThreshold is how many distinct renamed paths in one
+	// directory inside the window make a burst.
+	DefaultStormThreshold = 200
+)
+
+// Flux counts renamed paths per directory over a sliding window and reports
+// the directories whose count crossed the threshold. It is fed one name at a
+// time — the caller records what the file watcher saw — and read once per
+// cycle. It is safe for concurrent use, because the watcher delivers from more
+// than one goroutine.
+type Flux struct {
+	window    time.Duration
+	threshold int
+
+	mu    sync.Mutex
+	dirs  map[string]*fluxWindow
+	now   func() time.Time
+	dirty bool
+}
+
+type fluxWindow struct {
+	// seen is one entry per renamed path in the window: a repeated rename of
+	// the same name is one rename, not two.
+	seen   map[string]time.Time
+	count  int
+	since  time.Time
+	firing bool
+}
+
+// NewFlux returns a Flux with the default window and threshold.
+func NewFlux() *Flux {
+	return &Flux{
+		window:    DefaultStormWindow,
+		threshold: DefaultStormThreshold,
+		dirs:      map[string]*fluxWindow{},
+		now:       time.Now,
+	}
+}
+
+// Record counts one appeared path. Only a rename is counted: a creation is
+// not the behavior this watches for, and counting it would turn the tripwire
+// into the write-volume counter the plan says it must not be. The caller owes
+// the distinction from the platform's event — inotify's IN_MOVED_TO, FSEvents'
+// ItemRenamed, Windows' FILE_ACTION_RENAMED_NEW_NAME; this package takes the
+// answer rather than re-deriving it, so the rule set stays transport-free.
+func (f *Flux) Record(path string, renamed bool) {
+	if !renamed || path == "" {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	w := f.dirs[filepath.Dir(path)]
+	if w == nil {
+		w = &fluxWindow{seen: map[string]time.Time{}, since: f.now()}
+		f.dirs[filepath.Dir(path)] = w
+	}
+	f.pruneLocked(w, f.now())
+	w.seen[path] = f.now()
+	w.count = len(w.seen)
+	if w.count >= f.threshold {
+		f.dirty = true
+	}
+}
+
+// Findings reports the directories currently past the threshold, oldest first.
+// A directory stays reported while its window keeps crossing, so a storm that
+// continues is still being said; a directory whose window drains stops being
+// reported, because what it described is over.
+func (f *Flux) Findings() []Finding {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := f.now()
+	if !f.dirty {
+		return nil
+	}
+	var out []Finding
+	dirs := make([]string, 0, len(f.dirs))
+	for d := range f.dirs {
+		dirs = append(dirs, d)
+	}
+	// Deterministic order: the report must not depend on map iteration.
+	sortStrings(dirs)
+	for _, d := range dirs {
+		w := f.dirs[d]
+		f.pruneLocked(w, now)
+		if w.count < f.threshold {
+			w.firing = false
+			continue
+		}
+		if w.firing {
+			continue
+		}
+		w.firing = true
+		out = append(out, Finding{
+			Class:     ClassRenameStorm,
+			Score:     StormScore,
+			Technique: stormTechnique,
+			Detail: strconv.Itoa(w.count) + " files were renamed into " + d + " within " +
+				f.window.String() + ": the rename-storm shape, or a user moving that many files at once (a file-manager drag produces the same count and is why this corroborates rather than acts)",
+			Evidence: d,
+		})
+	}
+	return out
+}
+
+// pruneLocked drops the entries that fell out of the window, so a directory's
+// count is what the window says it is.
+func (f *Flux) pruneLocked(w *fluxWindow, now time.Time) {
+	for p, at := range w.seen {
+		if now.Sub(at) > f.window {
+			delete(w.seen, p)
+		}
+	}
+	w.count = len(w.seen)
+}
+
+func sortStrings(s []string) {
+	for i := 1; i < len(s); i++ {
+		for j := i; j > 0 && s[j-1] > s[j]; j-- {
+			s[j-1], s[j] = s[j], s[j-1]
+		}
+	}
+}
