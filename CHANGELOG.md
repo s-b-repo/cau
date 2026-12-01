@@ -5,6 +5,26 @@ All notable changes to CAU EDR. The format follows
 
 ## [Unreleased]
 
+### Audit
+
+- **gaps.md is a verified ledger, not a stale work list.** All 60 findings of
+  the original static audit were re-read against the tree and each is closed;
+  every finding now names where its fix lives, so the next reader is not sent
+  hunting for bugs that no longer exist. Two needed a second look after the
+  code had already changed under them (the `/etc` quarantine guard cleans its
+  path before judging, and the eval `--no-encchain` gating lives in one shared
+  flag set) — both fixed, and the delta is recorded in the file.
+- **Two host-dependent root tests no longer turn the suite red.**
+  `TestNoKernelEventLogIsNotAnError` read this host's real guard log instead of
+  asserting the empty-list contract (it now empties the standard-path list for
+  the run, and a new test pins the absent-override fallback that makes the
+  discovery order worth having); `TestChmodIsScannedAgain` demanded a moved
+  stamp from two changes tmpfs stamps into the same kernel jiffy (it now waits
+  past the racy window the daemon already uses for exactly that case). The
+  engine behaviour is unchanged in both; the claims were unprovable as
+  written. `make ci` is green end to end, and `make fuzz` ran all sixteen
+  parser targets with no crashers.
+
 ### Added
 
 - **The coverage matrix publishes what it does not cover.**
