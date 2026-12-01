@@ -1238,6 +1238,14 @@ command, not part of the per-file `cau scan`. The remaining Phase 8 items below 
   corpora that also run as fast unit tests under `make test`. The item stays
   open for the parsers not yet written (UEFI → Phase 8, CHM → Phase 9, pending
   its LZX decompressor); each lands with its fuzz harness in the same change.
+  **2026-12-01: the hunting lane discovers its own targets.** The Makefile's
+  `make fuzz` list was hand-kept, and it had rotted — the peeler's zip layer,
+  the OLE VBA-dir parser, the ELF content pass, the boot-chain baseline parser,
+  the provenance readers, the prefilter and the SIEM renderer were shipped with
+  harnesses the list never drove (36 harnesses in the tree, 25 run). `make
+  fuzz` now walks the tree and hunts every `Fuzz*` it finds, so a harness is
+  hunted the day it lands and the sentence above is true by construction
+  instead of by memory.
 - [ ] macOS decision, explicitly: Mach-O scanner plus the LOOBins content already
   ingested. Scope is set at the end of Phase 2 — OSS engine only, or console sensor
   surface. The one thing not accepted is drifting half-committed for two releases.
@@ -2596,7 +2604,7 @@ on what this plan still doesn't have after every sweep above.
 
 | Open row | Why it's a gap | Ask |
 |---|---|---|
-| Rename-storm cadence | mass permission/ownership alerts exist; the canonical ransomware tripwire — rapid rename/extension mutation on data directories — is absent | write-volume + rename-cadence detector in the behavior engine, measured in Phase 1 |
+| Rename-storm cadence | mass permission/ownership alerts exist; the canonical ransomware tripwire — rapid rename/extension mutation on data directories — is absent | write-volume + rename-cadence detector in the behavior engine, measured in Phase 1. **Shipped 2026-12-01** as `behavior.Flux`: the watcher now keeps the kernel's rename kind (inotify `IN_MOVED_TO`, FSEvents `ItemRenamed`, Windows `FILE_ACTION_RENAMED_NEW_NAME`) instead of flattening it to "appeared", and the behaviour layer counts renamed paths per data directory over a 30-second window (200 names trips it). Creations do not count, so it is not the write-volume counter the row refused; the anchor is the location, never the extension (which is attacker-chosen). It corroborates (score 6, no PID, no definitive verdict) — a file-manager drag of five hundred files produces the same shape, which the finding's own detail says. Measured by synthetic blue/red pairs: a threshold rename burst trips, three times the volume of creations does not, a drip across directories does not, and a drained window stops reporting |
 | Provenance beyond packaging | the provenance DB anchors distro packages; npm/cargo/pip installs, snap/flatpak/appimage, vendored and hand-built binaries have no anchor classes — the language-ecosystem sweep row silently depends on them | extend Phase 7 #5 with per-ecosystem anchor classes |
 | Event-vault at-rest crypto | console hardening covers auth, supply and anti-rollback; the event store's at-rest encryption and key rotation is never stated | console-vault row in the hardening section |
 | Retention and data governance | retention windows, subject-rights workflow, deletion propagation for sensor/behavior metadata: unplanned | data-governance row — retention policy and deletion paths tested like code |

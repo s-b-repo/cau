@@ -122,33 +122,24 @@ bench:
 # (default 30s); a crasher lands under <pkg>/testdata/fuzz/ and becomes a
 # committed regression seed. The seed corpora also run as fast unit tests
 # under `make test`, so this target is for hunting, not for the gate.
+#
+# The targets are DISCOVERED, not listed. A hand-kept list rots the week a
+# harness is added — the peeler's zip layer, the OLE VBA-dir parser, the ELF
+# content pass, the boot-chain baseline parser, the provenance readers, the
+# prefilter and the SIEM renderer were all shipped with harnesses the list
+# never drove. Every Fuzz* in the tree is hunted instead, so a new parser is
+# hunted the day it lands and the plan's "every parser is fuzzed" claim is
+# true by construction rather than by memory.
 FUZZTIME ?= 30s
 fuzz: build
-	go test ./scanner/static/ -run '^$$' -fuzz '^FuzzParseELF$$' -fuzztime $(FUZZTIME)
-	go test ./scanner/static/ -run '^$$' -fuzz '^FuzzParsePE$$'  -fuzztime $(FUZZTIME)
-	go test ./scanner/static/ -run '^$$' -fuzz '^FuzzAnalyze$$'  -fuzztime $(FUZZTIME)
-	go test ./scanner/static/ -run '^$$' -fuzz '^FuzzParseMachO$$' -fuzztime $(FUZZTIME)
-	go test ./scanner/static/ -run '^$$' -fuzz '^FuzzParseELFDynamic$$' -fuzztime $(FUZZTIME)
-	go test ./scanner/stego/  -run '^$$' -fuzz '^FuzzScan$$'     -fuzztime $(FUZZTIME)
-	go test ./scanner/encchain/ -run '^$$' -fuzz '^FuzzAnalyze$$' -fuzztime $(FUZZTIME)
-	go test ./scanner/lnk/    -run '^$$' -fuzz '^FuzzAnalyze$$' -fuzztime $(FUZZTIME)
-	go test ./scanner/ole/    -run '^$$' -fuzz '^FuzzAnalyze$$' -fuzztime $(FUZZTIME)
-	go test ./scanner/pdf/    -run '^$$' -fuzz '^FuzzAnalyze$$' -fuzztime $(FUZZTIME)
-	go test ./scanner/iso/    -run '^$$' -fuzz '^FuzzAnalyze$$' -fuzztime $(FUZZTIME)
-	go test ./scanner/linuxpkg/ -run '^$$' -fuzz '^FuzzAnalyze$$' -fuzztime $(FUZZTIME)
-	go test ./scanner/chm/    -run '^$$' -fuzz '^FuzzAnalyze$$' -fuzztime $(FUZZTIME)
-	go test ./scanner/uefi/   -run '^$$' -fuzz '^FuzzAnalyze$$' -fuzztime $(FUZZTIME)
-	go test ./scanner/uefi/   -run '^$$' -fuzz '^FuzzLZMADecode$$' -fuzztime $(FUZZTIME)
-	go test ./scanner/archive/ -run '^$$' -fuzz '^FuzzAnalyze$$' -fuzztime $(FUZZTIME)
-	go test ./scanner/tradecraft/ -run '^$$' -fuzz '^FuzzAnalyze$$' -fuzztime $(FUZZTIME)
-	go test ./scanner/        -run '^$$' -fuzz '^FuzzScanHeuristicsData$$' -fuzztime $(FUZZTIME)
-	go test ./internal/peeler/ -run '^$$' -fuzz '^FuzzPeel$$' -fuzztime $(FUZZTIME)
-	go test ./internal/intake/ -run '^$$' -fuzz '^FuzzParse$$' -fuzztime $(FUZZTIME)
-	go test ./internal/release/ -run '^$$' -fuzz '^FuzzParse$$' -fuzztime $(FUZZTIME)
-	go test ./internal/release/ -run '^$$' -fuzz '^FuzzVerifySignature$$' -fuzztime $(FUZZTIME)
-	go test ./internal/updater/ -run '^$$' -fuzz '^FuzzVerify$$' -fuzztime $(FUZZTIME)
-	go test ./internal/bootscan/ -run '^$$' -fuzz '^FuzzAnalyzeDisk$$' -fuzztime $(FUZZTIME)
-	go test ./internal/bootscan/ -run '^$$' -fuzz '^FuzzFirmwareStructures$$' -fuzztime $(FUZZTIME)
+	@set -e; for pkg in $$(go list ./... | grep -v '/vendor/'); do \
+		targets=$$(go test -list '^Fuzz' $$pkg 2>/dev/null | grep '^Fuzz' || true); \
+		for t in $$targets; do \
+			echo "== fuzz $$t in $$pkg"; \
+			go test $$pkg -run '^$$' -fuzz '^$$t$$' -fuzztime $(FUZZTIME); \
+		done; \
+	done
+	echo "== every fuzz target in the tree ran"
 
 # ── Evaluation harness ──────────────────────────────────────────────────────
 
