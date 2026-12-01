@@ -473,9 +473,13 @@ type defender struct {
 	kernelBin  string
 
 	roots []string
-	json  bool
-	out   io.Writer
-	warn  func(string, ...interface{})
+	// exclude is what the file layer does not scan and does not respond in. It
+	// comes from cau.conf and nothing else: a way to name it on the command line
+	// would be a way to start the daemon blind from a terminal.
+	exclude []string
+	json    bool
+	out     io.Writer
+	warn    func(string, ...interface{})
 
 	// sink forwards every raised incident to a SIEM. It is nil when no
 	// forwarder is configured, and when it is set it never blocks emit: a
@@ -570,6 +574,9 @@ func (d *defender) enqueue(path string) {
 	if strings.HasPrefix(path, d.store+string(filepath.Separator)) || quarantine.IsStagingFile(path) {
 		return // the vault's own writes are not new files
 	}
+	if d.excluded(path) {
+		return
+	}
 	if !d.queue.push(path) {
 		d.requestSweep()
 	}
@@ -578,6 +585,26 @@ func (d *defender) enqueue(path string) {
 	} else if d.desktopHost && startupWatchPath(path) {
 		d.wakePersistence.fire()
 	}
+}
+
+// excluded is a path inside a tree the operator told the agent not to look at.
+//
+// The comparison is on cleaned, absolute paths, so an exclusion of /data/corpus
+// also covers /data/corpus/smoke/malicious, and nothing can smuggle a path past
+// it as /data/./corpus or /data/corpus/../corpus — the walk would otherwise
+// enqueue the same directory under a name the exclusion does not recognise.
+func (d *defender) excluded(path string) bool {
+	if len(d.exclude) == 0 {
+		return false
+	}
+	clean := filepath.Clean(path)
+	for _, e := range d.exclude {
+		cleanEx := filepath.Clean(e)
+		if clean == cleanEx || strings.HasPrefix(clean, cleanEx+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 func startupWatchPath(path string) bool {
@@ -621,10 +648,10 @@ func (d *defender) sweepRoots() {
 			if err != nil {
 				return nil
 			}
-			if e.IsDir() && quarantine.IsStagingDir(p) {
+			if e.IsDir() && (quarantine.IsStagingDir(p) || d.excluded(p)) {
 				return filepath.SkipDir
 			}
-			if e.Type().IsRegular() && !strings.HasPrefix(p, d.store+string(filepath.Separator)) && !d.queue.pushBacklog(p) {
+			if e.Type().IsRegular() && !d.excluded(p) && !strings.HasPrefix(p, d.store+string(filepath.Separator)) && !d.queue.pushBacklog(p) {
 				return filepath.SkipAll
 			}
 			return nil
@@ -2320,7 +2347,8 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 			status("[WARN] %s: unknown setting %q, ignored", cfg.Path, k)
 		}
 	}
-	applyConfigDefaults(cfg, given, respond, quarantineFlag, blockExe, netblockOn, reportOnly, feedPath, store)
+	exclude := []string{}
+	applyConfigDefaults(cfg, given, respond, quarantineFlag, blockExe, netblockOn, reportOnly, feedPath, store, &exclude)
 
 	if *format != "text" && *format != "json" {
 		return fail(stderr, report.ExitUsage, "--format must be text or json")
@@ -2399,6 +2427,17 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 	}()
 
 	roots := defendWatchRoots(watchDirs)
+	if err := trust.ValidateExclusions(exclude); err != nil {
+		return fail(stderr, report.ExitUsage, "%s", err.Error())
+	}
+	for _, e := range exclude {
+		// An excluded tree that is also a watch root would be announced to the
+		// kernel on one hand and discarded on the other, which is how a setting
+		// ends up looking like it works.
+		if removed := removeRoot(roots, e); len(removed) != len(roots) {
+			roots = removed
+		}
+	}
 	canaryPath := *canaryManifest
 	if canaryPath == "" {
 		canaryPath = discoverCanaryManifest(status)
@@ -2447,7 +2486,7 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 		dpkgInfo: *dpkgInfo, pacmanDir: *pacmanDir,
 		action: action, quarantine: *quarantineFlag, store: *store, blockExe: *blockExe, kernelBin: *kernelBin,
 		network: !*noNetwork, etcRoot: *etcRoot,
-		roots: roots, json: *format == "json", out: stdout, warn: status,
+		roots: roots, exclude: exclude, json: *format == "json", out: stdout, warn: status,
 	}
 	if len(ingestPaths) > 0 {
 		d.ingestPaths = []string(ingestPaths)
@@ -2864,7 +2903,7 @@ func cfgOrigin(cfg trust.Config) string {
 // did not type. Precedence is built-in default, then the file, then the command
 // line: a flag that was given always wins, because it is the more recent and
 // more specific statement of intent.
-func applyConfigDefaults(cfg trust.Config, given map[string]bool, respond *string, quarantine, blockExe, netblock, reportOnly *bool, feed *string, store *string) {
+func applyConfigDefaults(cfg trust.Config, given map[string]bool, respond *string, quarantine, blockExe, netblock, reportOnly *bool, feed *string, store *string, exclude *[]string) {
 	if cfg.Respond != "" && !given["respond"] {
 		*respond = cfg.Respond
 	}
@@ -2882,6 +2921,11 @@ func applyConfigDefaults(cfg trust.Config, given map[string]bool, respond *strin
 	}
 	if cfg.QuarantineStore != "" && !given["quarantine-store"] {
 		*store = cfg.QuarantineStore
+	}
+	// No flag overrides this, on purpose: the command line can name a watch root,
+	// but what the agent does not look at comes from the file that is signed.
+	if len(cfg.ExcludePaths) > 0 {
+		*exclude = append(*exclude, cfg.ExcludePaths...)
 	}
 	if cfg.Feed != "" && !given["feed"] {
 		*feed = cfg.Feed
@@ -3063,4 +3107,20 @@ func defendPubkey(file string) (selftestKey, error) {
 		}
 	}
 	return resolveSelftestPubkey(file)
+}
+
+// removeRoot drops a watch root that the operator has also excluded, so the
+// exclusion is enforced where the watch is set up rather than only where an
+// event arrives. A root that is itself inside an excluded tree is dropped whole;
+// a root that only contains one is narrowed to what survives.
+func removeRoot(roots []string, exclude string) []string {
+	clean := filepath.Clean(exclude)
+	kept := make([]string, 0, len(roots))
+	for _, r := range roots {
+		if r == clean || strings.HasPrefix(r, clean+string(filepath.Separator)) {
+			continue
+		}
+		kept = append(kept, r)
+	}
+	return kept
 }

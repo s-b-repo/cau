@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,6 +20,7 @@ func boolp(b bool) *bool { return &b }
 func TestConfigDoesNotOverrideAnExplicitFlag(t *testing.T) {
 	respond, quarantine, blockExe, netblock, reportOnly := "stop", true, true, true, false
 	feed, store := "", ""
+	exclude := []string{}
 	cfg := trust.Config{
 		Respond: "kill", Quarantine: boolp(false), BlockExe: boolp(false),
 		Netblock: boolp(false), ReportOnly: boolp(true), Feed: "/from/config", QuarantineStore: store,
@@ -29,7 +31,7 @@ func TestConfigDoesNotOverrideAnExplicitFlag(t *testing.T) {
 		"netblock": true, "report-only": true, "feed": true,
 	}
 	cfg.QuarantineStore = ""
-	applyConfigDefaults(cfg, given, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store)
+	applyConfigDefaults(cfg, given, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store, &exclude)
 	if respond != "stop" || !quarantine || !blockExe || !netblock || reportOnly || feed != "" || store != "" {
 		t.Errorf("an explicit flag must win over the config file: respond=%q q=%v b=%v n=%v ro=%v feed=%q store=%q",
 			respond, quarantine, blockExe, netblock, reportOnly, feed, store)
@@ -39,11 +41,12 @@ func TestConfigDoesNotOverrideAnExplicitFlag(t *testing.T) {
 func TestConfigFillsWhatWasNotTyped(t *testing.T) {
 	respond, quarantine, blockExe, netblock, reportOnly := "stop", true, true, true, false
 	feed, store := "", ""
+	exclude := []string{}
 	cfg := trust.Config{
 		Respond: "kill", Quarantine: boolp(false), BlockExe: boolp(false),
 		Netblock: boolp(false), ReportOnly: boolp(true), Feed: "/from/config", QuarantineStore: store,
 	}
-	applyConfigDefaults(cfg, map[string]bool{}, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store)
+	applyConfigDefaults(cfg, map[string]bool{}, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store, &exclude)
 	if respond != "kill" || quarantine || blockExe || netblock || !reportOnly || feed != "/from/config" {
 		t.Errorf("the config file should fill in untyped settings, got respond=%q q=%v b=%v n=%v ro=%v feed=%q",
 			respond, quarantine, blockExe, netblock, reportOnly, feed)
@@ -58,12 +61,13 @@ func TestConfigFillsWhatWasNotTyped(t *testing.T) {
 func TestConfigFillsTheVaultLocation(t *testing.T) {
 	respond, quarantine, blockExe, netblock, reportOnly := "stop", true, true, true, false
 	feed, store := "", ""
+	exclude := []string{}
 	cfg := trust.Config{
 		Respond: "kill", Quarantine: boolp(false), BlockExe: boolp(false),
 		Netblock: boolp(false), ReportOnly: boolp(true), Feed: "/from/config",
 		QuarantineStore: "/var/lib/cau/quarantine",
 	}
-	applyConfigDefaults(cfg, map[string]bool{}, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store)
+	applyConfigDefaults(cfg, map[string]bool{}, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store, &exclude)
 	if store != "/var/lib/cau/quarantine" {
 		t.Errorf("the config file should set the vault location, got %q", store)
 	}
@@ -71,7 +75,7 @@ func TestConfigFillsTheVaultLocation(t *testing.T) {
 	// And the flag still wins, because it is the more recent statement of intent.
 	store = "/from/argv"
 	applyConfigDefaults(cfg, map[string]bool{"quarantine-store": true},
-		&respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store)
+		&respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store, &exclude)
 	if store != "/from/argv" {
 		t.Errorf("an explicit --quarantine-store must win, got %q", store)
 	}
@@ -82,7 +86,8 @@ func TestConfigFillsTheVaultLocation(t *testing.T) {
 func TestEmptyConfigKeepsDefaults(t *testing.T) {
 	respond, quarantine, blockExe, netblock, reportOnly := "stop", true, true, true, false
 	feed, store := "", ""
-	applyConfigDefaults(trust.Config{}, map[string]bool{}, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store)
+	exclude := []string{}
+	applyConfigDefaults(trust.Config{}, map[string]bool{}, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store, &exclude)
 	if respond != "stop" || !quarantine || !blockExe || !netblock || reportOnly || store != "" {
 		t.Errorf("an empty config must change nothing, got respond=%q q=%v b=%v n=%v ro=%v store=%q",
 			respond, quarantine, blockExe, netblock, reportOnly, store)
@@ -675,9 +680,16 @@ func TestShippedConfigIsFullyUnderstood(t *testing.T) {
 		}
 		lines = append(lines, line)
 	}
+	// A documented key is written in the shipped file as a placeholder — the
+	// vault and the exclusion both have to say *something* — and a placeholder
+	// path cannot exist, so validation of it would be testing the documentation
+	// rather than the parser. Swap the placeholders for directories that do.
+	body := strings.Join(lines, "\n")
+	lab := t.TempDir()
+	body = strings.ReplaceAll(body, "/path/to/malware-lab", lab)
 	dir := t.TempDir()
 	uncommented := filepath.Join(dir, "cau.conf")
-	if err := os.WriteFile(uncommented, []byte(strings.Join(lines, "\n")), 0o644); err != nil {
+	if err := os.WriteFile(uncommented, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := trust.LoadConfig(uncommented)
@@ -693,8 +705,121 @@ func TestShippedConfigIsFullyUnderstood(t *testing.T) {
 	if cfg.QuarantineStore == "" {
 		t.Error("packaging/cau.conf should document quarantine-store, and it should parse")
 	}
+	if len(cfg.ExcludePaths) != 1 || cfg.ExcludePaths[0] != lab {
+		t.Errorf("packaging/cau.conf should document exclude and it should parse, got %v for %q", cfg.ExcludePaths, lab)
+	}
 }
 
 // configKeyLine matches an uncommented setting line: a key of lowercase words and
 // hyphens, an equals sign, and a value.
 var configKeyLine = regexp.MustCompile(`^[a-z][a-z0-9-]*[[:space:]]*=`)
+
+// An exclusion is the one setting that can make the agent blind, so the parser
+// gates it rather than accepting whatever was typed. The set the persistence
+// audit reads is exempt from being exempt: an EDR that can be told to stop
+// watching what runs at boot is an EDR with an off switch.
+func TestExclusionsAreRefusedWhenTheyWouldBlindTheAgent(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"relative", "exclude = corpus/.\n", "not an absolute path"},
+		{"root", "exclude = /\n", "exclude everything"},
+		{"boot tree", "exclude = /etc/systemd\n", "cannot be exempted"},
+		{"child of a boot tree", "exclude = /etc/cron.d\n", "cannot be exempted"},
+		{"a file", "exclude = /etc/hostname\n", "not a directory"},
+		{"absent", "exclude = /nope/not/here\n", "cannot be read"},
+	} {
+		if _, err := trust.LoadConfig(writeTrustConf(t, tc.body)); err == nil {
+			t.Errorf("%s: %q should be refused", tc.name, tc.body)
+		} else if !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: want %q, got %q", tc.name, tc.want, err.Error())
+		}
+	}
+}
+
+// A real directory is accepted, and more than one may carry one line.
+func TestExclusionsAcceptExistingDirectories(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	cfg, err := trust.LoadConfig(writeTrustConf(t, "exclude = "+a+"\nexclude = "+b+"\n"))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if len(cfg.ExcludePaths) != 2 {
+		t.Fatalf("ExcludePaths = %v, want both", cfg.ExcludePaths)
+	}
+	if err := trust.ValidateExclusions(cfg.ExcludePaths); err != nil {
+		t.Errorf("ValidateExclusions rejected a valid list: %v", err)
+	}
+}
+
+func writeTrustConf(t *testing.T, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "cau.conf")
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// An exclusion only counts if it is applied where a path is decided, not just
+// recorded: this is the case that quarantined 17 files from a malware-analysis
+// repo, including its deliberately malicious test corpus, because nothing told
+// the file layer to leave that tree alone.
+func TestDefenderDoesNotEnqueueAnExcludedTree(t *testing.T) {
+	d := &defender{roots: []string{"/tmp"}}
+	d.ready()
+	excluded := filepath.Join(t.TempDir(), "corpus")
+	scanned := filepath.Join(t.TempDir(), "work")
+
+	d.exclude = []string{excluded}
+	if !d.excluded(filepath.Join(excluded, "smoke", "malicious", "mimikatz_strings.bin")) {
+		t.Error("a file inside the excluded tree should be excluded")
+	}
+	if d.excluded(filepath.Join(scanned, "innocent.bin")) {
+		t.Error("a file outside the excluded tree should still be scanned")
+	}
+	// Cleaned forms must not smuggle a path past the check.
+	if !d.excluded(filepath.Join(excluded, ".", "..", filepath.Base(excluded), "x.bin")) {
+		t.Error("an un-cleaned path into the excluded tree should still be excluded")
+	}
+
+	// And the watch root itself goes, rather than being announced to the kernel
+	// only for every event from it to be discarded.
+	d.roots = []string{excluded, scanned}
+	if got := removeRoot(d.roots, excluded); len(got) != 1 || got[0] != scanned {
+		t.Errorf("removeRoot = %v, want just the surviving root", got)
+	}
+}
+
+// An exclusion is the one setting that can make the agent blind, so a hostile
+// one has to end up with the agent scanning MORE, not less. cmdDefend answers an
+// unusable config by running on built-in defaults and raising tamper: the
+// exclusion is refused, nothing is excluded, and the incident says why.
+func TestAHostileExclusionLeavesNothingExcluded(t *testing.T) {
+	conf := filepath.Join(t.TempDir(), "cau.conf")
+	if err := os.WriteFile(conf, []byte("exclude = /\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var o, e bytes.Buffer
+	// --once --no-watch keeps the daemon from starting, so this is a usage-level
+	// assertion about what the config turned into rather than about a run.
+	code := cmdDefend([]string{"--config", conf, "--once", "--no-watch"}, &o, &e)
+	if code == 4 {
+		t.Fatalf("an unusable config is tamper, not a usage error: %q", e.String())
+	}
+	// The status line carries the whole reason; the report truncates its detail,
+	// so neither stream alone is the whole answer.
+	seen := o.String() + "\n" + e.String()
+	if want := "would exclude everything"; !strings.Contains(seen, want) {
+		t.Errorf("want the refusal reason %q, got:\nstderr: %s\nstdout: %s", want, firstLines(e.String(), 4), firstLines(o.String(), 8))
+	}
+	if want := "defend.tamper.config-unusable"; !strings.Contains(seen, want) {
+		t.Error("an unusable exclusion should be raised as a tamper incident, not quietly ignored")
+	}
+}
+
+func firstLines(s string, n int) string {
+	all := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(all) > n {
+		all = all[:n]
+	}
+	return strings.Join(all, "\n")
+}
