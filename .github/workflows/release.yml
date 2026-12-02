@@ -60,6 +60,7 @@ jobs:
       contents: read
       # Reading another workflow run's state needs the actions: read scope.
       actions: read
+      checks: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
@@ -188,11 +189,8 @@ jobs:
         run: |
           set -euo pipefail
           run_id=""
-          for _ in 1 2 3 4 5 6 7 8; do
-            run_id=$(gh run list -w ci.yml -e push -c "$GITHUB_SHA" \
-              --branch "$GITHUB_REF_NAME" --limit 100 \
-              --json databaseId,createdAt \
-              --jq 'sort_by(.createdAt) | last | .databaseId // empty')
+          for _ in $(seq 1 24); do
+            run_id=$(bash scripts/find-release-run.sh ci.yml "$GITHUB_SHA" "$GITHUB_REF_NAME")
             [ -n "$run_id" ] && break
             sleep 15
           done
@@ -367,6 +365,7 @@ jobs:
       # The distro packages are staged in from that workflow's artifacts, and
       # the GITHUB_TOKEN can read another run's artifacts with nothing less.
       actions: read
+      checks: read
     outputs:
       archive_sha256: ${{ steps.stage.outputs.archive_sha256 }}
     steps:
@@ -493,11 +492,8 @@ jobs:
           # Both workflows trigger on the same push, so the package run exists
           # by now; the short retry only absorbs a slow run creation.
           run_id=""
-          for _ in 1 2 3 4 5; do
-            run_id=$(gh run list -w package.yml -e push -c "$GITHUB_SHA" \
-              --branch "$GITHUB_REF_NAME" --limit 100 \
-              --json databaseId,createdAt \
-              --jq 'sort_by(.createdAt) | last | .databaseId // empty')
+          for _ in $(seq 1 24); do
+            run_id=$(bash scripts/find-release-run.sh package.yml "$GITHUB_SHA" "$GITHUB_REF_NAME")
             [ -n "$run_id" ] && break
             sleep 15
           done

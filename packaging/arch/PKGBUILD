@@ -1,6 +1,6 @@
 # Maintainer: Stephan Botes <stephanbotes0@gmail.com>
 pkgname=cau
-pkgver=0.5.0
+pkgver=0.5.1
 pkgrel=1
 # The package's compression is the recipe's decision, not the builder's: the
 # arm64 image's makepkg defaults to xz while the amd64 one defaults to zstd,
@@ -38,7 +38,7 @@ source=("https://github.com/s-b-repo/cau/releases/download/v${pkgver}/${pkgname}
 # same runner image produces the same bytes for the same source. Refresh it with
 # updpkgsums or by hashing the published asset after a new tag (see
 # docs/packaging.md).
-sha256sums=('3d738c197730c2d60ae1d8ab4a8a8eac6cba6174883f3c8c273857cb9caf6b74')
+sha256sums=('5398921ca2f6351ea014ab89ef640dbe69ef7281951cec864efe9ae5e5f309b5')
 
 build() {
     cd "${srcdir}/${pkgname}-${pkgver}"

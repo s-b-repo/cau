@@ -5,13 +5,16 @@ All notable changes to CAU EDR. The format follows
 
 ## [Unreleased]
 
-## [0.5.0] - 2026-12-02
+## [0.5.1] - 2026-12-02
 
 <!-- release-notes: summary-only -->
 
 This release adds Linux packet telemetry and tightens the evidence required for
 automatic containment. Read the [network guide](docs/network.md) for sensor
 settings, coverage and response policy.
+
+This version supersedes the unpublished `v0.5.0` tag. The release workflow
+locates CI and packaging run IDs through GitHub’s checks for the tagged commit.
 
 ### Audit
 
