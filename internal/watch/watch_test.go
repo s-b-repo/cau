@@ -5,6 +5,7 @@ package watch
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -265,6 +266,24 @@ func TestFileHeldOpenIsAnEvent(t *testing.T) {
 	defer f.Close()
 	_, _ = f.WriteString("payload")
 	expect(t, ch, p)
+}
+
+func TestCreateTimerLimitRequestsSweep(t *testing.T) {
+	w, err := New(nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	for i := range maxPendingCreates {
+		w.creating[strconv.Itoa(i)] = timer
+	}
+	var event Event
+	w.expectClose("over-limit", func(e Event) { event = e })
+	if !event.Overflow || len(w.creating) != maxPendingCreates {
+		t.Fatalf("expected a sweep at the create limit, got %+v with %d timers", event, len(w.creating))
+	}
 }
 
 // Looking at a new name must not undo the rule about symlinks.

@@ -4,10 +4,11 @@ package procscan
 
 import (
 	"fmt"
+	"os"
 	"syscall"
 )
 
-func signalProcess(pid int, a Action) error {
+func signalProcess(target *os.Process, a Action) error {
 	var sig syscall.Signal
 	switch a {
 	case ActionStop:
@@ -17,5 +18,5 @@ func signalProcess(pid int, a Action) error {
 	default:
 		return fmt.Errorf("unknown action %q", a)
 	}
-	return syscall.Kill(pid, sig)
+	return target.Signal(sig)
 }

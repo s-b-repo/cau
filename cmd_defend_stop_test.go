@@ -2,6 +2,7 @@ package main
 
 import (
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,12 +29,19 @@ func TestStopsAProcessOnlyTheNetworkLayerFound(t *testing.T) {
 	}
 	pid := victim.Process.Pid
 	t.Cleanup(func() { _ = victim.Process.Kill(); _ = victim.Wait() })
+	var p procscan.Process
+	waitFor(t, "the test child to exec sleep", func() bool {
+		var ok bool
+		p, ok = procscan.Lookup(f.d.procRoot, pid)
+		return ok && p.StartTicks != 0 && p.Comm == "sleep" && p.Exe != ""
+	})
 
 	// An incident the network layer confirms on its own: live state, so
 	// correlate licenses a stop. The process scan never saw it (ps is nil).
 	inc := correlate.Build([]correlate.Signal{{
 		Layer: correlate.LayerNetwork, Class: "netscan.egress.fileless", Score: 9, Live: true,
 		Detail: "a memfd binary holding a connection", Peers: []string{"203.0.113.9"}, PID: pid,
+		StartTicks: p.StartTicks, ProcessExe: p.Exe,
 	}})[0]
 	if !inc.Confirmed {
 		t.Fatalf("fixture is wrong, incident not confirmed: %s", inc.Why)
@@ -88,20 +96,42 @@ func TestAVanishedProcessIsReportedNotSignalled(t *testing.T) {
 	f.d.action = procscan.ActionStop
 	f.d.procRoot = "/proc"
 
-	victim := exec.Command("sleep", "0.01")
+	victim := exec.Command("sleep", "60")
 	if err := victim.Start(); err != nil {
 		t.Fatal(err)
 	}
 	pid := victim.Process.Pid
+	p, ok := procscan.Lookup(f.d.procRoot, pid)
+	_ = victim.Process.Kill()
 	_ = victim.Wait() // it is gone before the response runs
+	if !ok || p.StartTicks == 0 {
+		t.Fatal("could not identify test process")
+	}
 
 	inc := correlate.Build([]correlate.Signal{{
 		Layer: correlate.LayerNetwork, Class: "netscan.egress.fileless", Score: 9, Live: true,
 		Detail: "gone by now", Peers: []string{"203.0.113.9"}, PID: pid,
+		StartTicks: p.StartTicks, ProcessExe: p.Exe,
 	}})[0]
 	actions := strings.Join(f.d.respond(inc, nil), "; ")
 	if !strings.Contains(actions, "gone") {
 		t.Errorf("actions = %q, want it said plainly that the process had exited", actions)
+	}
+}
+
+func TestDefendRefusesStaleSocketHolderIdentity(t *testing.T) {
+	f := newNetFixture(t)
+	f.socket(t, 950, "agent", "/memfd:agent (deleted)", "203.0.113.9", 443)
+	f.d.action = procscan.ActionStop
+	f.d.networkLayer()
+	incidents, ps := f.d.join()
+	if len(incidents) != 1 || len(correlate.PlanFor(incidents[0]).StopIdentities[950]) != 1 {
+		t.Fatalf("network evidence lost the observed process identity: %+v", incidents)
+	}
+	writeDefendProcStat(t, filepath.Join(f.proc, "950"), 950, "agent", 2000)
+	actions := strings.Join(f.d.respond(incidents[0], ps), "\n")
+	if !strings.Contains(actions, "process changed since the scan") {
+		t.Fatalf("expected stale identity refusal, got %q", actions)
 	}
 }
 

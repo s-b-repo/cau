@@ -13,7 +13,7 @@
 # The notes carry what an operator needs and not only what changed:
 #
 #   * the version, the date and the comparison with the last release,
-#   * the changelog section for this version, verbatim,
+#   * the changelog section for this version, unless it requests a short release page,
 #   * how to check what was downloaded.
 set -euo pipefail
 
@@ -112,7 +112,10 @@ date=$(awk -v want="$version" '
     echo "The engine is one binary; the kernel sensor that guards the host from"
     echo "the inside is a separate project ([cau-kernel](https://github.com/s-b-repo/cau-kernel))."
     echo
-    printf '%s\n' "$section"
+    case "$section" in
+        '<!-- release-notes: summary-only -->'|'<!-- release-notes: summary-only -->'$'\n'*) ;;
+        *) printf '%s\n' "$section" ;;
+    esac
     echo
     echo "## Checking what you downloaded"
     echo

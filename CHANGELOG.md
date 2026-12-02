@@ -5,6 +5,14 @@ All notable changes to CAU EDR. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-02
+
+<!-- release-notes: summary-only -->
+
+This release adds Linux packet telemetry and tightens the evidence required for
+automatic containment. Read the [network guide](docs/network.md) for sensor
+settings, coverage and response policy.
+
 ### Audit
 
 - **gaps.md is a verified ledger, not a stale work list.** All 60 findings of
@@ -27,6 +35,13 @@ All notable changes to CAU EDR. The format follows
 
 ### Added
 
+- **Default-on Linux packet detection** in `cau net` and `cau defend`.
+  The sensor uses the kernel's AF_PACKET interface with a locked capture
+  filter and restricted io_uring readiness on amd64 and arm64, with epoll
+  fallback. It reports advisory findings for TCP ACK, SYN and stealth scans,
+  UDP scans with ICMP rejections, and half-open SYN floods. The shipped
+  systemd unit grants capture access. Packet coverage and drops appear in
+  network reports. [Network sensor](docs/network.md#packet-detections)
 - **The one-shot boot override is read and reported** (`efi.bootnext-pending`,
   `efi.bootnext-outside-order`, `efi.bootnext-dangling`). `BootNext` redirects
   the *next* boot to one entry — the shape a firmware update uses to boot its

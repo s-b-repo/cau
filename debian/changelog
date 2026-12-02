@@ -1,3 +1,9 @@
+cau (0.5.0-1) unstable; urgency=medium
+
+  * New upstream release v0.5.0.
+
+ -- Stephan Botes <stephanbotes0@gmail.com>  Wed, 02 Dec 2026 00:00:00 -0500
+
 cau (0.4.1-1) unstable; urgency=medium
 
   * New upstream release v0.4.1, the first published release of the 0.4

@@ -14,7 +14,7 @@ cau scan --dir ./downloads
 cau ps                                                              # scan the live process table (fileless, masquerade, injection, network shells)
 sudo cau ps --respond stop                                          # freeze confirmed processes, memory intact for forensics
 sudo cau persist                                                    # audit cron, systemd, keys, accounts, PAM, preload and SUID footholds
-sudo cau net                                                        # the network plane: every socket attributed to its process and file, resolver and neighbour state
+sudo cau net                                                        # inspect sockets, resolver state, and passive packet findings on Linux
 sudo cau net --respond block --block-ttl 30m                        # drop a confirmed peer in cau's own nftables table; the block expires on its own
 sudo cau defend                                                     # every layer at once, defending by default: process, file, network, persistence, kernel, canary, package
 sudo cau defend --report-only                                       # the same, changing nothing: watch here first on a host you do not know
@@ -67,7 +67,7 @@ The detectors above read files. Three more layers read the host as it runs, and
 | Plane | Command | Question it answers |
 |---|---|---|
 | **Process** | `cau ps` | is anything running that a benign system would not run? Fileless execution, masquerades, injection hooks, network shells and pipe relays, set-uid shells |
-| **Network** | `cau net` | what is this host talking to, and who on this host is doing the talking? Every socket the kernel holds — per network namespace, so containers are covered — attributed to its process and executable: fileless egress and bind shells, known-bad peers, handler ports, DNS-plane escape, connect sweeps, beaconing cadence, and neighbour-table tampering. See [docs/network.md](docs/network.md) |
+| **Network** | `cau net` | which processes own the visible sockets, and what traffic looks suspicious? Socket snapshots identify fileless egress, known-bad peers, and beaconing across samples. On Linux, passive capture is enabled by default and adds advisories for port scans and half-open SYN floods. [Network detection and response](docs/network.md) |
 | **Persistence** | `cau persist` | what will run again after a reboot or a login? |
 
 Response is tiered the same way everywhere: `--respond stop` freezes a confirmed

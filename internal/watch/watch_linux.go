@@ -23,6 +23,8 @@ const mask = syscall.IN_CLOSE_WRITE | syscall.IN_MOVED_TO | syscall.IN_CREATE | 
 // reported anyway. A normal write closes well inside it, and is reported by that.
 const createGrace = 50 * time.Millisecond
 
+const maxPendingCreates = 4096
+
 // maxWalks bounds the new trees walked at once, so renaming a large tree back and
 // forth makes the reader wait, and the kernel report lost events, rather than
 // growing goroutines without limit.
@@ -41,6 +43,7 @@ type Watcher struct {
 	dirs      map[int32]string
 	truncated bool
 	creating  map[string]*time.Timer // new names waiting for a close
+	stopped   bool
 }
 
 // New watches roots recursively. A root that does not exist is skipped, so one
@@ -212,7 +215,7 @@ func (w *Watcher) handle(ev *syscall.InotifyEvent, name string, fn func(Event)) 
 		w.expectClose(p, fn)
 	case ev.Mask&(syscall.IN_CLOSE_WRITE|syscall.IN_MOVED_TO|syscall.IN_ATTRIB|syscall.IN_DELETE|syscall.IN_MOVED_FROM) != 0:
 		if ev.Mask&syscall.IN_ATTRIB == 0 {
-			w.closed(p)
+			w.cancelClose(p)
 		}
 		// A rename is kept apart from a creation: the plan's rename-cadence
 		// tripwire counts one and ignores the other, and a platform that
@@ -227,17 +230,34 @@ func (w *Watcher) handle(ev *syscall.InotifyEvent, name string, fn func(Event)) 
 
 func (w *Watcher) expectClose(p string, fn func(Event)) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.creating[p] = time.AfterFunc(createGrace, func() {
-		w.closed(p)
+	if w.stopped || w.creating[p] != nil {
+		w.mu.Unlock()
+		return
+	}
+	if len(w.creating) >= maxPendingCreates {
+		w.mu.Unlock()
+		fn(Event{Overflow: true})
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(createGrace, func() {
+		w.mu.Lock()
+		if w.creating[p] != timer {
+			w.mu.Unlock()
+			return
+		}
+		delete(w.creating, p)
+		w.mu.Unlock()
 		// A link must not steer a root-run scan, so only a regular file counts.
 		if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() {
 			fn(Event{Path: p})
 		}
 	})
+	w.creating[p] = timer
+	w.mu.Unlock()
 }
 
-func (w *Watcher) closed(p string) {
+func (w *Watcher) cancelClose(p string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if t, ok := w.creating[p]; ok {
@@ -247,4 +267,13 @@ func (w *Watcher) closed(p string) {
 }
 
 // Close stops Run and releases every watch.
-func (w *Watcher) Close() error { return w.f.Close() }
+func (w *Watcher) Close() error {
+	w.mu.Lock()
+	w.stopped = true
+	for _, t := range w.creating {
+		t.Stop()
+	}
+	clear(w.creating)
+	w.mu.Unlock()
+	return w.f.Close()
+}

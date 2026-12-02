@@ -22,6 +22,7 @@ func readProc(root string, pid int) (rawProc, bool) {
 		return rawProc{}, false
 	}
 	rp := rawProc{pid: pid}
+	start := ReadStartTicks(base)
 
 	rp.comm = strings.TrimRight(readSmall(filepath.Join(base, "comm"), 256), "\n")
 
@@ -80,8 +81,16 @@ func readProc(root string, pid int) (rawProc, bool) {
 	}
 
 	parseStatus(filepath.Join(base, "status"), &rp)
-	rp.startTicks = parseStartTicks(readSmall(filepath.Join(base, "stat"), 4096))
+	rp.startTicks = ReadStartTicks(base)
+	if start != rp.startTicks {
+		return rawProc{}, false // the evidence spans two different processes
+	}
 	return rp, true
+}
+
+// ReadStartTicks reads the process start time from a /proc/<pid> directory.
+func ReadStartTicks(dir string) uint64 {
+	return parseStartTicks(readSmall(filepath.Join(dir, "stat"), 4096))
 }
 
 // parseStartTicks returns the starttime field of a /proc/<pid>/stat line, or 0

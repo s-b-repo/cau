@@ -523,7 +523,7 @@ func detect(rp rawProc, th int) Process {
 // filelessExe classifies an exe symlink target as fileless execution.
 func filelessExe(target string, exeErr bool) (class, detail string) {
 	switch {
-	case strings.HasPrefix(target, "/memfd:"), strings.HasPrefix(target, "memfd:"), strings.Contains(target, "/memfd:"):
+	case strings.HasPrefix(target, "/memfd:"), strings.HasPrefix(target, "memfd:"):
 		return "procscan.fileless.memfd", "process executes from an anonymous in-memory file (memfd) — no on-disk binary"
 	case strings.HasSuffix(target, " (deleted)"):
 		return "procscan.fileless.deleted", "the backing executable has been deleted from disk while the process keeps running"

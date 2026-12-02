@@ -332,7 +332,7 @@ sudo cau defend --respond stop --quarantine --block-exe \
 | process | the live process table; a flagged process's executable is read through `/proc/<pid>/exe`, so a deleted or memfd binary still gets scanned | `--interval`, on a change to a watched persistence directory, and on a newly flagged file |
 | file | all fifteen detectors, weighed by the fusion lattice, over new files, flagged executables and whatever a persistence entry points at | as files land |
 | persistence | `cau persist` | as for process |
-| network | the network plane (`cau net`): every socket the kernel holds, attributed to its process and executable, plus the resolver configuration and the neighbour table. Beaconing and gateway-MAC churn compare samples, so they exist only here and in `cau net --interval` | as for process |
+| network | socket snapshots with available process attribution, plus Linux resolver and neighbour evidence. On Linux, continuous packet capture adds scan and flood advisories. Beaconing and gateway-MAC churn compare successive samples | as for process |
 | external | telemetry from elsewhere (`--ingest`): another cau host's incidents, an OCSF event from a firewall or an IDS, or a plain JSON line. It joins on the **peer address**, the one identifier two machines agree on, so one C2 address seen from two places is one incident. Remote evidence corroborates and never directs | as for process |
 | kernel | the `cau-kernel enforce netshell` event log, including refused attempts whose process is gone; `--kernel-events` or auto-discovered from `/var/log/cau-kernel/events.jsonl` | with process |
 | canary | decoys from `cau canary plant`; a rewritten or deleted decoy is live evidence; `--canary-manifest` or auto-discovered from `/var/lib/cau/canary.json` | as for process |
@@ -536,12 +536,17 @@ quiet. Full policy in [network.md](network.md).
 | `--netblock-dry-run` | off | log the firewall commands and run none of them |
 | `--ingest <path>` | | read telemetry from this file or directory; repeatable |
 | `--ingest-max-age <dur>` | 24h | ignore ingested events older than this; 0 keeps everything |
+| `--packet-interface <name>` | `any` on Linux | select an Ethernet interface for passive NDR, or use `off` |
+| `--packet-window <duration>` | `6s` | packet observation time in a `--once` run |
 | `--no-network` | | disable the network layer |
 
 `packaging/systemd/cau-defend.service` runs it as a service, defending, with
 `--report-only` documented in the unit for operators who want to watch first.
-Its sandbox differs from the scan daemon's on purpose: that one hides other
-processes, `/tmp` and `/dev/shm`, which would leave this one healthy and blind.
+The service can see process information, `/tmp`, and `/dev/shm`. It also
+grants `CAP_NET_RAW` and permits `AF_PACKET` for passive Linux capture.
+`--report-only` keeps capture enabled. In `--once` mode, any incident returns
+exit code 1. Incomplete packet coverage returns 2 when there are no incidents.
+[Packet sensor setup](network.md#socket-attribution-and-packet-visibility)
 
 **Configuration and tamper resistance.** Settings come from the built-in
 defaults, then `/etc/cau/cau.conf`, then the command line — a flag you type
@@ -810,8 +815,9 @@ It flags processes a benign system would not be running:
   uid, what a SUID GTFOBin leaves behind (T1548.001). `sudo` sets both, so an
   ordinary root shell does not match.
 - **Kernel guard events** — with `--kernel-events`, what `cau-kernel enforce
-  netshell` recorded about a live process. A PID alone is not identity, because
-  the log outlives processes, so the name must agree as well.
+  netshell` recorded about a live process. A guard record can support a response
+  when its process start time matches the scanned process. Older records
+  without a start time are context.
 - **Processes under ptrace** (T1055.008), and **anonymous executable memory**
   (T1055) as context only: JIT runtimes carry it on a clean host, so it can
   corroborate but never flag a process alone.
@@ -830,9 +836,9 @@ is reported and left for a human, and the report says so for each process.
 `procscan.fileless.deleted` is deliberately not conclusive: a program upgraded
 while it runs looks exactly the same, and freezing a service for that is an
 outage the defender caused. Reverse-shell text in argv counts only on an
-interpreter, so `grep` over a note about one is never touched. PID 1, the
-responder and its ancestors are never signalled, and the process identity is
-re-read immediately before the signal so a recycled PID is not hit.
+interpreter, so `grep` over a note about one is never touched. CAU protects
+PID 1, the responder and its ancestors. On Linux, it checks the process start
+time, name and executable before sending the signal.
 
 `--block-exe` adds a kernel response: before the signal it asks `cau-kernel enforce
 block` to refuse the process's file, so it cannot be run or read again. It needs a
@@ -864,7 +870,7 @@ sends no probes.
 [Windows TCP connection fields](https://learn.microsoft.com/powershell/module/nettcpip/get-nettcpconnection)
 [lsof field output](https://github.com/lsof-org/lsof/blob/master/docs/manpage.md)
 
-Linux adds resolver and neighbor evidence. Windows and macOS can block
+Linux adds resolver and neighbour evidence. Windows and macOS can block
 confirmed peers while running an interval scan or an explicitly configured
 `cau defend` service. On macOS, configure the PF anchor and enable the
 launchd firewall broker first.
@@ -884,11 +890,12 @@ Linux firewalls.
 [Windows Filtering Platform object management](https://learn.microsoft.com/en-us/windows/win32/fwp/object-management)
 
 ```
-cau net                                       # one read of the network plane
-cau net --interval 30s                        # beaconing and MAC churn need samples
-cau net --feed /var/lib/cau/feed.txt          # match peers against the abuse-intel feed
-cau net --format json                         # machine-readable
-sudo cau net                                  # full attribution of other users' sockets
+sudo cau net                                      # one-shot Linux packet and socket checks
+sudo cau net --interval 30s                        # continuous Linux capture and socket snapshots
+sudo cau net --packet-interface eth0 --packet-window 20s
+sudo cau net --feed /var/lib/cau/feed.txt          # match peers against the abuse-intel feed
+sudo cau net --format json                         # machine-readable
+cau net --packet-interface off                    # socket-only scan
 sudo cau net --respond block --dry-run        # what it would block, and nothing else
 sudo cau net --respond block --block-ttl 30m  # act on live and known-bad findings only
 sudo cau net block 203.0.113.9 --reason "phishing kit C2"
@@ -897,18 +904,21 @@ sudo cau net unblock 203.0.113.9
 sudo cau net clear                            # remove every rule cau created
 ```
 
-The Linux collector attributes sockets to the process and executable
-behind it, which is what makes a network finding something you can act on — and
-what lets the correlator join a connection to the file scanner's verdict on the
-same binary. Sockets are read **per network namespace**, so a container's
-backdoor is found and attributed rather than missed.
+Linux reads socket tables per network namespace and attributes sockets when
+their process holders are readable. Passive packet capture is enabled by
+default on supported Ethernet interfaces in the current namespace. It requires
+`CAP_NET_RAW` and reports inbound TCP ACK, SYN and stealth scans, UDP probes
+that elicited ICMP port-unreachable replies, and half-open SYN floods. These
+findings are advisory. One-shot scans observe for six seconds by default.
+Interval scans collect continuously and report on each scan cycle with
+findings or a change in packet sensor status. [Packet detections](network.md#packet-detections)
 
-It flags:
+Socket and host checks include the following findings.
 
-- **Fileless network presence** — a socket held by a process whose executable is
-  a `memfd:`, a deleted inode or a tmpfs path (T1620 with T1071/T1571). This is
-  the one network class that counts as **live state**: a payload that never
-  touched disk is holding a connection now.
+- **Fileless network presence** — a socket held by a process running from a
+  `memfd:` or a shared-memory path (T1620 with T1071/T1571). These findings
+  record live state. A process holding a socket after its executable was
+  unlinked produces `netscan.exe.deleted`.
 - **Bind shells and relays** — a listener owned by nc, ncat, socat, telnet or
   rcat, or by a shell or language runtime, whatever the command line says
   (T1059.004).
@@ -973,7 +983,9 @@ not call it protection.
 | `--format text\|json` | report format |
 | `--threshold <n>` | per-subject score to report (default 5) |
 | `--feed <path>` | abuse-intel feed to match remote addresses against |
-| `--interval <d>` | re-scan until a termination signal; what gives the time-based analytics their samples |
+| `--interval <d>` | repeat socket snapshots and collect Linux packets continuously until a termination signal |
+| `--packet-interface <name>` | select a Linux Ethernet interface, use `any` (default), or use `off` for socket-only scans |
+| `--packet-window <d>` | Linux one-shot packet observation time (default `6s`). `0s` skips the observation wait |
 | `--respond block` | block the peers of confirmed findings |
 | `--block-ttl <d>` | how long a block lasts (default 1h; 0 means until removed) |
 | `--sever` | also destroy established connections to a blocked peer |
@@ -983,7 +995,10 @@ not call it protection.
 | `--reason <text>` | with `block`: why, for the ledger |
 | `--proc-root`, `--etc-root` | override `/proc` and `/etc` (testing) |
 
-Exit codes: 0 nothing flagged, 1 one or more findings, 3 the run failed, 4 usage.
+One-shot exit codes are 0 for a completed scan with no findings, 1 for one or
+more findings, 2 for incomplete or unavailable collection with no findings, 3
+for a failed run, and 4 for invalid usage. JSON reports include packet coverage
+when capture was requested. [Packet status fields](output-formats.md#network-scan-json)
 
 ### cau net dns
 

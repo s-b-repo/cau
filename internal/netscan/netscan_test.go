@@ -391,8 +391,9 @@ func TestExeKind(t *testing.T) {
 		"/memfd:payload (deleted)": "memfd",
 		"/home/user/app (deleted)": "deleted",
 		"/dev/shm/x":               "tmpfs",
-		"/tmp/dropper":             "tmpfs",
-		"/var/tmp/.hidden/implant": "tmpfs",
+		"/tmp/dropper":             "",
+		"/var/tmp/.hidden/implant": "",
+		"/opt/memfd:app":           "",
 		"":                         "",
 		"/opt/vendor/agent":        "",
 	}

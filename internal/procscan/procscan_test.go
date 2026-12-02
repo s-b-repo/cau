@@ -19,6 +19,33 @@ func scoreHas(p Process, class string) bool {
 	return false
 }
 
+func TestKernelReadSkipsOnlyPartialRecordAtWindowBoundary(t *testing.T) {
+	const first = `{"reason":"first"}` + "\n"
+	const second = `{"reason":"second"}` + "\n"
+	for _, partial := range []bool{false, true} {
+		file := filepath.Join(t.TempDir(), "events.jsonl")
+		// Keep the tail window at a newline boundary or one byte into the first record.
+		padding := maxKernelLog - len(first) - len(second)
+		if partial {
+			padding++
+		}
+		data := "\n" + first + second + strings.Repeat("x", padding-1) + "\n"
+		if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := LoadKernelEvents(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if partial && (len(got) != 1 || got[0].Reason != "second") {
+			t.Fatalf("partial boundary: %+v", got)
+		}
+		if !partial && (len(got) != 2 || got[0].Reason != "first" || got[1].Reason != "second") {
+			t.Fatalf("aligned boundary: %+v", got)
+		}
+	}
+}
+
 func TestScanReportsCommandLineFeedCandidateLimit(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "4242")
@@ -243,6 +270,7 @@ func TestRespondGuards(t *testing.T) {
 		}
 		_ = os.WriteFile(filepath.Join(base, "comm"), []byte(comm+"\n"), 0o644)
 		_ = os.WriteFile(filepath.Join(base, "status"), []byte(status), 0o644)
+		_ = os.WriteFile(filepath.Join(base, "stat"), []byte(statLine(comm, 1000)), 0o644)
 		_ = os.Symlink("/x/"+comm, filepath.Join(base, "exe"))
 	}
 	self := os.Getpid()
@@ -256,8 +284,9 @@ func TestRespondGuards(t *testing.T) {
 		{PID: 1, Comm: "init", Findings: conclusive},
 		{PID: self, Comm: "self", Exe: "/x/self", Findings: conclusive},
 		{PID: 500, Comm: "parent", Exe: "/x/parent", Findings: conclusive},
-		{PID: 600, Comm: "implant", Exe: "/x/implant", Findings: conclusive},
-		{PID: 600, Comm: "reused", Exe: "/x/reused", Findings: conclusive}, // identity changed
+		{PID: 600, Comm: "implant", Exe: "/x/implant", startTicks: 1000, Findings: conclusive},
+		{PID: 600, Comm: "reused", Exe: "/x/reused", startTicks: 1000, Findings: conclusive}, // identity changed
+		{PID: 600, Comm: "implant", Exe: "/x/implant", Findings: conclusive},                 // no verified start time
 		{PID: 700, Comm: "upgraded", Exe: "/x/upgraded", Score: 9, Findings: []Finding{{Class: "procscan.fileless.deleted", Score: 9}}},
 	}}
 	var hit []int
@@ -477,6 +506,21 @@ func TestKernelEventWithIdentityIsActionable(t *testing.T) {
 	// the start time has already settled it.
 	if got := idx.findings(rawProc{pid: 50, comm: "evil", exeTarget: "/usr/bin/nc", startTicks: 1234}); len(got) != 1 {
 		t.Fatalf("a renamed process did not match its own event: %+v", got)
+	}
+}
+
+func TestKernelContextCannotAuthorizeResponseOrHideIdentifiedEvent(t *testing.T) {
+	legacy := KernelEvent{TGID: 50, Reason: "netshell", Comm: "agent", Exe: "sh"}
+	proc := rawProc{pid: 50, comm: "agent", exeTarget: "/usr/bin/agent", startTicks: 1234}
+	idx := indexKernelEvents([]KernelEvent{legacy}, &Result{})
+	if findings := idx.findings(proc); len(findings) != 1 || Confirmed(Process{Score: 7, Findings: findings}, 0) {
+		t.Fatalf("unattributed kernel context must be reported without confirming a response: %+v", findings)
+	}
+	identified := legacy
+	identified.StartTicks = proc.startTicks
+	idx = indexKernelEvents([]KernelEvent{legacy, identified}, &Result{})
+	if findings := idx.findings(proc); len(findings) != 1 || !Confirmed(Process{Score: 9, Findings: findings}, 0) {
+		t.Fatalf("identified event must take precedence over kernel context: %+v", findings)
 	}
 }
 

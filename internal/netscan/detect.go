@@ -14,6 +14,9 @@ import (
 // ClassWatchlistEgress identifies connections flagged through external intel.
 const ClassWatchlistEgress = "netscan.egress.watchlist"
 
+// ClassDeletedExecutable reports socket ownership after an executable was unlinked.
+const ClassDeletedExecutable = "netscan.exe.deleted"
+
 // handlerPorts are the default listen ports of the common reverse-shell and
 // implant handlers (Metasploit, the shell one-liners that circulate, a few
 // botnet families). A developer can bind any of them, so a handler port is
@@ -71,6 +74,9 @@ func detect(socks []Socket, opts Options) []Finding {
 	var out []Finding
 	for s := range socketsByHolder(socks) {
 		if isCapture(s.Proto) {
+			if opts.Packet != nil && opts.Packet.inode != "" && s.Proto == protoPacket && s.Inode == opts.Packet.inode {
+				continue
+			}
 			out = append(out, captureFindings(s)...)
 			continue
 		}
@@ -209,6 +215,7 @@ func sharedPortLabel(key string) string {
 func socketFindings(s Socket, ctx detectCtx) []Finding {
 	at := func(f Finding) Finding {
 		f.PID, f.Exe, f.subj = s.PID, TrimDeleted(s.Exe), s.subject()
+		f.StartTicks, f.ProcessExe = s.startTicks, s.Exe
 		return f
 	}
 	var out []Finding
@@ -222,21 +229,24 @@ func socketFindings(s Socket, ctx detectCtx) []Finding {
 	localOnly := listening && local != nil && local.IsLoopback()
 	talking := s.State == stateEstablished || s.State == stateSynSent
 
-	// Fileless network presence. A process whose executable is an anonymous
-	// in-memory file, an unlinked inode or a tmpfs path has left nothing on disk
-	// to find later, and it holds a socket now. This is a state of the host, not
-	// a reading of text about one, so it is the one network class that confirms
-	// an incident on its own.
+	// An unlinked executable can be a service running through a package upgrade.
+	// Reserve live fileless findings for anonymous memory and shared-memory paths.
 	if s.ExeKind != "" && (talking || listening) {
 		class, tech, what := "netscan.egress.fileless", techFileless+","+techAppLayer, "connected to "+s.Remote.String()
 		if listening {
 			class, tech, what = "netscan.listen.fileless", techFileless+","+techNonStdPort, "listening on "+s.Local.String()
 		}
-		out = append(out, at(Finding{
-			Class: class, Score: 9, Technique: tech, Live: true,
-			Detail:   fmt.Sprintf("%s (%s executable, nothing on disk) is %s", s.procName(), s.ExeKind, what),
-			Evidence: s.Exe, Peer: s.peerAddr(), Port: s.port(),
-		}))
+		if s.ExeKind == "deleted" {
+			out = append(out, at(Finding{Class: ClassDeletedExecutable, Score: 6, Technique: techFileless,
+				Detail:   fmt.Sprintf("%s is %s after its executable was unlinked", s.procName(), what),
+				Evidence: s.Exe, Peer: s.peerAddr(), Port: s.port()}))
+		} else {
+			out = append(out, at(Finding{
+				Class: class, Score: 9, Technique: tech, Live: true,
+				Detail:   fmt.Sprintf("%s (%s executable, nothing on disk) is %s", s.procName(), s.ExeKind, what),
+				Evidence: s.Exe, Peer: s.peerAddr(), Port: s.port(),
+			}))
+		}
 	}
 
 	if !s.sharedOwner && talking && !loopbackPeer && ctx.feed != nil {
@@ -258,7 +268,7 @@ func socketFindings(s Socket, ctx detectCtx) []Finding {
 	// be reported on its own, because the identification did not come from this
 	// host's own guesswork — but it is not definitive here, since what the
 	// other source knows cannot be checked from here.
-	if why, ok := ctx.watch[s.Remote.IP]; !s.sharedOwner && ok && talking && !loopbackPeer {
+	if why, ok := ctx.watch[remote.String()]; !s.sharedOwner && ok && talking && !loopbackPeer {
 		out = append(out, at(Finding{
 			Class: ClassWatchlistEgress, Score: 6, Technique: techAppLayer,
 			Detail: fmt.Sprintf("%s is connected to %s, an address already identified elsewhere: %s",
@@ -368,6 +378,7 @@ func sweepFindings(socks []Socket) []Finding {
 	type fan struct {
 		pending, peers map[string]bool
 		exe, comm      string
+		startTicks     uint64
 	}
 	by := map[int]*fan{}
 	for s := range socketsByHolder(socks) {
@@ -379,7 +390,7 @@ func sweepFindings(socks []Socket) []Finding {
 		}
 		f := by[s.PID]
 		if f == nil {
-			f = &fan{pending: map[string]bool{}, peers: map[string]bool{}, exe: TrimDeleted(s.Exe), comm: s.Comm}
+			f = &fan{pending: map[string]bool{}, peers: map[string]bool{}, exe: s.Exe, comm: s.Comm, startTicks: s.startTicks}
 			by[s.PID] = f
 		}
 		switch s.State {
@@ -400,7 +411,8 @@ func sweepFindings(socks []Socket) []Finding {
 	for _, pid := range pids {
 		f := by[pid]
 		name := f.comm + " pid " + strconv.Itoa(pid)
-		system := f.exe == "" || procscan.SystemPath(f.exe)
+		exe := TrimDeleted(f.exe)
+		system := exe == "" || procscan.SystemPath(exe)
 		switch {
 		case len(f.pending) >= sweepPending:
 			score := 6
@@ -412,7 +424,7 @@ func sweepFindings(socks []Socket) []Finding {
 				Detail: fmt.Sprintf("%s has connections in flight to %s at once, the shape of service discovery",
 					name, plural(len(f.pending), "peer", "peers")),
 				Evidence: strings.Join(firstN(sortedKeys(f.pending), 8), ", "),
-				PID:      pid, Exe: f.exe,
+				PID:      pid, Exe: exe, StartTicks: f.startTicks, ProcessExe: f.exe,
 			})
 		case len(f.peers) >= sweepPeers && !system:
 			out = append(out, Finding{
@@ -420,7 +432,7 @@ func sweepFindings(socks []Socket) []Finding {
 				Detail: fmt.Sprintf("%s, which no package installed, is talking to %s",
 					name, plural(len(f.peers), "peer", "distinct peers")),
 				Evidence: strings.Join(firstN(sortedKeys(f.peers), 8), ", "),
-				PID:      pid, Exe: f.exe,
+				PID:      pid, Exe: exe, StartTicks: f.startTicks, ProcessExe: f.exe,
 			})
 		}
 	}

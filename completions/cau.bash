@@ -108,14 +108,14 @@ verify-self bundle completion version help"
                         if [[ ${COMP_WORDS[2]} == dns ]]; then
                             flags="-format -expect -scope -etc-root -run-root"
                         else
-                            flags="-format -threshold -feed -proc-root -etc-root -interval -respond -block-ttl -sever -dry-run -backend -ledger -reason"
+                            flags="-format -threshold -feed -proc-root -etc-root -interval -packet-interface -packet-window -respond -block-ttl -sever -dry-run -backend -ledger -reason"
                         fi
                         ;;
                     persist)
                         flags="-root -format -threshold -all"
                         ;;
                     defend)
-                        flags="-once -interval -watch -no-watch -respond -quarantine -quarantine-store -block-exe -kernel-bin -kernel-events -canary-manifest -package-interval -selftest-interval -selftest-manifest -selftest-pubkey -feed-reload -rules -db -fuzzy-db -feed -format -no-process -no-persistence -no-network -no-selftest -netblock -block-ttl -sever -netblock-dry-run -ingest -ingest-max-age -etc-root -wazuh-url -wazuh-user -wazuh-password-env -wazuh-ca -wazuh-insecure -wazuh-timeout -forward-queue -config -report-only -siem -persist-root -dpkg-info -pacman-local -proc-root"
+                        flags="-once -interval -watch -no-watch -respond -quarantine -quarantine-store -block-exe -kernel-bin -kernel-events -canary-manifest -package-interval -selftest-interval -selftest-manifest -selftest-pubkey -feed-reload -rules -db -fuzzy-db -feed -format -no-process -no-persistence -no-network -packet-interface -packet-window -no-selftest -netblock -block-ttl -sever -netblock-dry-run -ingest -ingest-max-age -etc-root -wazuh-url -wazuh-user -wazuh-password-env -wazuh-ca -wazuh-insecure -wazuh-timeout -forward-queue -config -report-only -siem -persist-root -dpkg-info -pacman-local -proc-root"
                         ;;
                     installed)
                         flags="-format -threshold -feed -dpkg-info -pacman-local"

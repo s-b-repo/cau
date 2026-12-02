@@ -22,6 +22,23 @@ func parse(t *testing.T, line string, opts Options) []correlate.Signal {
 	return got
 }
 
+func TestReaderPrunesRotatedFileCursors(t *testing.T) {
+	dir := t.TempDir()
+	r := NewReader(Options{})
+	for i := range 5 {
+		path := filepath.Join(dir, fmt.Sprintf("sensor-%d.jsonl", i))
+		if err := os.WriteFile(path, []byte("{\"class\":\"alert\"}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got, warnings := r.Collect([]string{dir, path}); len(got) != 1 || len(warnings) != 0 || len(r.files) != 1 {
+			t.Fatalf("pass %d: %d signals, %d cursors, warnings %v", i, len(got), len(r.files), warnings)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // TestNothingFromOutsideIsEverLocal is the safety property of this package. A
 // signal with an empty Host means "this machine" to the correlator, which
 // licenses stopping a process and quarantining a file. Nothing read here may
@@ -68,6 +85,14 @@ func TestPlainEvent(t *testing.T) {
 	}
 	if len(s.Files) != 1 || s.Files[0] != "/tmp/x" {
 		t.Errorf("files = %v", s.Files)
+	}
+}
+
+func TestPacketAdvisorySurvivesPlainIntake(t *testing.T) {
+	line := `{"host":"cau-1","class":"netscan.packet.ack-scan","score":6,"peer":"192.0.2.16","advisory":true}`
+	got := parse(t, line, Options{})
+	if len(got) != 1 || !got[0].Advisory {
+		t.Fatalf("packet observation lost advisory status: %+v", got)
 	}
 }
 

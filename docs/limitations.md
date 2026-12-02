@@ -36,14 +36,16 @@ exists so the demonstration can be measured.
 
 ## The network plane
 
-The sensor reads the kernel's socket tables rather than the wire, which is what
-gives every finding a process and a file to act on. The cost of that choice:
+The socket sensor reads the kernel’s endpoint and ownership tables. Linux
+also uses passive packet metadata for scan and flood detection.
 
 | Limitation | Why | What it means |
 |---|---|---|
-| No payload, ever | `/proc` carries metadata, not bytes | no protocol inspection, no JA3/JA4 or TLS fingerprinting, no content signatures on traffic. A C2 channel inside ordinary HTTPS to an unlisted address is invisible to this plane |
-| A sample, not a stream | each scan is a point-in-time read | a connection that opens and closes between two samples is never seen. A beacon with a 5-second check-in and a 30-second interval will be caught only by luck. `cau net --interval` and `cau defend` narrow the window; they do not close it |
-| No byte counts | `/proc/net/*` queue columns are instantaneous, not cumulative | volumetric exfiltration is not detected on this plane at all |
+| Header analytics | The packet sensor parses network and transport headers | No application inspection, JA3/JA4, or traffic content signatures |
+| Socket attribution is sampled | Packet capture does not supply process identity | Short-lived connections can evade process attribution between snapshots, even when the packet sensor sees traffic |
+| Packet visibility is local | The Linux sensor uses Ethernet framing in its own network namespace | Loopback, fragmented IP, and unsupported links are excluded. Asymmetric paths and drops can degrade handshake tracking. UDP detection requires visible ICMP rejections |
+| Packet coverage needs privilege and capacity | Linux capture requires `CAP_NET_RAW` and bounded queues and detector state | Capture errors and capacity losses appear in packet status. A six-second one-shot run can miss scans spread over a longer interval |
+| No per-flow byte totals | Packet analytics track connection state and scan targets. Socket snapshot queue columns describe the instant sampled | Volumetric exfiltration is outside these detections |
 | Attribution needs privilege | `/proc/<pid>/fd` is readable by the owner and root | without root most sockets are reported as unattributed. They are still scored and still counted; nothing is guessed. Measured on a stock desktop: 40 of 48 sockets attributed as root, against 13 of 33 as an ordinary user. This is not only a visibility difference — an unattributed socket has no executable to group by, so several weak signals about one daemon never meet, and an unprivileged run is therefore **quieter than it should be** rather than merely less informative. The one real false positive this sensor has had was invisible until it was read as root |
 | A kernel rootkit can lie | the socket tables are the kernel's own answer | a hidden socket is hidden from this sensor too. That is what `cau-kernel`'s integrity checks are for |
 | Beaconing confuses schedulers with implants | both check in regularly | a binary a package installed scores 3 for a cadence, not 6, so update agents and time sync corroborate rather than alert. A jittered implant above 25 % relative spread is missed on purpose: below that, a person's browsing is indistinguishable from a schedule |

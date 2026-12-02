@@ -102,6 +102,7 @@ func (f *netFixture) socket(t *testing.T, pid int, comm, exe, remote string, por
 	if err := os.WriteFile(filepath.Join(base, "comm"), []byte(comm+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	writeDefendProcStat(t, base, pid, comm, 1000)
 	if err := os.Symlink(exe, filepath.Join(base, "exe")); err != nil {
 		t.Fatal(err)
 	}
@@ -214,6 +215,20 @@ func TestDefendNeverBlocksWhatTheHostNeeds(t *testing.T) {
 	}
 }
 
+func TestDefendLeavesUpgradedServiceConnectionsAlone(t *testing.T) {
+	f := newNetFixture(t)
+	f.arm(t)
+	f.d.process = true
+	f.socket(t, 906, "agent", "/usr/bin/agent (deleted)", "203.0.113.9", 443)
+	incidents := f.d.cycle()
+	if len(incidents) != 1 || incidents[0].Confirmed || !hasLayer(incidents[0], correlate.LayerProcess) {
+		t.Fatalf("expected a process alert after the upgrade, got %+v", incidents)
+	}
+	if f.fw.called("add element") {
+		t.Fatalf("blocked an upgraded service's connection: %v", f.fw.calls)
+	}
+}
+
 // TestDefendNetworkLayerAloneIsAnAlert: a listener from a relay tool is a
 // strong alert, and still only one layer's opinion, so nothing is blocked.
 func TestDefendNetworkLayerAloneIsAnAlert(t *testing.T) {
@@ -250,7 +265,7 @@ func TestDefendIngestConfirmsOnAPeer(t *testing.T) {
 	}
 	line := `{"host":"fw-1","class":"firewall.c2","score":9,"definitive":true,` +
 		`"detail":"the perimeter firewall identified 203.0.113.9 as a Cobalt Strike team server",` +
-		`"peers":["203.0.113.9"]}` + "\n"
+		`"peers":["::ffff:203.0.113.9"]}` + "\n"
 	if err := os.WriteFile(filepath.Join(telemetry, "fw-1.jsonl"), []byte(line), 0o644); err != nil {
 		t.Fatal(err)
 	}

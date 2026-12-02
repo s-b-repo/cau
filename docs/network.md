@@ -9,7 +9,7 @@ Three pieces, each usable on its own:
 
 | Piece | Package | What it is |
 |---|---|---|
-| Sensor | `internal/netscan` | a read-only scan of the host's network plane, attributed to processes and files |
+| Sensor | `internal/netscan` | socket snapshots with process attribution and passive Linux packet metadata |
 | Response | `internal/netblock` | reversible kernel drop rules through nftables or iptables on Linux, WFP on Windows, and PF on macOS |
 | Cross-domain intake | `internal/ingest` | telemetry from other hosts and sensors, joined on the peer address |
 
@@ -58,19 +58,63 @@ Stop the active CAU session before unloading the broker.
 
 ## The sensor
 
-### Why /proc and not a packet tap
+### Socket attribution and packet visibility
 
-A packet tap sees bytes with no owner. The question that decides a response is
-not "what crossed the wire" but **which process is talking to this peer, and
-what file does that process run from** — and the kernel already holds that join:
-the socket tables carry an inode, and `/proc/<pid>/fd` says which process holds
-it. The sensor reads the join rather than inferring it, so every network finding
-arrives with a PID and an executable path that the file scanner, the persistence
-audit and the correlator can all act on.
+Linux socket snapshots join socket inodes to process descriptors through
+`/proc`. The join supplies executable and process identity where the operator
+has permission to read it. Packet metadata adds visibility into attempts that
+never create a socket, including probes dropped by the host firewall.
 
-The honest cost of that choice is in [limitations](limitations.md): no payload,
-no TLS fingerprint, no per-connection byte counts, and a connection that opens
-and closes between two samples is never seen.
+`cau net` and `cau defend` enable packet collection by default on Linux. The
+sensor opens the kernel’s `AF_PACKET` interface using `socket`, `setsockopt`
+and `bind`. Linux supplies this through `CONFIG_PACKET`, as a built-in driver
+or the in-tree `af_packet` module. Capture requires `CAP_NET_RAW` and uses a
+locked classic BPF socket filter, a 192-byte limit per frame, and no
+promiscuous mode. CAU analyzes endpoint and transport headers in memory and retains only
+metadata. [Linux packet socket documentation](https://man7.org/linux/man-pages/man7/packet.7.html) · [Kernel packet driver configuration](https://github.com/torvalds/linux/blob/v6.12/net/packet/Kconfig) · [Linux socket filtering](https://docs.kernel.org/networking/filter.html)
+
+Linux amd64 and arm64 use a restricted `io_uring` ring for readiness when the
+kernel permits it. The ring allows only `POLL_ADD`. The packet path falls back
+to epoll when the ring is unavailable and uses nonblocking receive calls on
+either backend. Other Linux architectures use epoll directly. The JSON
+`packet` field in `cau net` reports the backend, availability, and kernel,
+tracking, and alert drops. `cau defend` reports changes in this status to its
+service log. [Kernel io_uring ABI](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/io_uring.h) · [Kernel io_uring settings](https://docs.kernel.org/admin-guide/sysctl/kernel.html#io-uring-disabled)
+
+Use `--packet-interface eth0` to select one interface or
+`--packet-interface off` for socket-only operation. The default `any`
+observes supported Ethernet interfaces in the current network namespace. One-shot
+commands collect for six seconds by default. Change this with
+`--packet-window 20s`. Interval scans and the daemon collect continuously
+and publish on their network cycle. A one-shot run with incomplete packet
+coverage returns exit code 2 when it has no findings. The shipped Linux
+defend unit includes the capability and socket family required for capture.
+The packet sensor continues gathering observations in `cau defend --report-only`
+mode. [Packet status fields](output-formats.md#network-scan-json) · [systemd capture setup](../packaging/systemd/README.md#packet-capture-in-cau-defendservice)
+
+### Packet detections
+
+| Class | Evidence |
+|---|---|
+| `netscan.packet.ack-scan` | Inbound ACK-only segments outside an observed TCP connection, after a short grace period or a matching outbound reset |
+| `netscan.packet.stealth-scan` | Inbound FIN, NULL, or Xmas probes outside observed connections, or inbound TCP segments with conflicting control flags |
+| `netscan.packet.syn-scan` | Inbound SYN attempts rejected, reset before handshake completion or left incomplete |
+| `netscan.packet.udp-scan` | Outbound ICMP port-unreachable messages with a matching quoted UDP datagram |
+| `netscan.packet.syn-flood` | At least 128 distinct incomplete handshakes to one service after the sensor observes matching SYN-ACKs |
+
+Scan detectors count distinct ports on one target or distinct addresses at
+one port per observed source and interface. The rolling window is five
+minutes and the threshold is eight distinct targets. The SYN and ACK
+detectors allow four seconds to see handshake or connection context.
+Repeated probes to the same target count once toward scan fanout. Each
+scan group and flood destination can raise an advisory once per five-minute
+window. The scan aggregation follows the same failed-connection distinction as Zeek’s scan
+policy. Matching TCP reset evidence follows the TCP specification.
+[Zeek TCP scan policy](https://docs.zeek.org/en/v4.0.9/scripts/policy/misc/scan.zeek.html) · [RFC 9293 TCP](https://www.rfc-editor.org/rfc/rfc9293.html) · [MITRE ATT&CK Network Service Discovery](https://attack.mitre.org/techniques/T1046/) · [MITRE ATT&CK Direct Network Flood](https://attack.mitre.org/techniques/T1498/001/)
+
+Packet findings are advisory. A captured source address can be spoofed, so
+these observations carry no process identity and contribute no authority to
+automated response or cross-host confirmation.
 
 ### What it reads
 
@@ -102,12 +146,13 @@ cycle against the daemon's 30-second interval.
 
 | Class | Score | ATT&CK | What it is |
 |---|---|---|---|
-| `netscan.egress.fileless` | 9 **live** | T1620, T1071 | a process whose executable is a memfd, a deleted inode or a tmpfs path holds an outbound connection |
+| `netscan.egress.fileless` | 9 **live** | T1620, T1071 | a process running from a memfd or a shared-memory path holds an outbound connection |
 | `netscan.listen.fileless` | 9 **live** | T1620, T1571 | the same process, listening |
 | `netscan.egress.intel` | 9 **known-bad** | T1071 | the peer is an address or CIDR in the abuse-intel feed |
 | `netscan.resolver.intel` | 9 **known-bad** | T1071.004 | `resolv.conf` names a nameserver the feed knows |
 | `netscan.hosts.intel` | 9 **known-bad** | T1071.004 | `/etc/hosts` sends a name to an address the feed knows |
-| `netscan.capture.fileless` | 9 **live** | T1620, T1040 | a process with no file on disk holds a raw or packet socket |
+| `netscan.capture.fileless` | 9 **live** | T1620, T1040 | a process running from a memfd or a shared-memory path holds a raw or packet socket |
+| `netscan.exe.deleted` | 6 | T1620 | a process holds a socket after its executable was unlinked. CAU still scans the running executable and treats both sensors' observations of the unlink as one source of evidence |
 | `netscan.capture.packet-socket` | 8 (4 for a packaged binary) | T1040 | an `AF_PACKET` socket bound to `ETH_P_ALL`: every frame the interface sees, credentials included |
 | `netscan.listen.relay-tool` | 7 | T1059.004 | nc, ncat, socat, telnet or rcat is listening: the bind-shell shape |
 | `netscan.sweep.pending` | 6–7 | T1046 | one process with connections in flight to 12+ distinct peers |
@@ -257,7 +302,9 @@ signals the correlator can join. Three shapes:
    Critical → 9), the ATT&CK objects become techniques, and the endpoint
    addresses become peers.
 3. **A plain event**: `{"host","class","score","technique","detail","files",
-   "pid","peers"}`, for a sensor or a script with no format of its own.
+   "pid","peers"}`, for a sensor or a script with no format of its own. Set
+   `"advisory": true` to report a finding independently of correlation and
+   response. CAU packet findings carry this marker.
 
 ### The join
 
@@ -268,6 +315,8 @@ machines each with a `/tmp/payload` and a PID 900 are two incidents, not one.
 The **peer address is the one key that joins across hosts on purpose**. The same
 command-and-control address seen from two machines is one incident, which is the
 whole reason to take in telemetry from elsewhere.
+Equivalent spellings of an IP address share one key, including an IPv4 address
+and its IPv4-mapped IPv6 form.
 
 ### Two rules that keep it honest
 
@@ -307,17 +356,19 @@ and with it shutdown, and `--once` — open for ever.
 
 | Action | Comes from | Guard |
 |---|---|---|
-| `Stop` | the process, kernel and network layers | the layers that read the kernel's own view of a process. A process the process scan never flagged — a memfd binary holding a connection, scored below that scanner's threshold — is looked up in `/proc` so it can actually be stopped, and every guard still applies: the start time read at that moment is what refuses a recycled PID, and PID 1, the responder and its ancestors are never signalled |
+| `Stop` | the process, kernel and network layers | on Linux the current process must match the start time and executable observed by the sensor. PID 1, the responder and its ancestors are protected |
 | `Quarantine` | the file layer only | never a cron table or a PAM stack, never a system path |
-| `Block` | the network layer only | `netblock.Check`; a peer named in a file's *text* is a string, not a connection |
+| `Block` | the network layer only | each peer needs live or known-bad evidence, corroboration tied to that peer, or corroboration tied to the owning process or executable. `netblock.Check` protects host-critical addresses |
 
 An unconfirmed incident permits nothing at all.
 
 ## Running it
 
 ```sh
-cau net                                         # one read of the network plane
-cau net --interval 30s                          # keep reading: beaconing and MAC churn need samples
+sudo cau net --format json                      # one-shot packet and socket checks
+sudo cau net --interval 30s                     # continuous Linux capture and socket samples
+sudo cau net --packet-interface eth0 --packet-window 20s
+cau net --packet-interface off                  # socket-only scan
 cau net --feed /var/lib/cau/feed.txt            # match peers against the abuse-intel feed
 cau net --format json                           # for a pipeline
 sudo cau net --respond block --dry-run          # what it would block, and nothing else
@@ -333,8 +384,8 @@ sudo cau defend --respond stop --quarantine --netblock \
                 --block-ttl 1h --sever
 ```
 
-Exit codes follow the rest of the CLI: 0 nothing found, 1 findings, 3 the run
-failed, 4 usage.
+Exit codes are 0 for no findings, 1 for findings, 2 for incomplete one-shot
+collection, 3 for a failed run, and 4 for invalid usage.
 
 ## Where the ATT&CK coverage matrix fits
 

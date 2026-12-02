@@ -22,6 +22,12 @@ command line wins over the file. Set `report-only = true` there to watch a host 
 `sudo make install-logrotate` installs the rotation policy for its log, which both
 packages include.
 
+On Linux the shipped `cau-defend.service` enables passive packet capture
+with `CAP_NET_RAW` and `AF_PACKET`. It also collects in report-only mode.
+Use `journalctl -u cau-defend.service -g 'network packet sensor'` to check
+the backend and coverage. If packet capture fails, the agent continues
+checking sockets. [Network sensor setup](https://github.com/s-b-repo/cau/blob/main/docs/network.md#socket-attribution-and-packet-visibility)
+
 Every layer runs as its own goroutine, so a slow part delays only itself: a small
 script dropped on the host is confirmed in about 34 ms on an idle machine. A task that
 panics is retried at once and raised, rather than taking the agent down.

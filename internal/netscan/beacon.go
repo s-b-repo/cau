@@ -59,10 +59,11 @@ type History struct {
 
 // track is one process-to-peer pair's record of separate connections.
 type track struct {
-	comm, exe string
-	peer      string
-	pid       int
-	kind      string
+	comm, exe  string
+	peer       string
+	pid        int
+	startTicks uint64
+	kind       string
 	// ports is the local port of every connection seen, with when it was first
 	// seen. A local port that was not there last time is a new connection, which
 	// is what a check-in is: the kernel picks a fresh ephemeral port each time.
@@ -112,7 +113,8 @@ func (h *History) observe(socks []Socket, now time.Time) []Finding {
 			t = &track{ports: map[int]time.Time{}}
 			h.conns[key] = t
 		}
-		t.comm, t.exe, t.pid, t.kind = s.Comm, TrimDeleted(s.Exe), s.PID, s.ExeKind
+		t.comm, t.exe, t.pid, t.kind = s.Comm, s.Exe, s.PID, s.ExeKind
+		t.startTicks = s.startTicks
 		t.peer = s.Remote.String()
 		t.last = now
 		if _, seen := t.ports[s.Local.Port]; !seen {
@@ -168,7 +170,7 @@ func (s Socket) beaconKey() string {
 	}
 	proc := "u" // unattributed: the holder could not be read
 	if s.PID > 0 {
-		proc = "p:" + strconv.Itoa(s.PID)
+		proc = "p:" + strconv.Itoa(s.PID) + ":" + strconv.FormatUint(s.startTicks, 10)
 	}
 	return s.NetNS + "|" + proc + "|" + who + "|" + s.Remote.String()
 }
@@ -195,7 +197,8 @@ func beacon(t *track) (Finding, bool) {
 	// cadence is context and needs a second layer. For a binary no package
 	// installed, the cadence is the finding.
 	score := 3
-	if t.exe == "" || !procscan.SystemPath(t.exe) || procscan.IsInterpreter(t.comm) {
+	exe := TrimDeleted(t.exe)
+	if exe == "" || !procscan.SystemPath(exe) || procscan.IsInterpreter(t.comm) {
 		score = 6
 	}
 	name := t.comm
@@ -210,7 +213,7 @@ func beacon(t *track) (Finding, bool) {
 		Detail: fmt.Sprintf("%s opened %s to %s on a schedule: every %s, jitter %.0f%%",
 			name, plural(len(t.starts), "connection", "connections"), t.peer, round(mean), jitter*100),
 		Evidence: fmt.Sprintf("intervals %s", formatGaps(gaps)),
-		PID:      t.pid, Exe: t.exe, Peer: host,
+		PID:      t.pid, Exe: exe, Peer: host, StartTicks: t.startTicks, ProcessExe: t.exe,
 	}, true
 }
 

@@ -78,10 +78,19 @@ func (f *fixture) addProc(t *testing.T, pid int, comm, exe, cmdline, fd string) 
 			t.Fatal(err)
 		}
 	}
+	writeDefendProcStat(t, base, pid, comm, 1000)
 	_ = os.Symlink(exe, filepath.Join(base, "exe"))
 	if fd != "" {
 		_ = os.Symlink(fd, filepath.Join(base, "fd", "0"))
 		_ = os.Symlink(fd, filepath.Join(base, "fd", "1"))
+	}
+}
+
+func writeDefendProcStat(t *testing.T, dir string, pid int, comm string, startTicks uint64) {
+	t.Helper()
+	stat := fmt.Sprintf("%d (%s) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %d 0 0\n", pid, comm, startTicks)
+	if err := os.WriteFile(filepath.Join(dir, "stat"), []byte(stat), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
