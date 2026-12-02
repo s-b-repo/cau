@@ -18,9 +18,9 @@ func readPacketDrops(fd int) (uint32, error) {
 	pin.Pin(&output)
 	defer pin.Unpin()
 	args := [...]uintptr{uintptr(fd), syscall.SOL_PACKET, syscall.PACKET_STATISTICS,
-		uintptr(unsafe.Pointer(&output.stats)), uintptr(unsafe.Pointer(&output.length))}
-	const getsockopt = 15 // Linux socketcall(SYS_GETSOCKOPT, args)
-	_, _, err := syscall.Syscall(syscall.SYS_SOCKETCALL, getsockopt, uintptr(unsafe.Pointer(&args)), 0)
+		uintptr(unsafe.Pointer(&output.stats)), uintptr(unsafe.Pointer(&output.length))} // audit:ok both outputs are pinned through socketcall
+	const getsockopt = 15                                                                               // Linux socketcall(SYS_GETSOCKOPT, args)
+	_, _, err := syscall.Syscall(syscall.SYS_SOCKETCALL, getsockopt, uintptr(unsafe.Pointer(&args)), 0) // audit:ok getsockopt consumes the five-word argument block synchronously
 	if err != 0 {
 		return 0, err
 	}

@@ -76,7 +76,7 @@ type packetUring struct {
 
 func openPacketUring(socket int) (packetWaiter, error) {
 	params := uringParams{flags: uringSetupDisabled}
-	fd, _, errno := syscall.Syscall(sysUringSetup, 2, uintptr(unsafe.Pointer(&params)), 0)
+	fd, _, errno := syscall.Syscall(sysUringSetup, 2, uintptr(unsafe.Pointer(&params)), 0) // audit:ok synchronous setup writes the fixed Linux io_uring_params layout
 	if errno != 0 {
 		return nil, fmt.Errorf("io_uring setup: %w", errno)
 	}
@@ -97,7 +97,7 @@ func (r *packetUring) initialize() error {
 	// Failure to install the restriction leaves the epoll path available.
 	onlyPoll := uringRestriction{opcode: uringRestrictionSQEOp, sqeOp: uringOpPollAdd}
 	_, _, errno := syscall.Syscall6(sysUringRegister, uintptr(r.fd), uringRegisterRestrictions,
-		uintptr(unsafe.Pointer(&onlyPoll)), 1, 0, 0)
+		uintptr(unsafe.Pointer(&onlyPoll)), 1, 0, 0) // audit:ok the synchronous call receives one fixed-size restriction record
 	if errno != 0 {
 		return fmt.Errorf("restricting io_uring to packet polling: %w", errno)
 	}
@@ -147,9 +147,9 @@ func (r *packetUring) wait() (bool, error) {
 	p := r.params.cq
 	head := atomic.LoadUint32(uringWord(r.cq, p.head))
 	if head == atomic.LoadUint32(uringWord(r.cq, p.tail)) {
-		args := uringWaitArgs{timeout: uint64(uintptr(unsafe.Pointer(&r.timeout)))}
+		args := uringWaitArgs{timeout: uint64(uintptr(unsafe.Pointer(&r.timeout)))} // audit:ok the ring owns the timeout until KeepAlive after the synchronous wait
 		_, _, errno := syscall.Syscall6(sysUringEnter, uintptr(r.fd), 0, 1,
-			uringEnterGetEvents|uringEnterExtendedArg, uintptr(unsafe.Pointer(&args)), unsafe.Sizeof(args))
+			uringEnterGetEvents|uringEnterExtendedArg, uintptr(unsafe.Pointer(&args)), unsafe.Sizeof(args)) // audit:ok synchronous wait receives the exact argument size
 		runtime.KeepAlive(r)
 		switch errno {
 		case 0:
@@ -176,7 +176,9 @@ func (r *packetUring) wait() (bool, error) {
 }
 
 func uringWord(region []byte, offset uint32) *uint32 {
-	return (*uint32)(unsafe.Pointer(&region[offset]))
+	start := int(offset)
+	word := region[start : start+4]
+	return (*uint32)(unsafe.Pointer(&word[0])) // audit:ok the mapping and kernel word offsets are aligned, and the slice checks all four bytes
 }
 
 func (r *packetUring) close() {
