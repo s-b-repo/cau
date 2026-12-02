@@ -112,9 +112,16 @@ masquerade, injection and network shell indicators and supports stop and kill.
 .TP
 .B cau net \fR[\fPflags\fR] | \fR<\fBblock\fP|\fBunblock\fP|\fBblocks\fP|\fBclear\fP|\fBdns\fR>
 Scan visible connections on Linux, macOS and Windows. Linux adds network
-namespace, resolver and neighbour coverage. Windows and macOS support
-temporary firewall response through an interval scan or an explicitly
-configured agent. macOS requires the CAU PF anchor and launchd firewall broker.
+namespace, resolver, neighbour and passive packet coverage. Linux packet
+collection is enabled by default and needs CAP_NET_RAW. It reports advisory
+TCP and UDP scan findings and half-open SYN floods. Use
+\fB\-\-packet\-interface\fR with an Ethernet device name, \fBany\fR for the
+default, or \fBoff\fR for socket-only operation. Set
+\fB\-\-packet\-window\fR to change the six-second one-shot observation time.
+A one-shot run with incomplete collection and no findings returns 2.
+Windows and macOS support temporary firewall response through an interval
+scan or an explicitly configured agent. macOS requires the CAU PF anchor
+and launchd firewall broker.
 Reports fileless egress and bind shells, known-bad peers from the abuse-intel
 feed, handler ports, DNS-plane escape, connect sweeps, beaconing cadence and
 default-gateway MAC churn. \fB\-\-respond block\fR drops a confirmed finding's
@@ -130,7 +137,10 @@ Chain every detection layer: correlate process, file, network, persistence,
 kernel, canary and package findings into incidents, take in telemetry from other
 hosts and sensors with \fB\-\-ingest\fR, scan new files as they land, and respond
 to confirmed attacks with \fB\-\-respond\fR, \fB\-\-quarantine\fR and
-\fB\-\-netblock\fR.
+\fB\-\-netblock\fR. On Linux, \fB\-\-report\-only\fR keeps passive packet
+collection enabled. \fB\-\-packet\-interface\fR selects the capture
+interface and \fB\-\-packet\-window\fR sets the observation time for
+\fB\-\-once\fR.
 .TP
 .B cau persist \fR[\fPflags\fR]
 Audit the host for persistence: preload, cron, systemd, rc files, autostart,

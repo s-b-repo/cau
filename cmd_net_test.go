@@ -138,3 +138,33 @@ func TestNetCLIWatchlistFromAFeed(t *testing.T) {
 		t.Errorf("a feed hit should be reported as an exact identification:\n%s", out)
 	}
 }
+
+func TestNetCLIPacketCoverage(t *testing.T) {
+	proc, etc := netCLIHost(t, "sshd", "/usr/sbin/sshd", "198.51.100.3", 22)
+	args := []string{"net", "--format", "json", "--proc-root", proc, "--etc-root", etc}
+	for _, test := range []struct {
+		name string
+		code int
+	}{
+		{"definitely-no-interface-named-this", report.ExitScanFailed},
+		{"off", report.ExitOK},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			code, out, stderr := runCLI(t, append(args, "--packet-interface", test.name)...)
+			var doc netReport
+			if err := json.Unmarshal([]byte(out), &doc); err != nil {
+				t.Fatalf("decode report: %v (%s; %s)", err, out, stderr)
+			}
+			if code != test.code || doc.Sockets != 1 {
+				t.Fatalf("exit %d, expected %d and the socket inventory: %s", code, test.code, out)
+			}
+			if test.name == "off" && doc.Packet != nil {
+				t.Fatalf("disabled packet status: %+v", doc.Packet)
+			}
+			if test.name != "off" && (doc.Packet == nil || doc.Packet.Error == "" ||
+				doc.Packet.State != "unavailable" && doc.Packet.State != "unsupported") {
+				t.Fatalf("packet failure was not reported: %+v", doc.Packet)
+			}
+		})
+	}
+}

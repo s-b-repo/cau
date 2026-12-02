@@ -220,6 +220,14 @@ func TestChmodIsScannedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.d.scanFile(p, p)
+	// Wait past the racy window before changing the file. A filesystem with
+	// coarse ctime granularity — tmpfs stamps ctime per kernel jiffy — records
+	// a write and a chmod landing together as one timestamp, and the daemon
+	// covers exactly that case with the racy window rather than with the
+	// stamp. Waiting puts the two changes on different ticks, so this test
+	// asserts the stamp itself, the same claim it makes on an ext4 host whose
+	// nanosecond ctime always separates them.
+	time.Sleep(defendRacyWindow + 10*time.Millisecond)
 	before := f.d.files[p].stamp
 	if err := os.Chmod(p, 0o755); err != nil {
 		t.Fatal(err)

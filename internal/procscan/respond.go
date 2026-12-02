@@ -59,6 +59,9 @@ func Confirmed(p Process, minScore int) bool {
 		return true
 	}
 	for _, f := range p.Findings {
+		if f.Score <= 0 {
+			continue
+		}
 		if conclusiveClasses[f.Class] || (cmdlineShell(f.Class) && (isInterpreter(p.Comm) || isRelayTool(p.Comm))) {
 			return true
 		}
@@ -103,10 +106,6 @@ func Respond(res *Result, opts RespondOptions) []Response {
 		return respondDesktop(res, opts)
 	}
 	root := Options{ProcRoot: opts.ProcRoot}.procRoot()
-	send := opts.signal
-	if send == nil {
-		send = signalProcess
-	}
 	protected := ancestors(root, os.Getpid())
 
 	out := make([]Response, 0, len(res.Flagged))
@@ -117,21 +116,50 @@ func Respond(res *Result, opts RespondOptions) []Response {
 			r.Reason = "not confirmed: left running for a human"
 		case p.PID <= 1 || protected[p.PID]:
 			r.Reason = "protected: PID 1, the responder, or one of its ancestors"
-		case !sameProcess(root, p):
-			r.Reason = "process changed since the scan (exited or PID reused)"
 		default:
-			if opts.BlockExe != nil {
-				r.Blocked, r.BlockNote = blockExe(root, p, opts.BlockExe)
-			}
-			if err := send(p.PID, opts.Action); err != nil {
-				r.Reason = err.Error()
-			} else {
-				r.Applied = true
-			}
+			applyResponse(&r, root, p, opts)
 		}
 		out = append(out, r)
 	}
 	return out
+}
+
+func applyResponse(r *Response, root string, p Process, opts RespondOptions) {
+	var target *os.Process
+	if opts.signal == nil {
+		// Go acquires a pidfd on Linux when available. Open the handle before
+		// checking /proc so the signal cannot move to a later holder of this PID.
+		var err error
+		target, err = os.FindProcess(p.PID)
+		if err != nil {
+			r.Reason = err.Error()
+			return
+		}
+		defer target.Release()
+	}
+	const changed = "process changed since the scan (exited, exec'd or PID reused)"
+	if p.startTicks == 0 || !sameProcess(root, p) {
+		r.Reason = changed
+		return
+	}
+	if opts.BlockExe != nil {
+		r.Blocked, r.BlockNote = blockExe(root, p, opts.BlockExe)
+		if !sameProcess(root, p) {
+			r.Reason = changed
+			return
+		}
+	}
+	var err error
+	if opts.signal != nil {
+		err = opts.signal(p.PID, opts.Action)
+	} else {
+		err = signalProcess(target, opts.Action)
+	}
+	if err != nil {
+		r.Reason = err.Error()
+	} else {
+		r.Applied = true
+	}
 }
 
 func respondDesktop(res *Result, opts RespondOptions) []Response {
@@ -204,8 +232,13 @@ func ancestors(root string, pid int) map[int]bool {
 // cannot repeat on a PID, and comm and exe still catch an exec in place. The
 // window that remains is a few system calls wide.
 func sameProcess(root string, p Process) bool {
-	cur, ok := readProc(root, p.PID)
-	return ok && cur.startTicks == p.startTicks && cur.comm == p.Comm && cur.exeTarget == p.Exe
+	base := filepath.Join(root, strconv.Itoa(p.PID))
+	if ReadStartTicks(base) != p.startTicks {
+		return false
+	}
+	comm := strings.TrimRight(readSmall(filepath.Join(base, "comm"), 256), "\n")
+	exe, err := os.Readlink(filepath.Join(base, "exe"))
+	return err == nil && comm == p.Comm && exe == p.Exe && ReadStartTicks(base) == p.startTicks
 }
 
 func (r Response) String() string {

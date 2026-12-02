@@ -45,7 +45,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -177,6 +176,7 @@ func fromIncident(raw json.RawMessage, host, _ string) ([]correlate.Signal, erro
 			s.Class = string(s.Layer) + "/" + s.Class
 		}
 		s.Layer = correlate.LayerExternal
+		s.EvidenceLayer = ""
 		if len(s.Peers) == 0 {
 			s.Peers = inc.Peers
 		}
@@ -339,6 +339,7 @@ type plainEvent struct {
 	Peers      []string `json:"peers"`
 	Live       bool     `json:"live"`
 	Definitive bool     `json:"definitive"`
+	Advisory   bool     `json:"advisory"`
 }
 
 func fromPlain(data []byte, host string) ([]correlate.Signal, error) {
@@ -375,7 +376,7 @@ func fromPlain(data []byte, host string) ([]correlate.Signal, error) {
 		Layer: correlate.LayerExternal, Class: class, Score: score,
 		Technique: ev.Technique, Detail: firstNonEmpty(ev.Detail, ev.Message),
 		Files: files, Peers: keep, PID: ev.PID,
-		Live: ev.Live, Definitive: ev.Definitive,
+		Live: ev.Live, Definitive: ev.Definitive, Advisory: ev.Advisory,
 		Host: firstNonEmpty(ev.Host, ev.Source, host),
 	}}, nil
 }
@@ -417,20 +418,33 @@ func (r *Reader) Collect(paths []string) ([]correlate.Signal, []string) {
 
 	var out []correlate.Signal
 	var warnings []string
-	files := expand(paths, &warnings)
+	var files []string
+	active := map[string]bool{}
+	for _, path := range expand(paths, &warnings) {
+		if !active[path] {
+			active[path] = true
+			files = append(files, path)
+		}
+	}
 	// Some records produce more signals than fit in a pass. Keep delivering
 	// those already-read signals even if the source has since been rotated out
 	// of a requested directory.
 	var rotated []string
 	for path, cursor := range r.files {
-		if len(cursor.pending) == 0 || slices.Contains(files, path) {
+		if active[path] {
 			continue
 		}
-		for _, root := range paths {
-			if root == path || filepath.Clean(root) == filepath.Dir(path) {
-				rotated = append(rotated, path)
-				break
+		if len(cursor.pending) > 0 {
+			for _, root := range paths {
+				if root == path || filepath.Clean(root) == filepath.Dir(path) {
+					rotated = append(rotated, path)
+					active[path] = true
+					break
+				}
 			}
+		}
+		if !active[path] {
+			delete(r.files, path)
 		}
 	}
 	sort.Strings(rotated)

@@ -97,14 +97,17 @@ func captureFindings(s Socket) []Finding {
 	system := exe == "" || procscan.SystemPath(exe)
 	at := func(f Finding) Finding {
 		f.PID, f.Exe, f.subj = s.PID, exe, s.subject()
+		f.StartTicks, f.ProcessExe = s.startTicks, s.Exe
 		return f
 	}
 	var out []Finding
-	// A process with no file on disk is live state whatever kind of socket it
-	// holds, and a sniffer or a raw-socket channel is no exception. The same
-	// class the conversation analytics raise is raised here, so the correlator
-	// and the response policy see one rule rather than two.
-	if s.ExeKind != "" {
+	// Apply the same live-evidence threshold used for ordinary connections.
+	switch s.ExeKind {
+	case "deleted":
+		out = append(out, at(Finding{Class: ClassDeletedExecutable, Score: 6, Technique: techFileless,
+			Detail:   fmt.Sprintf("%s holds a %s socket after its executable was unlinked", s.procName(), s.Proto),
+			Evidence: s.Exe}))
+	case "memfd", "tmpfs":
 		out = append(out, at(Finding{
 			Class: "netscan.capture.fileless", Score: 9, Technique: techFileless + "," + techSniffing, Live: true,
 			Detail: fmt.Sprintf("%s (%s executable, nothing on disk) holds a %s socket, reading or writing the wire directly",

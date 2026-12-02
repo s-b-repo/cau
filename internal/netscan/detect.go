@@ -14,6 +14,9 @@ import (
 // ClassWatchlistEgress identifies connections flagged through external intel.
 const ClassWatchlistEgress = "netscan.egress.watchlist"
 
+// ClassDeletedExecutable reports socket ownership after an executable was unlinked.
+const ClassDeletedExecutable = "netscan.exe.deleted"
+
 // handlerPorts are the default listen ports of the common reverse-shell and
 // implant handlers (Metasploit, the shell one-liners that circulate, a few
 // botnet families). A developer can bind any of them, so a handler port is
@@ -71,12 +74,140 @@ func detect(socks []Socket, opts Options) []Finding {
 	var out []Finding
 	for s := range socketsByHolder(socks) {
 		if isCapture(s.Proto) {
+			if opts.Packet != nil && opts.Packet.inode != "" && s.Proto == protoPacket && s.Inode == opts.Packet.inode {
+				continue
+			}
 			out = append(out, captureFindings(s)...)
 			continue
 		}
 		out = append(out, socketFindings(s, ctx)...)
 	}
-	return append(out, sweepFindings(socks)...)
+	out = append(out, sweepFindings(socks)...)
+	return append(out, sharedPortFindings(socks)...)
+}
+
+// sharedPortFindings is the per-port binder reconciliation (NOVEL-003): two
+// listeners on one port, in one network namespace, that are not the same
+// program. The port-sharing shape is how a bind shell coexists with the real
+// service it hides behind, and the kernel's socket-group membership is in the
+// table already: SO_REUSEPORT gives each binder its own socket, so the
+// listeners are told apart by inode and by owner.
+//
+// The benign shapes are excluded by construction. One binary's own workers
+// under SO_REUSEPORT share an executable, and workers are excluded; systemd
+// socket activation is ONE socket handed to one service, not two binders; and
+// a container's sockets live in that container's namespace, which the grouping
+// is keyed by. What is left is two different programs answering on one port,
+// which no ordinary service does — reported, never acted on, because the shape
+// is the evidence and an operator can arrange it deliberately.
+// sharedPortBenign are the ports where the protocol itself expects many
+// binders, so two of them is the network working rather than a shape. UDP 5353
+// is mDNS: every responder on the segment binds it with SO_REUSEPORT, and on a
+// desktop host avahi-daemon and kdeconnectd both hold it as a matter of course.
+// The first live measurement of this check produced that pair and nothing else,
+// which is why the exclusion is here rather than in a tuning pass after release.
+var sharedPortBenignPort = 5353
+
+// benignSharedPort reports whether the protocol at this port expects many
+// binders by design.
+func benignSharedPort(proto string, port int) bool {
+	return port == sharedPortBenignPort && (proto == "udp" || proto == "udp6")
+}
+
+func sharedPortFindings(socks []Socket) []Finding {
+	type binder struct {
+		exe string
+		pid int
+		at  string // the bound address, so the report can say which listener
+	}
+	// The group is keyed by proto, namespace and port; the port rides along
+	// so the finding never re-parses a port back out of the key it made.
+	type group struct {
+		port int
+		exes map[string]binder
+	}
+	byPort := map[string]*group{}
+	for _, s := range socks {
+		if !s.listening() || s.Local.Port == 0 {
+			continue
+		}
+		if benignSharedPort(s.Proto, s.Local.Port) {
+			continue // a port the protocol shares is not a shape
+		}
+		key := s.Proto + "/" + s.NetNS + ":" + strconv.Itoa(s.Local.Port)
+		g := byPort[key]
+		if g == nil {
+			g = &group{port: s.Local.Port, exes: map[string]binder{}}
+			byPort[key] = g
+		}
+		exe := TrimDeleted(s.Exe)
+		if prev, ok := g.exes[exe]; ok {
+			// Same executable again: a worker, an inherited descriptor, or a
+			// dual-stack bind. One binder, however many sockets it holds.
+			if prev.pid == 0 {
+				prev.pid, prev.at = s.PID, s.Local.String()
+				g.exes[exe] = prev
+			}
+			continue
+		}
+		g.exes[exe] = binder{exe: exe, pid: s.PID, at: s.Local.String()}
+	}
+	ports := make([]string, 0, len(byPort))
+	for p := range byPort {
+		ports = append(ports, p)
+	}
+	sort.Strings(ports)
+
+	var out []Finding
+	for _, key := range ports {
+		g := byPort[key]
+		if len(g.exes) < 2 {
+			continue
+		}
+		// An unattributed listener counts as a second binder only when
+		// something on the port is attributable: without root, another user's
+		// process can hold a socket whose executable cannot be read, and one
+		// nameless socket beside nothing else is not a reconciliation.
+		named := 0
+		for exe := range g.exes {
+			if exe != "" {
+				named++
+			}
+		}
+		if named == 0 {
+			continue
+		}
+		holders := make([]string, 0, len(g.exes))
+		for _, exe := range sortedKeys(g.exes) {
+			b := g.exes[exe]
+			who := b.at + ": an unattributed listener (its holder was not readable)"
+			if exe != "" {
+				who = b.at + ": " + exe
+				if b.pid > 0 {
+					who += " pid " + strconv.Itoa(b.pid)
+				}
+			}
+			holders = append(holders, who)
+		}
+		out = append(out, Finding{
+			Class: "netscan.listen.shared-port", Score: 7, Technique: "",
+			Detail: fmt.Sprintf("%s is held by %d binders that are not one program: %s. The port-sharing shape (the plan catalogues it as NOVEL-003): a bind shell can answer on the port of the service it hides behind",
+				sharedPortLabel(key), len(holders), strings.Join(holders, "; ")),
+			Evidence: sharedPortLabel(key), Port: g.port,
+		})
+	}
+	return out
+}
+
+// sharedPortLabel renders the group as proto/address:port, so a dual-stack
+// pair or two namespaces never render as the same unnamed port.
+func sharedPortLabel(key string) string {
+	slash := strings.IndexByte(key, '/')
+	colon := strings.LastIndexByte(key, ':')
+	if slash < 0 || colon < slash {
+		return key
+	}
+	return key[:slash] + " " + key[slash+1:colon]
 }
 
 // socketFindings scores one socket. It is a pure function of the row and the
@@ -84,6 +215,7 @@ func detect(socks []Socket, opts Options) []Finding {
 func socketFindings(s Socket, ctx detectCtx) []Finding {
 	at := func(f Finding) Finding {
 		f.PID, f.Exe, f.subj = s.PID, TrimDeleted(s.Exe), s.subject()
+		f.StartTicks, f.ProcessExe = s.startTicks, s.Exe
 		return f
 	}
 	var out []Finding
@@ -97,21 +229,24 @@ func socketFindings(s Socket, ctx detectCtx) []Finding {
 	localOnly := listening && local != nil && local.IsLoopback()
 	talking := s.State == stateEstablished || s.State == stateSynSent
 
-	// Fileless network presence. A process whose executable is an anonymous
-	// in-memory file, an unlinked inode or a tmpfs path has left nothing on disk
-	// to find later, and it holds a socket now. This is a state of the host, not
-	// a reading of text about one, so it is the one network class that confirms
-	// an incident on its own.
+	// An unlinked executable can be a service running through a package upgrade.
+	// Reserve live fileless findings for anonymous memory and shared-memory paths.
 	if s.ExeKind != "" && (talking || listening) {
 		class, tech, what := "netscan.egress.fileless", techFileless+","+techAppLayer, "connected to "+s.Remote.String()
 		if listening {
 			class, tech, what = "netscan.listen.fileless", techFileless+","+techNonStdPort, "listening on "+s.Local.String()
 		}
-		out = append(out, at(Finding{
-			Class: class, Score: 9, Technique: tech, Live: true,
-			Detail:   fmt.Sprintf("%s (%s executable, nothing on disk) is %s", s.procName(), s.ExeKind, what),
-			Evidence: s.Exe, Peer: s.peerAddr(), Port: s.port(),
-		}))
+		if s.ExeKind == "deleted" {
+			out = append(out, at(Finding{Class: ClassDeletedExecutable, Score: 6, Technique: techFileless,
+				Detail:   fmt.Sprintf("%s is %s after its executable was unlinked", s.procName(), what),
+				Evidence: s.Exe, Peer: s.peerAddr(), Port: s.port()}))
+		} else {
+			out = append(out, at(Finding{
+				Class: class, Score: 9, Technique: tech, Live: true,
+				Detail:   fmt.Sprintf("%s (%s executable, nothing on disk) is %s", s.procName(), s.ExeKind, what),
+				Evidence: s.Exe, Peer: s.peerAddr(), Port: s.port(),
+			}))
+		}
 	}
 
 	if !s.sharedOwner && talking && !loopbackPeer && ctx.feed != nil {
@@ -133,7 +268,7 @@ func socketFindings(s Socket, ctx detectCtx) []Finding {
 	// be reported on its own, because the identification did not come from this
 	// host's own guesswork — but it is not definitive here, since what the
 	// other source knows cannot be checked from here.
-	if why, ok := ctx.watch[s.Remote.IP]; !s.sharedOwner && ok && talking && !loopbackPeer {
+	if why, ok := ctx.watch[remote.String()]; !s.sharedOwner && ok && talking && !loopbackPeer {
 		out = append(out, at(Finding{
 			Class: ClassWatchlistEgress, Score: 6, Technique: techAppLayer,
 			Detail: fmt.Sprintf("%s is connected to %s, an address already identified elsewhere: %s",
@@ -243,6 +378,7 @@ func sweepFindings(socks []Socket) []Finding {
 	type fan struct {
 		pending, peers map[string]bool
 		exe, comm      string
+		startTicks     uint64
 	}
 	by := map[int]*fan{}
 	for s := range socketsByHolder(socks) {
@@ -254,7 +390,7 @@ func sweepFindings(socks []Socket) []Finding {
 		}
 		f := by[s.PID]
 		if f == nil {
-			f = &fan{pending: map[string]bool{}, peers: map[string]bool{}, exe: TrimDeleted(s.Exe), comm: s.Comm}
+			f = &fan{pending: map[string]bool{}, peers: map[string]bool{}, exe: s.Exe, comm: s.Comm, startTicks: s.startTicks}
 			by[s.PID] = f
 		}
 		switch s.State {
@@ -275,7 +411,8 @@ func sweepFindings(socks []Socket) []Finding {
 	for _, pid := range pids {
 		f := by[pid]
 		name := f.comm + " pid " + strconv.Itoa(pid)
-		system := f.exe == "" || procscan.SystemPath(f.exe)
+		exe := TrimDeleted(f.exe)
+		system := exe == "" || procscan.SystemPath(exe)
 		switch {
 		case len(f.pending) >= sweepPending:
 			score := 6
@@ -287,7 +424,7 @@ func sweepFindings(socks []Socket) []Finding {
 				Detail: fmt.Sprintf("%s has connections in flight to %s at once, the shape of service discovery",
 					name, plural(len(f.pending), "peer", "peers")),
 				Evidence: strings.Join(firstN(sortedKeys(f.pending), 8), ", "),
-				PID:      pid, Exe: f.exe,
+				PID:      pid, Exe: exe, StartTicks: f.startTicks, ProcessExe: f.exe,
 			})
 		case len(f.peers) >= sweepPeers && !system:
 			out = append(out, Finding{
@@ -295,7 +432,7 @@ func sweepFindings(socks []Socket) []Finding {
 				Detail: fmt.Sprintf("%s, which no package installed, is talking to %s",
 					name, plural(len(f.peers), "peer", "distinct peers")),
 				Evidence: strings.Join(firstN(sortedKeys(f.peers), 8), ", "),
-				PID:      pid, Exe: f.exe,
+				PID:      pid, Exe: exe, StartTicks: f.startTicks, ProcessExe: f.exe,
 			})
 		}
 	}

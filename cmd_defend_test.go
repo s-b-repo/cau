@@ -78,10 +78,19 @@ func (f *fixture) addProc(t *testing.T, pid int, comm, exe, cmdline, fd string) 
 			t.Fatal(err)
 		}
 	}
+	writeDefendProcStat(t, base, pid, comm, 1000)
 	_ = os.Symlink(exe, filepath.Join(base, "exe"))
 	if fd != "" {
 		_ = os.Symlink(fd, filepath.Join(base, "fd", "0"))
 		_ = os.Symlink(fd, filepath.Join(base, "fd", "1"))
+	}
+}
+
+func writeDefendProcStat(t *testing.T, dir string, pid int, comm string, startTicks uint64) {
+	t.Helper()
+	stat := fmt.Sprintf("%d (%s) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %d 0 0\n", pid, comm, startTicks)
+	if err := os.WriteFile(filepath.Join(dir, "stat"), []byte(stat), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -390,6 +399,39 @@ func TestDefendFlags(t *testing.T) {
 		if code := cmdDefend(args, &o, &e); code != 4 {
 			t.Errorf("%v: exit %d, want usage", args, code)
 		}
+	}
+}
+
+// report-only collapses respond to "", and the respond check is written as
+// "anything but empty". So on a host that has watched for a while — report-only
+// is exactly what such a host's cau.conf carries — an invalid --respond used to
+// be accepted and the daemon started, instead of failing with usage. TestDefendFlags
+// only catches this because this host's /etc/cau/cau.conf happens to set
+// report-only; a config file makes it deterministic everywhere.
+func TestRespondIsRejectedEvenWhenReportOnlyHidesIt(t *testing.T) {
+	conf := filepath.Join(t.TempDir(), "cau.conf")
+	if err := os.WriteFile(conf, []byte("report-only = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var o, e bytes.Buffer
+	if code := cmdDefend([]string{"--config", conf, "--respond", "nuke"}, &o, &e); code != 4 {
+		t.Fatalf("exit %d, want usage: an invalid --respond must be rejected whatever report-only says", code)
+	}
+	if want := "--respond must be stop, kill or none"; !strings.Contains(e.String(), want) {
+		t.Errorf("want the respond diagnosis %q, got %q", want, e.String())
+	}
+
+	// The same check must still be reached with a valid respond, not skipped. A
+	// valid --respond starts the daemon rather than returning, so it cannot be
+	// asserted directly here; pairing it with a second invalid flag reaches the
+	// same validation path without starting anything.
+	o.Reset()
+	e.Reset()
+	if code := cmdDefend([]string{"--config", conf, "--respond", "kill", "--format", "xml"}, &o, &e); code != 4 {
+		t.Fatalf("exit %d, want usage: --format xml is invalid on the same path", code)
+	}
+	if want := "--format must be text or json"; !strings.Contains(e.String(), want) {
+		t.Errorf("want the format diagnosis %q, got %q", want, e.String())
 	}
 }
 

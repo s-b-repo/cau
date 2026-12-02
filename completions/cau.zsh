@@ -46,7 +46,17 @@ _cau() {
                     sub=(list check update help)
                     ;;
                 net)
+                    if [[ ${words[CURRENT]} == -* || ${words[CURRENT-1]} == --packet-* ]]; then
+                        _arguments '--packet-interface[Linux Ethernet interface for passive capture]:interface:(any off)' \
+                            '--packet-window[capture duration for a one-shot scan]:duration:'
+                        return
+                    fi
                     sub=(block unblock blocks clear dns)
+                    ;;
+                defend)
+                    _arguments '--packet-interface[Linux Ethernet interface for passive capture]:interface:(any off)' \
+                        '--packet-window[capture duration for a one-shot scan]:duration:' '*:path:_files'
+                    return
                     ;;
                 inventory|posture)
                     _arguments '--format[output format]:format:(text json)'

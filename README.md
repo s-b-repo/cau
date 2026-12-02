@@ -14,7 +14,7 @@ cau scan --dir ./downloads
 cau ps                                                              # scan the live process table (fileless, masquerade, injection, network shells)
 sudo cau ps --respond stop                                          # freeze confirmed processes, memory intact for forensics
 sudo cau persist                                                    # audit cron, systemd, keys, accounts, PAM, preload and SUID footholds
-sudo cau net                                                        # the network plane: every socket attributed to its process and file, resolver and neighbour state
+sudo cau net                                                        # inspect sockets, resolver state, and passive packet findings on Linux
 sudo cau net --respond block --block-ttl 30m                        # drop a confirmed peer in cau's own nftables table; the block expires on its own
 sudo cau defend                                                     # every layer at once, defending by default: process, file, network, persistence, kernel, canary, package
 sudo cau defend --report-only                                       # the same, changing nothing: watch here first on a host you do not know
@@ -67,7 +67,7 @@ The detectors above read files. Three more layers read the host as it runs, and
 | Plane | Command | Question it answers |
 |---|---|---|
 | **Process** | `cau ps` | is anything running that a benign system would not run? Fileless execution, masquerades, injection hooks, network shells and pipe relays, set-uid shells |
-| **Network** | `cau net` | what is this host talking to, and who on this host is doing the talking? Every socket the kernel holds — per network namespace, so containers are covered — attributed to its process and executable: fileless egress and bind shells, known-bad peers, handler ports, DNS-plane escape, connect sweeps, beaconing cadence, and neighbour-table tampering. See [docs/network.md](docs/network.md) |
+| **Network** | `cau net` | which processes own the visible sockets, and what traffic looks suspicious? Socket snapshots identify fileless egress, known-bad peers, and beaconing across samples. On Linux, passive capture is enabled by default and adds advisories for port scans and half-open SYN floods. [Network detection and response](docs/network.md) |
 | **Persistence** | `cau persist` | what will run again after a reboot or a login? |
 
 Response is tiered the same way everywhere: `--respond stop` freezes a confirmed
@@ -201,7 +201,7 @@ measurement tests named in [docs/evaluation.md](docs/evaluation.md).
 | kernel guards load and behave | the running kernel in QEMU, real verifier and real `execve` (`cau-kernel`: `make vm-test`) | 57/57 scenarios through the real CLI, including `ssh host cmd` shells, inetd listeners, blocking a running file, the guard's process identity and fail-open |
 | the response really happens, and only where it should | the running kernel in QEMU, the real binary with its defaults as real root (`make vm-respond`) | 19/19: a shell on a TCP socket and a deleted binary stopped, one killed, a file moved to the vault and caught again when re-dropped; argv text, `/etc` and PID 1 left alone |
 | nothing regresses silently | `corpus/smoke` on every push | 100 % recall, 0 false positives, gated in CI against the committed baseline |
-| coverage claims are derived, not typed | `cau coverage` on every push | 95 techniques with content — 92 covered, 3 held honestly as `partial` — and no declared gaps, gated against `baselines/attack-coverage.txt`; every bundled rule passes `cau rules lint` |
+| coverage claims are derived, not typed | `cau coverage` on every push | 95 techniques with content — 92 covered, 3 held honestly as `partial` — and 20 declared not-covered (`none`, owned by sensor/console, named with their analytic), gated against `baselines/attack-coverage.txt`; every bundled rule passes `cau rules lint` |
 
 Details and caveats in [docs/evaluation.md](docs/evaluation.md).
 

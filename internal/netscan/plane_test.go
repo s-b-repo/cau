@@ -99,7 +99,8 @@ func TestDNSOffResolver(t *testing.T) {
 	// use is the DNS-tunnel shape.
 	f.sock("ns1", "udp", hexEP(t, "192.168.1.20", 33002), hexEP(t, "203.0.113.60", 53), "01", "1002")
 
-	res := Scan(Options{ProcRoot: f.build(), EtcRoot: etcDir(t, "nameserver 192.168.1.1\n", "")})
+	// Exercise the DNS signal at its own score. Other findings are independent.
+	res := Scan(Options{Threshold: 3, ProcRoot: f.build(), EtcRoot: etcDir(t, "nameserver 192.168.1.1\n", "")})
 	got := has(res, "netscan.dns.off-resolver")
 	if got == nil {
 		t.Fatalf("a query to an unconfigured nameserver must be reported: %v", classes(res))

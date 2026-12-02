@@ -18,4 +18,23 @@ const DefaultMaxDirs = 8192
 type Event struct {
 	Path     string
 	Overflow bool
+	// Kind is what happened to the name. The zero value is "appeared": a
+	// platform that cannot tell a rename from a creation reports that, and a
+	// consumer that needs the distinction sees KindRenamed only where the
+	// kernel actually named one.
+	Kind Kind
 }
+
+// Kind is what happened to a watched name.
+type Kind int
+
+const (
+	// KindAppeared is a name that exists now and did not before, by any
+	// means (the zero value).
+	KindAppeared Kind = iota
+	// KindRenamed is a name that appeared because something moved to it: a
+	// rename, a move, or a hard-link-style replace. Mass rename is the
+	// ransomware signature — a whole data tree changing extension in one
+	// pass — so the kind is preserved rather than flattened to "appeared".
+	KindRenamed
+)

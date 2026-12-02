@@ -61,11 +61,16 @@ type Signal struct {
 	Layer Layer  `json:"layer"`
 	Class string `json:"class"`
 	Score int    `json:"score"`
+	// EvidenceLayer overrides the layer used for corroboration when a sensor
+	// reports evidence already visible to another layer.
+	EvidenceLayer Layer `json:"evidence_layer,omitempty"`
 	// Technique is an ATT&CK id, or several separated by commas.
-	Technique string   `json:"technique,omitempty"`
-	Detail    string   `json:"detail,omitempty"`
-	Files     []string `json:"files,omitempty"`
-	PID       int      `json:"pid,omitempty"`
+	Technique  string   `json:"technique,omitempty"`
+	Detail     string   `json:"detail,omitempty"`
+	Files      []string `json:"files,omitempty"`
+	PID        int      `json:"pid,omitempty"`
+	StartTicks uint64   `json:"start_ticks,omitempty"`
+	ProcessExe string   `json:"-"`
 	// Live marks evidence of a running attack, a state of the host rather than
 	// text that describes one: a shell's stdio really is a socket. Argv and file
 	// contents are never live, because `grep "/dev/tcp" notes` holds the same
@@ -73,6 +78,8 @@ type Signal struct {
 	Live bool `json:"live,omitempty"`
 	// Definitive marks an exact identification: a hash or YARA hit.
 	Definitive bool `json:"definitive,omitempty"`
+	// Advisory evidence is reported independently and cannot support response.
+	Advisory bool `json:"advisory,omitempty"`
 	// Peers are the remote network addresses this signal is about. They link a
 	// network signal to every other signal about the same peer, and they are
 	// what a block acts on.
@@ -156,12 +163,17 @@ func ReferencedPaths(text string) []string {
 // every host or for a group of them, identifies nothing: joining on it would
 // merge every unrelated incident, and blocking it would cut the host off.
 func LinkablePeer(addr string) bool {
+	return CanonicalPeer(addr) != ""
+}
+
+// CanonicalPeer returns the address used to join observations and plan blocks.
+// Addresses unsuitable for correlation return an empty string.
+func CanonicalPeer(addr string) string {
 	ip := net.ParseIP(strings.TrimSpace(addr))
-	if ip == nil {
-		return false
+	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() {
+		return ""
 	}
-	return !ip.IsLoopback() && !ip.IsUnspecified() && !ip.IsMulticast() &&
-		!ip.IsInterfaceLocalMulticast() && !ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast()
+	return ip.String()
 }
 
 // union is a disjoint set over signal indexes.
@@ -183,8 +195,14 @@ func Build(signals []Signal) []Incident {
 	for i := range u {
 		u[i] = i
 	}
-	first := map[string]int{}
-	link := func(key string, i int) {
+	type linkKey struct {
+		kind        byte
+		host, value string
+		pid         int
+		startTicks  uint64
+	}
+	first := map[linkKey]int{}
+	link := func(key linkKey, i int) {
 		if j, ok := first[key]; ok {
 			u.join(i, j)
 		} else {
@@ -192,23 +210,26 @@ func Build(signals []Signal) []Incident {
 		}
 	}
 	for i, s := range signals {
+		if s.Advisory {
+			continue
+		}
 		// Every artefact key carries the host it was seen on. Without that, one
 		// host's /tmp/payload and another's would be joined into a single
 		// incident and a response planned for the wrong machine.
 		for _, f := range s.Files {
 			if Linkable(f) {
-				link("f:"+s.Host+":"+f, i)
+				link(linkKey{kind: 'f', host: s.Host, value: f}, i)
 			}
 		}
 		if s.PID > 0 {
-			link(fmt.Sprintf("p:%s:%d", s.Host, s.PID), i)
+			link(linkKey{kind: 'p', host: s.Host, pid: s.PID, startTicks: s.StartTicks}, i)
 		}
 		// A peer is the one key that joins ACROSS hosts on purpose: the same
 		// command-and-control address seen from two machines is one incident,
 		// which is the whole point of taking in telemetry from elsewhere.
 		for _, p := range s.Peers {
-			if LinkablePeer(p) {
-				link("n:"+p, i)
+			if peer := CanonicalPeer(p); peer != "" {
+				link(linkKey{kind: 'n', value: peer}, i)
 			}
 		}
 	}
@@ -240,6 +261,7 @@ func incident(sigs []Signal) Incident {
 	inc := Incident{Signals: sigs}
 	files, pids, layers, techs := map[string]bool{}, map[int]bool{}, map[Layer]bool{}, map[string]bool{}
 	peers, hosts := map[string]bool{}, map[string]bool{}
+	processes := map[string]bool{}
 	live, definitive := "", ""
 	for _, s := range sigs {
 		inc.Score += s.Score
@@ -251,22 +273,25 @@ func incident(sigs []Signal) Incident {
 		}
 		if s.PID > 0 {
 			pids[s.PID] = true
+			if s.Host == "" && s.StartTicks != 0 {
+				processes[fmt.Sprintf("%d:%d", s.PID, s.StartTicks)] = true
+			}
 		}
 		for _, f := range s.Files {
 			files[f] = true
 		}
 		for _, p := range s.Peers {
-			if LinkablePeer(p) {
-				peers[p] = true
+			if peer := CanonicalPeer(p); peer != "" {
+				peers[peer] = true
 			}
 		}
 		if s.Host != "" {
 			hosts[s.Host] = true
 		}
-		if s.Live && live == "" {
+		if !s.Advisory && s.Live && live == "" {
 			live = s.Class
 		}
-		if s.Definitive && definitive == "" {
+		if !s.Advisory && s.Definitive && definitive == "" {
 			definitive = s.Class
 		}
 	}
@@ -304,6 +329,11 @@ func incident(sigs []Signal) Incident {
 	}
 
 	h := sha256.New()
+	for _, s := range sigs {
+		if s.Advisory {
+			fmt.Fprintln(h, "a", s.Class, s.Detail)
+		}
+	}
 	for _, k := range inc.Hosts {
 		fmt.Fprintln(h, "h", k)
 	}
@@ -312,6 +342,9 @@ func incident(sigs []Signal) Incident {
 	}
 	for _, p := range inc.PIDs {
 		fmt.Fprintln(h, "p", p)
+	}
+	for _, p := range keys(processes) {
+		fmt.Fprintln(h, "t", p)
 	}
 	for _, k := range inc.Peers {
 		fmt.Fprintln(h, "n", k)
@@ -329,19 +362,22 @@ func keys(m map[string]bool) []string {
 	return out
 }
 
-// agreeingLayers is the set of layers whose evidence can stand on its own. A
-// signal observed somewhere else joins an incident about the same artefact, and
-// with a real score behind it that is a second opinion worth confirming on; at
-// informational or unknown severity it says only that a sensor was running, so
-// it never counts as the extra layer that turns an alert into a confirmed
-// incident. Local layers are their own host's evidence and always count.
+func (s Signal) evidenceLayer() Layer {
+	if s.EvidenceLayer != "" {
+		return s.EvidenceLayer
+	}
+	return s.Layer
+}
+
+// agreeingLayers is the set of layers whose evidence can stand on its own.
+// Remote signals count when their score supports corroboration.
 func agreeingLayers(sigs []Signal) map[Layer]bool {
 	layers := map[Layer]bool{}
 	for _, s := range sigs {
-		if s.Host != "" && s.Score < minCorroboratingScore {
+		if s.Advisory || s.Host != "" && s.Score < minCorroboratingScore {
 			continue
 		}
-		layers[s.Layer] = true
+		layers[s.evidenceLayer()] = true
 	}
 	return layers
 }
@@ -399,6 +435,13 @@ type Plan struct {
 	// from the network layer: a peer named in a script's text is a string, while
 	// a peer the kernel reports is a connection that exists.
 	Block []string `json:"block,omitempty"`
+	// StopIdentities contains the Linux process identities that justified each stop.
+	StopIdentities map[int][]ProcessIdentity `json:"-"`
+}
+
+type ProcessIdentity struct {
+	StartTicks uint64
+	Exe        string
 }
 
 // minCorroboratingScore is what a signal from elsewhere must score before it may
@@ -422,21 +465,31 @@ func PlanFor(inc Incident) Plan {
 	// other layer points at it. Sharing an incident is not enough: everything run by
 	// one interpreter outside the system paths joins through that file, and a process
 	// with only text against it must not be stopped for its neighbour's shell.
-	named := map[string]bool{}
-	layersOn := map[int]map[Layer]bool{}
+	namedFiles, namedPeers := map[string]bool{}, map[string]bool{}
+	type processKey struct {
+		pid        int
+		startTicks uint64
+	}
+	layersOn := map[processKey]map[Layer]bool{}
 	for _, s := range inc.Signals {
+		if s.Advisory {
+			continue
+		}
 		if s.Host == "" && actsOnProcess(s.Layer) {
 			if s.PID > 0 {
-				if layersOn[s.PID] == nil {
-					layersOn[s.PID] = map[Layer]bool{}
+				key := processKey{s.PID, s.StartTicks}
+				if layersOn[key] == nil {
+					layersOn[key] = map[Layer]bool{}
 				}
-				layersOn[s.PID][s.Layer] = true
+				layersOn[key][s.evidenceLayer()] = true
 			}
 			continue
 		}
 		if s.Host == "" {
 			for _, f := range s.Files {
-				named["f:"+f] = true
+				if Linkable(f) {
+					namedFiles[f] = true
+				}
 			}
 		} else if s.Score < minCorroboratingScore {
 			// Telemetry from elsewhere corroborates only when it carries a real
@@ -446,20 +499,17 @@ func PlanFor(inc Incident) Plan {
 			continue
 		}
 		for _, peer := range s.Peers {
-			named["p:"+peer] = true
+			if peer := CanonicalPeer(peer); peer != "" {
+				namedPeers[peer] = true
+			}
 		}
 	}
-	corroborated := func(s Signal) bool {
-		if s.Live || s.Definitive || len(layersOn[s.PID]) >= 2 {
+	confirmedSubject := func(s Signal) bool {
+		if s.Live || s.Definitive || len(layersOn[processKey{s.PID, s.StartTicks}]) >= 2 {
 			return true
 		}
 		for _, f := range s.Files {
-			if named["f:"+f] {
-				return true
-			}
-		}
-		for _, peer := range s.Peers {
-			if named["p:"+peer] {
+			if namedFiles[f] {
 				return true
 			}
 		}
@@ -473,7 +523,7 @@ func PlanFor(inc Incident) Plan {
 		// A signal observed somewhere else names a PID and a path on THAT host.
 		// Acting on it here would stop an unrelated process and quarantine an
 		// unrelated file, so a remote signal corroborates and never directs.
-		if s.Host != "" {
+		if s.Host != "" || s.Advisory {
 			continue
 		}
 		// The layers that read the kernel's own view of a process may ask for
@@ -481,20 +531,33 @@ func PlanFor(inc Incident) Plan {
 		// tables, which attribute a connection to its holder through the same
 		// /proc interfaces. A persistence or package signal names a file and no
 		// running process, and a remote signal's PID belongs to another host.
-		if s.PID > 0 && actsOnProcess(s.Layer) && corroborated(s) {
-			stop[s.PID] = true
+		if actsOnProcess(s.Layer) {
+			confirmed := confirmedSubject(s)
+			peerConfirmed := false
+			for _, raw := range s.Peers {
+				peer := CanonicalPeer(raw)
+				if peer == "" {
+					continue
+				}
+				peerConfirmed = peerConfirmed || namedPeers[peer]
+				if s.Layer == LayerNetwork && (confirmed || namedPeers[peer]) {
+					block[peer] = true
+				}
+			}
+			if s.PID > 0 && (confirmed || peerConfirmed) {
+				stop[s.PID] = true
+				if s.StartTicks != 0 {
+					if p.StopIdentities == nil {
+						p.StopIdentities = map[int][]ProcessIdentity{}
+					}
+					p.StopIdentities[s.PID] = append(p.StopIdentities[s.PID], ProcessIdentity{s.StartTicks, s.ProcessExe})
+				}
+			}
 		}
 		if s.Layer == LayerFile {
 			for _, f := range s.Files {
 				if Quarantinable(f) {
 					quarantine[f] = true
-				}
-			}
-		}
-		if s.Layer == LayerNetwork {
-			for _, peer := range s.Peers {
-				if LinkablePeer(peer) {
-					block[peer] = true
 				}
 			}
 		}

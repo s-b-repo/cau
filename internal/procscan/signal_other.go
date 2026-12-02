@@ -2,8 +2,11 @@
 
 package procscan
 
-import "errors"
+import (
+	"errors"
+	"os"
+)
 
-func signalProcess(int, Action) error {
+func signalProcess(*os.Process, Action) error {
 	return errors.New("process response is not supported on this platform")
 }

@@ -17,9 +17,11 @@ package persist
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -63,7 +65,19 @@ const (
 	techModules  = "T1547.006" // Boot or Logon Autostart: Kernel Modules
 	techMOTD     = "T1037"     // Boot or Logon Initialization Scripts
 	techBootInit = "T1037"     // the same technique, for a path of no one kind
+	techHidden   = "T1564.001" // Hide Artifacts: Hidden Files and Directories
 )
+
+// execMagics are the bytes a file that is meant to be run starts with. The
+// engine carries its own parsers for all three, so a magic here means the file
+// is a program image and not a renamed text file.
+var execMagics = [][]byte{
+	{0x7F, 'E', 'L', 'F'},                              // ELF
+	{'M', 'Z'},                                         // PE, and every DOS stub that fronts one
+	{0xFE, 0xED, 0xFA, 0xCE}, {0xCE, 0xFA, 0xED, 0xFE}, // Mach-O 32, both orders
+	{0xFE, 0xED, 0xFA, 0xCF}, {0xCF, 0xFA, 0xED, 0xFE}, // Mach-O 64, both orders
+	{0xCA, 0xFE, 0xBA, 0xBE}, {0xBE, 0xBA, 0xFE, 0xCA}, // Mach-O universal
+}
 
 // Finding is one suspicious entry.
 type Finding struct {
@@ -163,6 +177,7 @@ func Scan(opts Options) *Result {
 		func() { a.checkShellConfig(accounts) },
 		a.checkRCLocal,
 		func() { a.checkAutostart(accounts) },
+		func() { a.checkHiddenExecutables(accounts) },
 		func() { a.checkDesktopSession(accounts) },
 		func() { a.checkAuthorizedKeys(accounts) },
 		a.checkSudoers,
@@ -531,6 +546,99 @@ func (a *audit) checkShellConfig(accounts []account) {
 func (a *audit) checkRCLocal() {
 	for _, rel := range []string{"etc/rc.local", "etc/rc.d/rc.local"} {
 		a.scanExec(rel, a.read(rel), "persist.rc-local", techRCScript, nil)
+	}
+}
+
+// checkHiddenExecutables flags an executable hidden in a login-autostart
+// directory (T1564.001, the engine's facet of that technique). The anchor is
+// the location, never the name: an autostart directory exists so code runs at
+// login, so an executable hiding in it is an implant-shaped object — while the
+// same dotfile in a home directory is a user's business this audit never reads.
+// A hidden *.desktop is excluded because the autostart check already reads its
+// Exec= line for tradecraft; the same object must not be reported twice.
+//
+// The judgement is a directory listing plus the file's own mode and magic: no
+// content analysis and no name heuristics. The mode and the magic are read from
+// the file itself, so a hidden file with no exec bit and no program header is a
+// hidden file, which is not this finding.
+func (a *audit) checkHiddenExecutables(accounts []account) {
+	dirs := []string{"etc/xdg/autostart"}
+	for _, u := range accounts {
+		dirs = append(dirs, filepath.Join(u.home, ".config/autostart"))
+	}
+	for _, d := range dirs {
+		abs := filepath.Join(a.root, d)
+		entries, err := os.ReadDir(abs)
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				a.noteUnreadable(d)
+			}
+			continue
+		}
+		for _, e := range entries {
+			if !e.Type().IsRegular() {
+				continue // a link is judged by where it points, never followed here
+			}
+			name := e.Name()
+			if !strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".desktop") {
+				continue
+			}
+			rel := filepath.Join(d, name)
+			why := a.hiddenExecWhy(abs, name)
+			if why == "" {
+				continue
+			}
+			a.add(Finding{Class: "persist.hidden-executable", Score: 8, Technique: techHidden, Path: rel,
+				Detail:   "an executable hidden in a directory that runs code at login",
+				Evidence: why})
+		}
+	}
+}
+
+// hiddenExecWhy says how a hidden file proved executable, or "" when it did not:
+// its own exec bit, or the program-image magic at its head. A file that cannot
+// be read is unverified, not clean.
+func (a *audit) hiddenExecWhy(dir, name string) string {
+	f, fi, err := safefs.OpenNoFollow(filepath.Join(dir, name))
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			a.noteUnreadable(name)
+		}
+		return ""
+	}
+	defer f.Close()
+	if fi.Mode().Perm()&0o111 != 0 {
+		return "mode " + fi.Mode().Perm().String() + " makes it executable"
+	}
+	head := make([]byte, 8)
+	// A file shorter than the magic window is just short, and its emptiness is
+	// the answer; a read that could not finish is a file that could not be
+	// judged, which is recorded as unverified rather than clean.
+	n, rerr := io.ReadFull(f, head)
+	if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
+		a.noteUnreadable(name)
+		return ""
+	}
+	head = head[:n]
+	for _, m := range execMagics {
+		if bytes.HasPrefix(head, m) {
+			return "starts with a " + magicName(m) + " program header"
+		}
+	}
+	return ""
+}
+
+// magicName names the image a magic belongs to, for the evidence line.
+func magicName(magic []byte) string {
+	switch {
+	case bytes.Equal(magic, []byte{0x7F, 'E', 'L', 'F'}):
+		return "ELF"
+	case bytes.Equal(magic, []byte{'M', 'Z'}):
+		return "PE"
+	case bytes.Equal(magic, []byte{0xCA, 0xFE, 0xBA, 0xBE}), bytes.Equal(magic, []byte{0xBE, 0xBA, 0xFE, 0xCA}):
+		return "Mach-O universal"
+	default:
+		return "Mach-O"
 	}
 }
 

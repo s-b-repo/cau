@@ -5,6 +5,7 @@ package watch
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -55,7 +56,42 @@ func TestReportsRename(t *testing.T) {
 	if err := os.Rename(src, dst); err != nil {
 		t.Fatal(err)
 	}
-	expect(t, ch, dst)
+	// The rename-cadence tripwire counts renames, so the kernel's MOVED_TO
+	// has to survive to the consumer: a flattened "appeared" would make the
+	// tripwire a write-volume counter.
+	e := expectEvent(t, ch, dst)
+	if e.Kind != KindRenamed {
+		t.Errorf("event kind = %v, want KindRenamed", e.Kind)
+	}
+}
+
+func TestACreationIsNotARename(t *testing.T) {
+	root := t.TempDir()
+	_, ch := start(t, root)
+	p := filepath.Join(root, "made")
+	if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e := expectEvent(t, ch, p)
+	if e.Kind == KindRenamed {
+		t.Error("a creation was reported as a rename")
+	}
+}
+
+// expectEvent waits for the event naming path and returns it.
+func expectEvent(t *testing.T, ch <-chan Event, path string) Event {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case e := <-ch:
+			if e.Path == path {
+				return e
+			}
+		case <-deadline:
+			t.Fatalf("no event for %s", path)
+		}
+	}
 }
 
 func TestArmingAFileIsAnEvent(t *testing.T) {
@@ -230,6 +266,24 @@ func TestFileHeldOpenIsAnEvent(t *testing.T) {
 	defer f.Close()
 	_, _ = f.WriteString("payload")
 	expect(t, ch, p)
+}
+
+func TestCreateTimerLimitRequestsSweep(t *testing.T) {
+	w, err := New(nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	for i := range maxPendingCreates {
+		w.creating[strconv.Itoa(i)] = timer
+	}
+	var event Event
+	w.expectClose("over-limit", func(e Event) { event = e })
+	if !event.Overflow || len(w.creating) != maxPendingCreates {
+		t.Fatalf("expected a sweep at the create limit, got %+v with %d timers", event, len(w.creating))
+	}
 }
 
 // Looking at a new name must not undo the rule about symlinks.

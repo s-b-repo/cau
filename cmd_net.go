@@ -27,9 +27,8 @@ func netUsage(w io.Writer) {
 
 Point-in-time threat scan of the host's network plane. macOS and Windows read
 visible TCP and UDP endpoints. Linux reads /proc and /etc for additional data.
-Read-only scanning sends no probe and captures no packets.
-Every socket the kernel holds is attributed to the process and the executable
-behind it, which is what makes a network finding something you can act on:
+Linux also observes packet metadata where AF_PACKET is available. Collection
+is passive. Visible sockets are attributed when their holders can be read:
 
   - fileless network presence: a socket held by a process whose executable is a
     memfd, a deleted inode or a tmpfs path (T1620 with T1071/T1571)
@@ -70,6 +69,8 @@ Flags:
   --feed <path>       abuse-intel feed to match remote addresses against
   --interval <d>      re-scan every interval until a termination signal; this is
                       what gives the beaconing analytic samples to compare
+  --packet-interface <name>  Linux Ethernet interface, any (default), or off
+  --packet-window <d>        packet collection time for one-shot scans (default 6s)
   --respond block     block the peers of confirmed findings
   --block-ttl <d>     how long a block lasts (default 1h; 0 means until removed)
   --sever             also destroy established connections to a blocked peer
@@ -88,18 +89,20 @@ incomplete collection, 3 run failed, 4 usage.
 
 // netFlags are shared by the scan and the blocker subcommands.
 type netFlags struct {
-	format    string
-	threshold int
-	feed      string
-	procRoot  string
-	etcRoot   string
-	interval  time.Duration
-	respond   string
-	ttl       time.Duration
-	sever     bool
-	dryRun    bool
-	backend   string
-	ledger    string
+	format          string
+	threshold       int
+	feed            string
+	procRoot        string
+	etcRoot         string
+	interval        time.Duration
+	packetInterface string
+	packetWindow    time.Duration
+	respond         string
+	ttl             time.Duration
+	sever           bool
+	dryRun          bool
+	backend         string
+	ledger          string
 }
 
 func (n *netFlags) bind(fs *flag.FlagSet) {
@@ -109,6 +112,8 @@ func (n *netFlags) bind(fs *flag.FlagSet) {
 	fs.StringVar(&n.procRoot, "proc-root", "", "override /proc (testing)")
 	fs.StringVar(&n.etcRoot, "etc-root", "", "override /etc (testing)")
 	fs.DurationVar(&n.interval, "interval", 0, "re-scan every interval until a termination signal; 0 scans once")
+	fs.StringVar(&n.packetInterface, "packet-interface", "", "Linux Ethernet interface, any (default), or off")
+	fs.DurationVar(&n.packetWindow, "packet-window", netscan.DefaultPacketWindow, "packet collection time for a one-shot scan")
 	fs.StringVar(&n.respond, "respond", "", "act on confirmed findings: block (default: report only)")
 	fs.DurationVar(&n.ttl, "block-ttl", netblock.DefaultTTL, "how long a block lasts; 0 means until it is removed")
 	fs.BoolVar(&n.sever, "sever", false, "also destroy established connections to a blocked peer")
@@ -181,6 +186,9 @@ func cmdNet(args []string, stdout, stderr io.Writer) int {
 	if nf.interval < 0 {
 		return fail(stderr, report.ExitUsage, "--interval must not be negative")
 	}
+	if nf.packetWindow < 0 {
+		return fail(stderr, report.ExitUsage, "--packet-window must not be negative")
+	}
 	if nf.respond != "" && nf.respond != "block" {
 		return fail(stderr, report.ExitUsage, "--respond must be block")
 	}
@@ -212,17 +220,27 @@ func cmdNet(args []string, stdout, stderr io.Writer) int {
 	history := netscan.NewHistory()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM) // audit:ok standalone CLI context cancelled by signals
 	defer stop()
+	packet := netscan.OpenPacketSensor(ctx, nf.packetInterface, nf.procRoot, nf.etcRoot)
+	defer packet.Close()
+	var lastPacket netscan.PacketStatus
 	code := report.ExitOK
 	cycle := func() {
 		res := netscan.Scan(netscan.Options{
 			Threshold: nf.threshold, ProcRoot: nf.procRoot, EtcRoot: nf.etcRoot,
-			Intel: feed, History: history, Context: ctx,
+			Intel: feed, History: history, Context: ctx, Packet: packet,
 		})
 		var actions []string
 		if blocker != nil {
 			actions = respondNetwork(blocker, res)
 		}
-		if nf.interval > 0 && len(res.Flagged) == 0 && len(actions) == 0 && (res.Source == "" || len(res.Warnings) == 0) {
+		packetChanged := false
+		if res.Packet != nil {
+			status := *res.Packet
+			status.Observed = 0
+			packetChanged = status != lastPacket
+			lastPacket = status
+		}
+		if nf.interval > 0 && !packetChanged && len(res.Flagged) == 0 && len(actions) == 0 && (res.Source == "" || len(res.Warnings) == 0) {
 			return // a watch prints only what it found
 		}
 		if c := writeNetReport(stdout, stderr, nf.format, res, actions, blocker); c != report.ExitOK {
@@ -230,6 +248,7 @@ func cmdNet(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if nf.interval == 0 {
+		packet.Wait(ctx, nf.packetWindow)
 		cycle()
 		return code
 	}
@@ -244,7 +263,7 @@ func respondNetwork(b *netblock.Blocker, res *netscan.Result) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, f := range res.Flagged {
-		if f.Peer == "" || seen[f.Peer] || !(f.Live || f.Definitive) {
+		if f.Advisory || f.Peer == "" || seen[f.Peer] || !(f.Live || f.Definitive) {
 			continue
 		}
 		seen[f.Peer] = true
@@ -283,6 +302,9 @@ func writeNetReport(stdout, stderr io.Writer, format string, res *netscan.Result
 		if res.Source != "" {
 			fmt.Fprintf(stdout, "Provider          : %s (%s)\n", res.Source, res.Coverage)
 		}
+		if res.Packet != nil {
+			fmt.Fprintf(stdout, "Packet sensor     : %s\n", packetStatusText(*res.Packet))
+		}
 		fmt.Fprintf(stdout, "Sockets read      : %d (%d attributed to a process)\n", res.Sockets, res.Attributed)
 		fmt.Fprintf(stdout, "Listening         : %d\n", res.Listeners)
 		fmt.Fprintf(stdout, "Established       : %d\n", res.Established)
@@ -298,6 +320,8 @@ func writeNetReport(stdout, stderr io.Writer, format string, res *netscan.Result
 			fmt.Fprintln(stdout)
 			state := ""
 			switch {
+			case f.Advisory:
+				state = "  ADVISORY"
 			case f.Live:
 				state = "  LIVE"
 			case f.Definitive:
@@ -320,7 +344,8 @@ func writeNetReport(stdout, stderr io.Writer, format string, res *netscan.Result
 				fmt.Fprintln(stdout, line)
 			}
 		}
-		if len(res.Flagged) == 0 && (res.Coverage == "" || res.Coverage == "visible-sockets") {
+		if len(res.Flagged) == 0 && (res.Packet == nil || res.Packet.State == "active") &&
+			(res.Coverage == "" || res.Coverage == "visible-sockets") {
 			fmt.Fprintln(stdout, "\n Nothing suspicious on the network plane.")
 		} else if len(res.Flagged) > 0 {
 			fmt.Fprintln(stdout, "\n *** NETWORK FINDINGS — INVESTIGATE BEFORE TRUSTING THIS HOST ***")
@@ -332,10 +357,26 @@ func writeNetReport(stdout, stderr io.Writer, format string, res *netscan.Result
 	if len(res.Flagged) > 0 {
 		return report.ExitThreat
 	}
-	if res.Coverage == "unavailable" || res.Coverage == "unsupported" || res.Coverage == "partial" {
+	if res.Packet != nil && res.Packet.State != "active" ||
+		res.Coverage == "unavailable" || res.Coverage == "unsupported" || res.Coverage == "partial" {
 		return report.ExitScanFailed
 	}
 	return report.ExitOK
+}
+
+func packetStatusText(p netscan.PacketStatus) string {
+	text := fmt.Sprintf("%s on %s", p.State, report.TermSafe(p.Interface))
+	if p.Backend != "" {
+		text += fmt.Sprintf(" via %s, %d observations, %d kernel drops, %d tracking drops, %d alert drops",
+			p.Backend, p.Observed, p.KernelDrops, p.StateDrops, p.AlertDrops)
+	}
+	if p.Fallback != "" {
+		text += " (" + report.TermSafe(p.Fallback) + ")"
+	}
+	if p.Error != "" {
+		text += " (" + report.TermSafe(p.Error) + ")"
+	}
+	return text
 }
 
 // cmdNetBlock is the blocker's own management surface: what is blocked, block

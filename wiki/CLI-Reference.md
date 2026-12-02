@@ -8,7 +8,7 @@ the paths, and everything after `--` is a path.
 |---|---|
 | `cau scan` | scan files/dirs; detectors (PE/ELF/Mach-O, document, Linux-package), thresholds, formats, `--quarantine`, `--interval` (daemon) |
 | `cau ps` | read-only scan of the live process table over `/proc` (fileless, masquerade, injection, ptrace) |
-| `cau net` | read-only scan of the network plane, per namespace and attributed to processes; `block` / `unblock` / `blocks` / `clear` for reversible, expiring drop rules |
+| `cau net` | snapshot visible sockets and process owners. Linux adds default-on packet advisories for scans and SYN floods. `block`, `unblock`, `blocks`, and `clear` manage firewall rules |
 | `cau persist` | read-only persistence audit, of a live host or a mounted disk |
 | `cau defend` | the resident agent: every layer, correlated incidents, real-time file scanning, automatic response. `--report-only` watches without acting |
 | `cau boot-scan` | read-only boot-chain scan: MBR, GPT, the ESP, Secure Boot and dbx, WPBT, option ROMs |
@@ -47,7 +47,18 @@ the paths, and everything after `--` is a path.
 | `--sink-url <url>` | deliver a sink format over `udp://`, `tcp://`, `tls://` or `https://` |
 | `--wazuh-url <url>` | post findings to a Wazuh manager (free) |
 
+## Linux packet capture
+
+`cau net` and `cau defend` capture by default on supported Linux Ethernet
+interfaces when `CAP_NET_RAW` is available. Use `--packet-interface <name>`
+to select an interface, `--packet-interface off` for socket-only operation,
+or `--packet-window <duration>` to change the six-second one-shot window.
+`cau net --interval 30s` keeps collection running until stopped. Packet
+findings are advisory. One-shot `net` and `defend --once` return 2 when
+packet collection is incomplete and there are no findings.
+[Network detection and response](https://github.com/s-b-repo/cau/blob/main/docs/network.md)
+
 ## Exit codes
 
-`0` ok/clean · `1` finding (or verification failure) · `2` some files unscannable
-· `3` the run failed · `4` usage error.
+`0` completed with no findings · `1` finding or verification failure ·
+`2` incomplete collection · `3` run failed · `4` usage error.

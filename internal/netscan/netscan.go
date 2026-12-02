@@ -2,23 +2,15 @@
 // socket the host owns, attributed to the process and the executable behind it,
 // plus the host's resolver and neighbour state.
 //
-// It is the NDR half of the engine, and it is READ-ONLY and offline. It opens no
-// socket, sends no probe and captures no packets: everything here comes from
-// /proc (the kernel's own socket tables, one per network namespace) and from
-// /etc/resolv.conf. Acting on a result is a separate, explicit step — see the
-// netblock package.
-//
-// Why /proc and not a packet tap: a tap sees bytes without an owner, and the
-// question that matters for response is *which process* is talking to a peer and
-// *what file* that process runs from. The kernel already joins those three, so
-// the sensor reads the join rather than inferring it. The cost is that content
-// is invisible (no payload, no TLS fingerprint) and short-lived connections
-// between two samples are missed; both are stated in docs/limitations.md.
+// The socket snapshot uses the kernel's endpoint and ownership tables. Linux
+// can also collect packet metadata for activity that never appears in those
+// tables. Both sources are passive. Acting on a result is a separate step
+// handled by the netblock package.
 //
 // What it looks for:
 //
 //   - Fileless network presence: a socket held by a process whose executable is
-//     a memfd, a deleted inode or a tmpfs path. A payload that never touched
+//     a memfd or a shared-memory path. A payload that never touched
 //     disk and now holds a connection is the strongest single signal here, and
 //     the only network class besides a feed hit that counts as live state
 //     (T1620 with T1071 / T1571).
@@ -35,6 +27,9 @@
 //     that is neither local nor a documented public one.
 //   - Connect sweeps: one process with established-or-pending connections to
 //     many distinct peers, the shape of service discovery (T1046).
+//   - Port sharing: two listeners on one port, in one namespace, that are not
+//     one program — the shape the plan catalogues as NOVEL-003, with no ATT&CK
+//     mapping because the technique has none yet.
 //   - Beaconing: repeated short connections to one peer at a regular interval,
 //     measured across samples by History (T1071.001).
 //   - Neighbour-table tampering: the default gateway's MAC changing under us, or
@@ -85,6 +80,9 @@ type Finding struct {
 	Evidence  string `json:"evidence,omitempty"`
 	PID       int    `json:"pid,omitempty"`
 	Exe       string `json:"exe,omitempty"`
+	// StartTicks and ProcessExe identify the socket holder as observed in /proc.
+	StartTicks uint64 `json:"start_ticks,omitempty"`
+	ProcessExe string `json:"-"`
 	// Peer is the remote address the finding is about, without a port, so it can
 	// be matched against a feed and handed to the blocker.
 	Peer string `json:"peer,omitempty"`
@@ -95,6 +93,8 @@ type Finding struct {
 	Live bool `json:"live,omitempty"`
 	// Definitive marks an exact identification: a feed indicator matched.
 	Definitive bool `json:"definitive,omitempty"`
+	// Advisory marks packet evidence whose observed source may be spoofed.
+	Advisory bool `json:"advisory,omitempty"`
 
 	// subj is what the threshold adds this finding up against, set by whichever
 	// analytic raised it: a process, a peer, or the socket itself. It is not
@@ -109,16 +109,17 @@ type Finding struct {
 
 // Result is the whole-scan outcome.
 type Result struct {
-	Sockets     int       `json:"sockets"`
-	Attributed  int       `json:"attributed"`
-	Listeners   int       `json:"listeners"`
-	Established int       `json:"established"`
-	Unreadable  int       `json:"unreadable"`
-	Threshold   int       `json:"threshold"`
-	Flagged     []Finding `json:"flagged,omitempty"`
-	Warnings    []string  `json:"warnings,omitempty"`
-	Source      string    `json:"source,omitempty"`
-	Coverage    string    `json:"coverage,omitempty"`
+	Sockets     int           `json:"sockets"`
+	Attributed  int           `json:"attributed"`
+	Listeners   int           `json:"listeners"`
+	Established int           `json:"established"`
+	Unreadable  int           `json:"unreadable"`
+	Threshold   int           `json:"threshold"`
+	Flagged     []Finding     `json:"flagged,omitempty"`
+	Warnings    []string      `json:"warnings,omitempty"`
+	Source      string        `json:"source,omitempty"`
+	Coverage    string        `json:"coverage,omitempty"`
+	Packet      *PacketStatus `json:"packet,omitempty"`
 }
 
 // Options configure a scan. The zero value scans the running host.
@@ -136,6 +137,8 @@ type Options struct {
 	// gateway-churn analytics need. Nil disables those classes; one History
 	// reused across scans enables them without any other change.
 	History *History
+	// Packet supplies passive metadata collected between snapshot scans.
+	Packet *PacketSensor
 	// Watch are addresses another source has already identified, mapped to why.
 	// A connection to one is reported whatever it would otherwise have scored.
 	//
@@ -204,6 +207,11 @@ func Scan(opts Options) *Result {
 	if opts.History != nil {
 		findings = append(findings, opts.History.observe(socks, opts.now())...)
 	}
+	if opts.Packet != nil {
+		status, packetFindings := opts.Packet.collect()
+		res.Packet = &status
+		findings = append(findings, packetFindings...)
+	}
 	res.Flagged = filter(findings, res.Threshold)
 	return res
 }
@@ -218,6 +226,8 @@ func subject(f Finding) string {
 		return f.subj
 	case f.PID > 0:
 		return "p:" + strconv.Itoa(f.PID)
+	case f.Advisory:
+		return "advisory:" + f.Class + ":" + f.Detail + ":" + f.Evidence
 	case f.Peer != "":
 		return "n:" + f.Peer
 	default:
@@ -262,13 +272,12 @@ func (r *Result) Score() int {
 	return n
 }
 
-// Peers are the distinct remote addresses the scan flagged, strongest first.
-// They are what a blocker is handed.
+// Peers are the distinct addresses from non-advisory findings, strongest first.
 func (r *Result) Peers() []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, f := range r.Flagged {
-		if f.Peer != "" && !seen[f.Peer] {
+		if !f.Advisory && f.Peer != "" && !seen[f.Peer] {
 			seen[f.Peer] = true
 			out = append(out, f.Peer)
 		}

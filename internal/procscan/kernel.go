@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 // maxKernelLog is how much of the guard's log is read, from the end. The log is
@@ -62,7 +64,7 @@ func (e KernelEvent) Identity() bool { return e.StartTicks != 0 }
 // A line longer than the bound is skipped too, and the rest of the log is
 // still read: one over-long line must not cost every event after it.
 func LoadKernelEvents(path string) ([]KernelEvent, error) {
-	f, err := os.Open(path)
+	f, fi, err := safefs.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -70,13 +72,23 @@ func LoadKernelEvents(path string) ([]KernelEvent, error) {
 		return nil, fmt.Errorf("kernel events: %w", err)
 	}
 	defer f.Close()
-	if fi, err := f.Stat(); err == nil && fi.Size() > maxKernelLog {
-		if _, err := f.Seek(-maxKernelLog, io.SeekEnd); err != nil {
+	start := max(0, fi.Size()-maxKernelLog)
+	r := bufio.NewReader(io.NewSectionReader(f, start, fi.Size()-start))
+	if start > 0 {
+		var previous [1]byte
+		if _, err := f.ReadAt(previous[:], start-1); err != nil {
 			return nil, fmt.Errorf("kernel events: %w", err)
+		}
+		if previous[0] != '\n' {
+			if _, err := readBoundedLine(r, maxKernelLine); err != nil {
+				if errors.Is(err, io.EOF) {
+					return nil, nil
+				}
+				return nil, fmt.Errorf("kernel events: %w", err)
+			}
 		}
 	}
 	var out []KernelEvent
-	r := bufio.NewReader(f)
 	for {
 		line, err := readBoundedLine(r, maxKernelLine)
 		if len(line) > 0 {
@@ -160,9 +172,10 @@ func indexKernelEvents(events []KernelEvent, res *Result) kernelIndex {
 // process this is.
 func (idx kernelIndex) findings(rp rawProc) []Finding {
 	var out []Finding
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	for _, e := range idx[rp.pid] {
-		if seen[e.Reason] {
+		prior, duplicate := seen[e.Reason]
+		if duplicate && (out[prior].Score > 0 || !e.Identity()) {
 			continue
 		}
 		if e.Identity() {
@@ -172,7 +185,6 @@ func (idx kernelIndex) findings(rp rawProc) []Finding {
 		} else if e.Comm != rp.comm && e.Exe != rp.comm && e.Exe != baseName(strings.TrimSuffix(rp.exeTarget, " (deleted)")) {
 			continue
 		}
-		seen[e.Reason] = true
 		verb := "ran"
 		if e.Denied {
 			verb = "tried to run"
@@ -194,9 +206,15 @@ func (idx kernelIndex) findings(rp rawProc) []Finding {
 		if !e.Time.IsZero() {
 			ev += " at " + e.Time.UTC().Format(time.RFC3339)
 		}
-		out = append(out, Finding{Class: "procscan.kernel." + e.Reason, Score: score, Technique: tech,
+		finding := Finding{Class: "procscan.kernel." + e.Reason, Score: score, Technique: tech,
 			Detail:   "the kernel guard saw this process " + verb + " " + e.Exe + " (" + e.Reason + ")" + note,
-			Evidence: strings.TrimSpace(ev)})
+			Evidence: strings.TrimSpace(ev)}
+		if duplicate {
+			out[prior] = finding
+		} else {
+			seen[e.Reason] = len(out)
+			out = append(out, finding)
+		}
 	}
 	return out
 }

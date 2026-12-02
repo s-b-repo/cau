@@ -5,6 +5,125 @@ All notable changes to CAU EDR. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-02
+
+<!-- release-notes: summary-only -->
+
+This release adds Linux packet telemetry and tightens the evidence required for
+automatic containment. Read the [network guide](docs/network.md) for sensor
+settings, coverage and response policy.
+
+### Audit
+
+- **gaps.md is a verified ledger, not a stale work list.** All 60 findings of
+  the original static audit were re-read against the tree and each is closed;
+  every finding now names where its fix lives, so the next reader is not sent
+  hunting for bugs that no longer exist. Two needed a second look after the
+  code had already changed under them (the `/etc` quarantine guard cleans its
+  path before judging, and the eval `--no-encchain` gating lives in one shared
+  flag set) — both fixed, and the delta is recorded in the file.
+- **Two host-dependent root tests no longer turn the suite red.**
+  `TestNoKernelEventLogIsNotAnError` read this host's real guard log instead of
+  asserting the empty-list contract (it now empties the standard-path list for
+  the run, and a new test pins the absent-override fallback that makes the
+  discovery order worth having); `TestChmodIsScannedAgain` demanded a moved
+  stamp from two changes tmpfs stamps into the same kernel jiffy (it now waits
+  past the racy window the daemon already uses for exactly that case). The
+  engine behaviour is unchanged in both; the claims were unprovable as
+  written. `make ci` is green end to end, and `make fuzz` ran all sixteen
+  parser targets with no crashers.
+
+### Added
+
+- **Default-on Linux packet detection** in `cau net` and `cau defend`.
+  The sensor uses the kernel's AF_PACKET interface with a locked capture
+  filter and restricted io_uring readiness on amd64 and arm64, with epoll
+  fallback. It reports advisory findings for TCP ACK, SYN and stealth scans,
+  UDP scans with ICMP rejections, and half-open SYN floods. The shipped
+  systemd unit grants capture access. Packet coverage and drops appear in
+  network reports. [Network sensor](docs/network.md#packet-detections)
+- **The one-shot boot override is read and reported** (`efi.bootnext-pending`,
+  `efi.bootnext-outside-order`, `efi.bootnext-dangling`). `BootNext` redirects
+  the *next* boot to one entry — the shape a firmware update uses to boot its
+  updater once, and the shape an attacker uses to boot a loader once. A pending
+  override in the host's own order is observed and never scored (that is the
+  update shape); an override to an entry BootOrder does not list is scored; an
+  override to an entry that does not exist is scored highest, because the next
+  boot then has nowhere to go. It is deliberately not part of the signed
+  baseline: the updates that set it legitimately would make every baseline
+  stale, which is the same reasoning that keeps dbx growth judged by counts.
+- **The port-sharing bind-shell shape** (`netscan.listen.shared-port`,
+  NOVEL-003's engine half): two listeners on one port, in one network
+  namespace, that are not one program. The kernel's socket tables already carry
+  the socket-group membership, so a bind shell answering on the port of the
+  service it hides behind is told apart by its owner — while one binary's own
+  SO_REUSEPORT workers are excluded by the same-executable rule, systemd socket
+  activation is one socket handed to one service, and the grouping is keyed by
+  namespace so a container's published port is not this signal. Each binder's
+  bound address and executable are named in the finding. It corroborates
+  rather than acts (score 7, no live state) because the shape is not the
+  identity: an operator can deliberately run two SO_REUSEPORT services on one
+  port. Measured live on the development host, and the measurement is the reason
+  for the one exclusion the check carries: the first run reported UDP 5353 held
+  by kdeconnectd and an unattributed second binder, which is avahi-daemon —
+  mDNS is the protocol where every responder binds 5353 with SO_REUSEPORT.
+  That port is excluded as protocol-shared (the port beside it still reports).
+  The "which program should own this port" half of NOVEL-003 waits on a
+  service inventory this engine does not have, and the limitation is recorded
+  in `docs/limitations.md`.
+- **The rename-storm tripwire — the plan's missing ransomware canonical.**
+  `cau defend` now counts renamed paths per data directory over a 30-second
+  window (200 names trips it) and reports the directories past it as
+  `behavior.rename-storm` (T1486). The file watcher previously discarded the
+  kernel's event kind; it now carries the rename through all three platforms
+  (inotify `IN_MOVED_TO`, FSEvents `ItemRenamed`, Windows
+  `FILE_ACTION_RENAMED_NEW_NAME`) so the count is of moves, not writes — an
+  archive extraction or a sync client's creation volume does not trip it. The
+  anchor is the location, never the file extension, which is attacker-chosen.
+  The finding corroborates rather than acts (no PID, no definitive verdict):
+  a file-manager drag of five hundred files produces the same shape, and the
+  finding's own detail says so. Measured on synthetic blue/red pairs: a
+  threshold burst trips; 3x the volume of creations does not; a drip across
+  many directories does not; a fully drained window stops reporting.
+- **The persistence audit flags an executable hiding in a login-autostart
+  directory** (`persist.hidden-executable`, T1564.001). The anchor is the
+  location, never the name: an autostart directory exists so code runs at
+  login, so an executable hidden in it is an implant-shaped object — the same
+  dotfile in a home directory is a user's business and is never read. The
+  judgement is a directory listing plus the file's own mode and magic (ELF,
+  PE, Mach-O; no exec bit and no program header is a hidden file, which is not
+  this finding), a hidden `.desktop` is excluded because the autostart check
+  already reads its `Exec=` line, and a hidden symlink is never opened.
+  Measured on this host: 0 findings across the readable autostart surface
+  (`/etc/xdg/autostart`, 23 entries; the user's autostart, 1; `/root`'s is
+  unreadable unprivileged). This is the engine's facet of T1564.001; the
+  host-wide facet stays the Phase 11 sensor row and the coverage note says so.
+- **The coverage matrix publishes what it does not cover.**
+  `baselines/attack-coverage.txt` declares the 20 genuinely-uncovered
+  techniques of the PLAN Phase 11 matrix — every row whose owner is the sensor
+  or the console — as `none` rows with the owner and the analytic named
+  (T1573.002, T1008, T1037.004, T1546.016, T1046, T1016, T1033, T1083,
+  T1110.001, T1110.003, T1552.001, T1003.008, T1021.004, T1210, T1005, T1119,
+  T1041, T1048.003, T1485, T1489, T1498). `cau coverage` renders them in its
+  text table, JSON `gaps`, grey Navigator entries and SARIF informational
+  results that name the owning engine, and
+  `cau honesty` counts them ("declared gaps: 20, owned by sensor/console"). The
+  gate still fails both ways — a covered row that loses its content, and a
+  declared row that gains it without being recorded on purpose — so an
+  uncovered technique can no longer hide by having no row at all. The ATT&CK
+  catalog gained the matching names (data, not a coverage claim) so no
+  expected row renders blank. No detection content was written for these rows:
+  their analytics are runtime telemetry the file scanner does not own.
+
+### Changed
+
+- **PLAN: the MDR-dashboard ask is declined on the record.** A browser
+  dashboard over the agent is a new authenticated API surface in a security
+  tool, and its easy shape is the one the hardening section already refuses
+  (no listening ports on the host). Recorded under "Product shape" with the
+  reason and the free-agent alternative (machine-readable outputs plus the
+  read-only MCP server), so it is a decision rather than a forgotten gap.
+
 ## [0.4.1] - 2026-11-29
 
 The first published release of the 0.4 line. 0.4.0 was tagged, but its

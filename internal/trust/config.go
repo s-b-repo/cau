@@ -74,8 +74,30 @@ type Config struct {
 	Netblock   *bool
 	ReportOnly *bool
 
+	// QuarantineStore is where confirmed files are moved. It is settable here
+	// because the daemon is a system service and the vault is not: the default
+	// is under $HOME, which for a root-run cau-defend.service is /root, and the
+	// unit's ProtectSystem=strict with ReadWritePaths makes everything outside
+	// that list read-only — so on a packaged host every quarantine attempt
+	// failed and the vault stayed empty. An operator can fix that here, in the
+	// one file whose contents can be signed into the integrity baseline, rather
+	// than by editing a unit file. See packaging/cau.conf.
+	QuarantineStore string
+
 	// Feed is the threat-intel feed path, when it is not the default.
 	Feed string
+
+	// ExcludePaths are trees the file layer does not scan and does not respond
+	// in. There is no way to ask for this on the command line, and no default:
+	// a scanner that ships with somewhere exempt would be a scanner that ships
+	// blind in a way its operator never chose.
+	//
+	// It is a cau.conf key because this file is root-owned, must not be group-
+	// or world-writable to be read at all, and its contents are signed into the
+	// integrity baseline: an exclusion an attacker adds is drift, and drift
+	// raises a CONFIRMED incident of its own. A --watch-root that could point
+	// anywhere would be the cheaper way to make the agent blind.
+	ExcludePaths []string
 
 	// Unknown keys, kept so the caller can warn rather than silently ignore a
 	// typo in a file nobody is watching.
@@ -106,7 +128,57 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, fmt.Errorf("trust: %s: %w", path, err)
 	}
 	cfg.Path = path
+	if err := ValidateExclusions(cfg.ExcludePaths); err != nil {
+		return Config{}, fmt.Errorf("trust: %s: %w", path, err)
+	}
 	return cfg, nil
+}
+
+// ValidateExclusions refuses an exclusion list that would blind the agent,
+// because the cheapest attack on an EDR is not a new technique, it is editing
+// the one file that decides what it looks at.
+//
+// Every entry must be an absolute path that exists and resolves to a directory:
+// a relative path is a mistake and would silently exclude whatever the daemon's
+// working directory happened to be, and a path that does not exist yet is how a
+// world-writable directory gets carved out before anything lands in it.
+//
+// Two things cannot be excluded at all: the filesystem root, and the trees the
+// persistence and package layers read for what will run at boot. Excluding
+// either turns the agent into one that reports a host it is not watching.
+func ValidateExclusions(paths []string) error {
+	for _, p := range paths {
+		if !filepath.IsAbs(p) {
+			return fmt.Errorf("exclude %q is not an absolute path: an exclusion nobody can name from the agent's working directory is a mistake", p)
+		}
+		if p == string(filepath.Separator) {
+			return fmt.Errorf("exclude %q would exclude everything: that is an off switch, not a setting", p)
+		}
+		resolved := filepath.Clean(p)
+		for _, protected := range protectedTrees {
+			if resolved == protected || strings.HasPrefix(resolved, protected+string(filepath.Separator)) {
+				return fmt.Errorf("exclude %q is a system tree the persistence audit reads: it cannot be exempted", p)
+			}
+		}
+		info, err := os.Stat(p)
+		if err != nil {
+			return fmt.Errorf("exclude %q cannot be read: %w", p, err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("exclude %q is not a directory: only a tree can be exempted", p)
+		}
+	}
+	return nil
+}
+
+// protectedTrees are what will run on this host after a reboot or a login. The
+// file layer skips them and everything else keeps reading them.
+var protectedTrees = []string{
+	"/etc/systemd", "/etc/cron.d", "/etc/cron.hourly", "/etc/cron.daily",
+	"/etc/cron.weekly", "/etc/cron.monthly", "/var/spool/cron", "/etc/profile.d",
+	"/etc/udev/rules.d", "/etc/update-motd.d", "/etc/apt/apt.conf.d",
+	"/etc/pam.d", "/etc/sudoers.d", "/root/.ssh", "/etc/profile",
+	"/etc/bash.bashrc", "/etc/environment",
 }
 
 // parseConfig reads key = value lines. '#' starts a comment.
@@ -186,6 +258,14 @@ func (c *Config) set(key, value string) error {
 		return boolean(&c.Netblock)
 	case "report-only":
 		return boolean(&c.ReportOnly)
+	case "quarantine-store":
+		c.QuarantineStore = value
+	case "exclude":
+		for _, p := range strings.Split(value, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				c.ExcludePaths = append(c.ExcludePaths, p)
+			}
+		}
 	case "feed":
 		c.Feed = value
 	default:

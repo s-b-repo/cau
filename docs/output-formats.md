@@ -112,6 +112,32 @@ Archive findings that came from inside a member (an Office document's
 `archive` object carries `vba_member` and `embedded_vba` (the OLE pass's result
 over the project, module table included) since schema 1.13.0.
 
+## Network scan JSON
+
+`cau net --format json` reports socket counts, findings in `flagged`, and
+capture status in `packet` when the packet sensor is requested. Each
+packet-based finding carries `advisory: true`. In interval mode the command
+prints an initial packet status, then prints reports with findings, response
+actions, or changes in collection status.
+
+| Field under `packet` | Meaning |
+|---|---|
+| `interface` | Selected Linux Ethernet interface or `any` for the current network namespace |
+| `backend` | `io_uring` or `epoll` when a readiness backend was selected |
+| `state` | `active` for running capture, `partial` after known loss or a loss-counter read error, `unavailable` for a capture failure, or `unsupported` on platforms without this sensor |
+| `observed` | TCP and ICMP metadata records accepted by the decoder since capture started |
+| `kernel_drops` | Packets reported dropped by the packet socket |
+| `state_drops` | Tracking updates rejected when detector state reached capacity |
+| `alert_drops` | Findings lost when the pending alert queue reached capacity |
+| `fallback` | Reason for using epoll when io_uring is unavailable |
+| `error` | Capture or loss-counter error, when present |
+
+Packet counters are cumulative for the current sensor session. An epoll
+fallback can still report `active` coverage. Packet and socket collection
+have separate status, and socket checks continue if packet capture fails.
+With no findings, a one-shot command returns exit code 2 for incomplete
+collection. [Network sensor](network.md#socket-attribution-and-packet-visibility)
+
 ## SARIF
 
 `--format sarif` writes SARIF 2.1.0 for GitHub code scanning, GitLab, Azure

@@ -182,8 +182,15 @@ func (dir *windowsWatchDir) parseEvents(data []byte, w *Watcher) bool {
 		}
 		relative := syscall.UTF16ToString(name)
 		if filepath.IsLocal(relative) {
+			// The new name of a rename is the rename; the old name is the
+			// name going away, which the rename-cadence tripwire does not
+			// count (it sees the new names, not the vacated ones).
+			kind := KindAppeared
+			if action == syscall.FILE_ACTION_RENAMED_NEW_NAME {
+				kind = KindRenamed
+			}
 			w.reportPath(dir.path, filepath.Join(dir.path, relative),
-				action == syscall.FILE_ACTION_ADDED || action == syscall.FILE_ACTION_RENAMED_NEW_NAME)
+				action == syscall.FILE_ACTION_ADDED || action == syscall.FILE_ACTION_RENAMED_NEW_NAME, kind)
 		}
 		if next == 0 {
 			return true

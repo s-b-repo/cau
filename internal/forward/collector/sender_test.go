@@ -625,14 +625,16 @@ func TestSendStopsWhenTheContextIsCancelled(t *testing.T) {
 		t.Errorf("result: delivered %d of %d, err %v", res.Delivered, res.Attempted, res.Err)
 	}
 
-	// The same for a request in flight.
+	// The same for a request in flight. The handler holds the response until the
+	// test releases it and NOT on the request context: the client's own cancel
+	// already fires at 200ms, and a handler that unblocked on that cancel turned
+	// the request into a photo finish between "response read" and "context
+	// cancelled" — which the race detector and a loaded runner lost for the
+	// response. Held this way the only way out of Send is the cancellation.
 	release := make(chan struct{})
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
-		select {
-		case <-release:
-		case <-r.Context().Done():
-		}
+		<-release
 	}))
 	defer srv.Close()
 	defer close(release) // runs first: lets the handler return so Close can

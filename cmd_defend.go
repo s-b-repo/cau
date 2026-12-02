@@ -318,6 +318,8 @@ Flags:
   --dpkg-info <dir>  --pacman-local <dir>   where the package layer reads the
                         installed-package databases from
   --format <fmt>        text or json lines (default text)
+  --packet-interface <name>  Linux Ethernet interface, any (default), or off
+  --packet-window <d>        packet collection time for --once (default 6s)
   --no-process  --no-persistence  --no-network  --no-selftest   disable a layer
   --proc-root <dir>  --etc-root <dir>   override /proc and /etc (testing)
 
@@ -357,7 +359,8 @@ report stays the complete record either way.
   --wazuh-timeout <d>   per-request timeout (default 10s)
   --forward-queue <n>   incidents buffered while the SIEM is down (default 4096)
 
-Exit codes (with --once): 0 nothing found, 1 incidents, 3 run failed, 4 usage.
+Exit codes (with --once): 0 nothing found, 1 incidents, 2 incomplete packet
+collection, 3 run failed, 4 usage.
 `)
 }
 
@@ -437,6 +440,13 @@ type defender struct {
 	network    bool
 	etcRoot    string
 	netHistory *netscan.History
+	packet     *netscan.PacketSensor
+	lastPacket netscan.PacketStatus
+	// flux is the rename-storm tripwire: a windowed count of renamed paths
+	// per directory, fed from the file watcher and read by the behaviour
+	// layer. It is state across cycles, which is the one thing a cycle-shaped
+	// check cannot be.
+	flux *behavior.Flux
 	// blocker is the firewall. Network blocking is on by default, so this is
 	// normally set; it is nil when --netblock=false or --report-only turned it
 	// off, and also when the host has neither nftables nor iptables, which is
@@ -473,9 +483,13 @@ type defender struct {
 	kernelBin  string
 
 	roots []string
-	json  bool
-	out   io.Writer
-	warn  func(string, ...interface{})
+	// exclude is what the file layer does not scan and does not respond in. It
+	// comes from cau.conf and nothing else: a way to name it on the command line
+	// would be a way to start the daemon blind from a terminal.
+	exclude []string
+	json    bool
+	out     io.Writer
+	warn    func(string, ...interface{})
 
 	// sink forwards every raised incident to a SIEM. It is nil when no
 	// forwarder is configured, and when it is set it never blocks emit: a
@@ -559,6 +573,7 @@ func (d *defender) ready() *defender {
 	d.wakeSelftest, d.wakeFeed = newWakeup(), newWakeup()
 	d.wakeNetwork, d.wakeIngest = newWakeup(), newWakeup()
 	d.netHistory = netscan.NewHistory()
+	d.flux = behavior.NewFlux()
 	d.files, d.hits, d.seen = map[string]fileEntry{}, map[string]correlate.Signal{}, map[string]bool{}
 	d.views = map[layerID][]correlate.Signal{}
 	d.tamperMemo = map[string]string{}
@@ -570,6 +585,9 @@ func (d *defender) enqueue(path string) {
 	if strings.HasPrefix(path, d.store+string(filepath.Separator)) || quarantine.IsStagingFile(path) {
 		return // the vault's own writes are not new files
 	}
+	if d.excluded(path) {
+		return
+	}
 	if !d.queue.push(path) {
 		d.requestSweep()
 	}
@@ -578,6 +596,26 @@ func (d *defender) enqueue(path string) {
 	} else if d.desktopHost && startupWatchPath(path) {
 		d.wakePersistence.fire()
 	}
+}
+
+// excluded is a path inside a tree the operator told the agent not to look at.
+//
+// The comparison is on cleaned, absolute paths, so an exclusion of /data/corpus
+// also covers /data/corpus/smoke/malicious, and nothing can smuggle a path past
+// it as /data/./corpus or /data/corpus/../corpus — the walk would otherwise
+// enqueue the same directory under a name the exclusion does not recognise.
+func (d *defender) excluded(path string) bool {
+	if len(d.exclude) == 0 {
+		return false
+	}
+	clean := filepath.Clean(path)
+	for _, e := range d.exclude {
+		cleanEx := filepath.Clean(e)
+		if clean == cleanEx || strings.HasPrefix(clean, cleanEx+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 func startupWatchPath(path string) bool {
@@ -621,10 +659,10 @@ func (d *defender) sweepRoots() {
 			if err != nil {
 				return nil
 			}
-			if e.IsDir() && quarantine.IsStagingDir(p) {
+			if e.IsDir() && (quarantine.IsStagingDir(p) || d.excluded(p)) {
 				return filepath.SkipDir
 			}
-			if e.Type().IsRegular() && !strings.HasPrefix(p, d.store+string(filepath.Separator)) && !d.queue.pushBacklog(p) {
+			if e.Type().IsRegular() && !d.excluded(p) && !strings.HasPrefix(p, d.store+string(filepath.Separator)) && !d.queue.pushBacklog(p) {
 				return filepath.SkipAll
 			}
 			return nil
@@ -871,7 +909,7 @@ func (d *defender) processSignals(res *procscan.Result) []correlate.Signal {
 				layer = correlate.LayerKernel
 			}
 			out = append(out, correlate.Signal{Layer: layer, Class: f.Class, Score: f.Score, Technique: f.Technique,
-				Detail: f.Detail, Files: files, PID: p.PID, Live: procscan.LiveEvidence(f.Class)})
+				Detail: f.Detail, Files: files, PID: p.PID, StartTicks: p.StartTicks, ProcessExe: p.Exe, Live: procscan.LiveEvidence(f.Class)})
 		}
 	}
 	return out
@@ -890,7 +928,7 @@ func (d *defender) kernelRefusals(events []procscan.KernelEvent) []correlate.Sig
 		if !e.Denied {
 			continue
 		}
-		key := fmt.Sprint(e.TGID, "\x00", e.Reason, "\x00", e.Comm, "\x00", e.Exe, "\x00", e.Peer)
+		key := fmt.Sprint(e.TGID, "\x00", e.StartTicks, "\x00", e.Reason, "\x00", e.Comm, "\x00", e.Exe, "\x00", e.Peer)
 		if d.kernelSeen[key] {
 			continue
 		}
@@ -898,40 +936,16 @@ func (d *defender) kernelRefusals(events []procscan.KernelEvent) []correlate.Sig
 			d.kernelSeen = map[string]bool{}
 		}
 		d.kernelSeen[key] = true
-		out = append(out, correlate.Signal{Layer: correlate.LayerKernel, Class: "kernel.refused." + e.Reason, Score: 9,
-			Technique: "T1059.004", Detail: "the guard refused " + e.Exe + " from " + e.Comm + " peer " + e.Peer, PID: d.refusedPID(e), Live: true})
+		sig := correlate.Signal{Layer: correlate.LayerKernel, Class: "kernel.refused." + e.Reason, Score: 9,
+			Technique: "T1059.004", Detail: "the guard refused " + e.Exe + " from " + e.Comm + " peer " + e.Peer, Live: true}
+		if e.Identity() {
+			if p, ok := procscan.Lookup(d.procRoot, e.TGID); ok && p.StartTicks == e.StartTicks {
+				sig.PID, sig.StartTicks, sig.ProcessExe = p.PID, p.StartTicks, p.Exe
+			}
+		}
+		out = append(out, sig)
 	}
 	return out
-}
-
-// refusedPID is the process a refusal is about, if it is still there. A PID alone
-// is not identity: the log outlives processes and PIDs are reused, so without the
-// name agreeing, last week's refusal would stop whatever holds that number today.
-// A refusal with no PID is still reported and can still confirm. It just can't
-// direct a signal at anything.
-//
-// An event that records the process start time settles the question outright:
-// the refusal is only about the process that is there when those ticks agree.
-// A refusal from before the guard recorded it is never pointed at a PID, since
-// nothing about it says today's process is the one it refused.
-func (d *defender) refusedPID(e procscan.KernelEvent) int {
-	if e.Identity() {
-		p, ok := procscan.Lookup(d.procRoot, e.TGID)
-		if !ok || p.StartTicks != e.StartTicks {
-			return 0
-		}
-		return e.TGID
-	}
-	raw, err := safefs.ReadFile(filepath.Join(d.procRoot, fmt.Sprint(e.TGID), "comm"), 256)
-	if err != nil {
-		return 0
-	}
-	comm := strings.TrimSpace(string(raw))
-	// comm is cut at 15 bytes by the kernel, and a refused exec leaves the old name.
-	if comm != "" && (comm == e.Comm || strings.HasPrefix(filepath.Base(e.Exe), comm)) {
-		return e.TGID
-	}
-	return 0
 }
 
 func (d *defender) persistenceSignals() []correlate.Signal {
@@ -968,10 +982,18 @@ func (d *defender) persistenceSignals() []correlate.Signal {
 func (d *defender) networkSignals() []correlate.Signal {
 	res := netscan.Scan(netscan.Options{
 		ProcRoot: d.procRoot, EtcRoot: d.etcRoot, Intel: d.feed.Load(), History: d.netHistory,
-		Watch: d.watchlist(), Context: d.snapshotContext,
+		Watch: d.watchlist(), Context: d.snapshotContext, Packet: d.packet,
 	})
 	for _, w := range res.Warnings {
 		d.warn("[WARN] network: %s", report.TermSafe(w))
+	}
+	if res.Packet != nil {
+		status := *res.Packet
+		status.Observed = 0
+		if status != d.lastPacket {
+			d.warn("[*] network packet sensor %s", packetStatusText(*res.Packet))
+			d.lastPacket = status
+		}
 	}
 
 	// Scan the executables the network layer named, so a file verdict and a
@@ -1003,6 +1025,9 @@ func (d *defender) networkSignals() []correlate.Signal {
 
 	out := make([]correlate.Signal, 0, len(res.Flagged))
 	for _, f := range res.Flagged {
+		if f.Advisory && f.Evidence != "" {
+			f.Detail += " (" + f.Evidence + ")"
+		}
 		var files []string
 		if exe := netscan.TrimDeleted(f.Exe); correlate.Linkable(exe) {
 			files = []string{exe}
@@ -1011,10 +1036,16 @@ func (d *defender) networkSignals() []correlate.Signal {
 		if f.Peer != "" {
 			peers = []string{f.Peer}
 		}
+		var evidenceLayer correlate.Layer
+		if f.Class == netscan.ClassDeletedExecutable {
+			// Both sensors read the same executable link to learn this.
+			evidenceLayer = correlate.LayerProcess
+		}
 		out = append(out, correlate.Signal{
 			Layer: correlate.LayerNetwork, Class: f.Class, Score: f.Score, Technique: f.Technique,
-			Detail: f.Detail, Files: files, Peers: peers, PID: f.PID,
-			Live: f.Live, Definitive: f.Definitive,
+			EvidenceLayer: evidenceLayer,
+			Detail:        f.Detail, Files: files, Peers: peers, PID: f.PID, StartTicks: f.StartTicks, ProcessExe: f.ProcessExe,
+			Live: f.Live, Definitive: f.Definitive, Advisory: f.Advisory,
 		})
 	}
 	return out
@@ -1045,18 +1076,19 @@ func watchlistFor(external []correlate.Signal) map[string]string {
 	}
 	out := map[string]string{}
 	for _, s := range external {
-		if !s.Definitive && !s.Live && s.Score < 7 {
+		if s.Advisory || !s.Definitive && !s.Live && s.Score < 7 {
 			continue
 		}
 		for _, p := range s.Peers {
-			if !correlate.LinkablePeer(p) {
+			peer := correlate.CanonicalPeer(p)
+			if peer == "" {
 				continue
 			}
 			why := s.Host + " reported " + s.Class
 			if s.Detail != "" {
 				why = s.Host + ": " + s.Detail
 			}
-			out[p] = why
+			out[peer] = why
 		}
 	}
 	if len(out) == 0 {
@@ -1072,7 +1104,19 @@ func (d *defender) networkLayer() {
 	if !d.network {
 		return
 	}
-	d.publish(viewNetwork, d.networkSignals())
+	signals := d.networkSignals()
+	d.mu.Lock()
+	var snapshot []correlate.Signal
+	for _, sig := range signals {
+		if sig.Advisory {
+			d.events = append(d.events, sig)
+		} else {
+			snapshot = append(snapshot, sig)
+		}
+	}
+	d.views[viewNetwork] = snapshot
+	d.mu.Unlock()
+	d.wakeCorrelate.fire()
 	if d.blocker != nil {
 		if n, err := d.blocker.Expire(); err != nil {
 			d.warn("[WARN] releasing expired blocks: %s", report.TermSafe(err.Error()))
@@ -1287,8 +1331,12 @@ func (d *defender) behaviorLayer() { d.publish(viewBehavior, d.behaviorSignals()
 // re-read every package's file list on every pass.
 func (d *defender) behaviorSignals() []correlate.Signal {
 	res := behavior.Check(behavior.Options{ProcRoot: d.procRoot, Root: d.hostRoot, Resolver: d.provenance})
-	out := make([]correlate.Signal, 0, len(res.Findings))
-	for _, f := range res.Findings {
+	// The flux findings come from the watcher's stream, not from a read: the
+	// tripwire is the one behaviour check that needs what happened since the
+	// last cycle, which is exactly what a resident agent has and a scan does not.
+	findings := append(append([]behavior.Finding{}, res.Findings...), d.flux.Findings()...)
+	out := make([]correlate.Signal, 0, len(findings))
+	for _, f := range findings {
 		out = append(out, correlate.Signal{
 			Layer:  correlate.LayerBehavior,
 			Class:  f.Class,
@@ -1725,6 +1773,10 @@ func (d *defender) join() ([]correlate.Incident, *procscan.Result) {
 	d.events = d.events[taken:]
 	var fresh []correlate.Incident
 	for _, inc := range incidents {
+		if len(inc.Signals) == 1 && inc.Signals[0].Advisory && inc.Signals[0].Host == "" {
+			fresh = append(fresh, inc) // the packet sensor applies its own cooldown
+			continue
+		}
 		fp := inc.Fingerprint()
 		if d.raised(fp) {
 			continue
@@ -1745,7 +1797,7 @@ func appendNetworkView(signals, network, external []correlate.Signal) []correlat
 	active := watchlistFor(external)
 	for _, s := range network {
 		if !watch(s) || slices.ContainsFunc(s.Peers, func(peer string) bool {
-			_, ok := active[peer]
+			_, ok := active[correlate.CanonicalPeer(peer)]
 			return ok
 		}) {
 			signals = append(signals, s)
@@ -1784,7 +1836,7 @@ func (d *defender) respond(inc correlate.Incident, ps *procscan.Result) []string
 	plan := correlate.PlanFor(inc)
 	var steps []func() []string
 	var failed atomic.Bool
-	if d.action != "" && len(plan.Stop) > 0 && ps != nil {
+	if d.action != "" && len(plan.Stop) > 0 && ps != nil && ps.Source != "" {
 		// MinScore 1: correlate has already confirmed this incident.
 		ro := procscan.RespondOptions{Action: d.action, MinScore: 1, ProcRoot: d.procRoot}
 		if d.blockExe {
@@ -1805,32 +1857,27 @@ func (d *defender) respond(inc correlate.Incident, ps *procscan.Result) []string
 			})
 		}
 	}
-	if d.action != "" && !d.desktopHost {
-		// A process the process scan never flagged can still be the one worth
-		// stopping: the network sensor finds a memfd binary holding a
-		// command-and-control connection that scores below procscan's own
-		// threshold, and before this that stop was planned, reported and never
-		// carried out. Its identity is read from /proc now, which is what
-		// Respond needs, and every guard still applies — the start time it reads
-		// is what refuses a recycled PID, and PID 1, the responder and its
-		// ancestors are still protected.
-		//
-		// MinScore 1 with a Score of 1 states the grounds plainly: correlate
-		// confirmed this incident, so procscan is being asked to act on another
-		// layer's conclusion rather than to re-derive one it never had.
+	if d.action != "" && !d.desktopHost && (ps == nil || ps.Source == "") {
+		ro := procscan.RespondOptions{Action: d.action, MinScore: 1, ProcRoot: d.procRoot}
+		if d.blockExe {
+			ro.BlockExe = func(exe string) error { return kernelBlock(d.kernelBin, exe) }
+		}
 		for _, pid := range plan.Stop {
-			if ps != nil && slices.ContainsFunc(ps.Flagged, func(p procscan.Process) bool { return p.PID == pid }) {
-				continue
-			}
-			ro := procscan.RespondOptions{Action: d.action, MinScore: 1, ProcRoot: d.procRoot}
-			if d.blockExe {
-				ro.BlockExe = func(exe string) error { return kernelBlock(d.kernelBin, exe) }
-			}
 			steps = append(steps, func() []string {
+				identities := plan.StopIdentities[pid]
+				if len(identities) == 0 {
+					return []string{fmt.Sprintf("left pid %d: scan did not verify its identity", pid)}
+				}
 				p, ok := procscan.Lookup(d.procRoot, pid)
 				if !ok {
 					return []string{fmt.Sprintf("not stopped: pid %d is gone, so there is nothing left to signal", pid)}
 				}
+				if !slices.ContainsFunc(identities, func(id correlate.ProcessIdentity) bool {
+					return id.StartTicks == p.StartTicks && id.Exe == p.Exe
+				}) {
+					return []string{fmt.Sprintf("left pid %d: process changed since the scan", pid)}
+				}
+				// Respond rechecks the confirmed process's identity and ancestry.
 				p.Score = 1
 				var done []string
 				for _, r := range procscan.Respond(&procscan.Result{Flagged: []procscan.Process{p}}, ro) {
@@ -2169,6 +2216,10 @@ func (d *defender) run(w *watch.Watcher, interval time.Duration, stop <-chan str
 					d.requestSweep()
 					d.wakeHostLayers()
 				} else {
+					// The rename-storm tripwire counts what moved, not what was
+					// written: a platform that names the kind gives it a rename,
+					// and a creation is not the behavior it watches for.
+					d.flux.Record(e.Path, e.Kind == watch.KindRenamed)
 					d.enqueue(e.Path)
 				}
 			})
@@ -2275,6 +2326,8 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 	fs.Var(&ingestPaths, "ingest", "read telemetry from this file or directory (repeatable)")
 	ingestMaxAge := fs.Duration("ingest-max-age", 24*time.Hour, "ignore ingested events older than this; 0 keeps everything")
 	noNetwork := fs.Bool("no-network", false, "disable the network layer")
+	packetInterface := fs.String("packet-interface", "", "Linux Ethernet interface, any (default), or off")
+	packetWindow := fs.Duration("packet-window", netscan.DefaultPacketWindow, "packet collection time for --once")
 	etcRoot := fs.String("etc-root", "/etc", "override /etc (testing)")
 	noProcess := fs.Bool("no-process", false, "disable the process layer")
 	noPersistence := fs.Bool("no-persistence", false, "disable the persistence layer")
@@ -2320,7 +2373,8 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 			status("[WARN] %s: unknown setting %q, ignored", cfg.Path, k)
 		}
 	}
-	applyConfigDefaults(cfg, given, respond, quarantineFlag, blockExe, netblockOn, reportOnly, feedPath)
+	exclude := []string{}
+	applyConfigDefaults(cfg, given, respond, quarantineFlag, blockExe, netblockOn, reportOnly, feedPath, store, &exclude)
 
 	if *format != "text" && *format != "json" {
 		return fail(stderr, report.ExitUsage, "--format must be text or json")
@@ -2328,11 +2382,19 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 	// report-only is the one switch that turns the whole response surface off,
 	// so an operator who wants to watch first does not have to find and negate
 	// every action individually.
-	applyReportOnly(*reportOnly, respond, quarantineFlag, blockExe, netblockOn)
-	action := procscan.Action(*respond)
-	if action != "" && action != procscan.ActionStop && action != procscan.ActionKill {
+	//
+	// It has to come after the respond check, not before it: it collapses
+	// respond to "", and a check written as "anything but empty" then has
+	// nothing left to reject. With report-only on — which is what a host that
+	// has watched for a while looks like — `cau defend --respond nuke` used to
+	// be accepted and the daemon started, instead of being a usage error.
+	if action := procscan.Action(*respond); action != "" && action != procscan.ActionStop && action != procscan.ActionKill {
 		return fail(stderr, report.ExitUsage, "--respond must be stop, kill or none")
 	}
+	applyReportOnly(*reportOnly, respond, quarantineFlag, blockExe, netblockOn)
+	// Re-read it: report-only rewrites respond, and the branches below need the
+	// value that is actually in force rather than the one that was rejected.
+	action := procscan.Action(*respond)
 	if desktopHost {
 		*blockExe = false
 		if action == procscan.ActionStop && (given["respond"] || cfg.Respond != "") {
@@ -2348,6 +2410,9 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 	}
 	if *interval <= 0 {
 		return fail(stderr, report.ExitUsage, "--interval must be positive")
+	}
+	if *packetWindow < 0 {
+		return fail(stderr, report.ExitUsage, "--packet-window must not be negative")
 	}
 	if *store == "" {
 		*store = defaultQuarantineDir()
@@ -2391,6 +2456,17 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 	}()
 
 	roots := defendWatchRoots(watchDirs)
+	if err := trust.ValidateExclusions(exclude); err != nil {
+		return fail(stderr, report.ExitUsage, "%s", err.Error())
+	}
+	for _, e := range exclude {
+		// An excluded tree that is also a watch root would be announced to the
+		// kernel on one hand and discarded on the other, which is how a setting
+		// ends up looking like it works.
+		if removed := removeRoot(roots, e); len(removed) != len(roots) {
+			roots = removed
+		}
+	}
 	canaryPath := *canaryManifest
 	if canaryPath == "" {
 		canaryPath = discoverCanaryManifest(status)
@@ -2439,7 +2515,7 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 		dpkgInfo: *dpkgInfo, pacmanDir: *pacmanDir,
 		action: action, quarantine: *quarantineFlag, store: *store, blockExe: *blockExe, kernelBin: *kernelBin,
 		network: !*noNetwork, etcRoot: *etcRoot,
-		roots: roots, json: *format == "json", out: stdout, warn: status,
+		roots: roots, exclude: exclude, json: *format == "json", out: stdout, warn: status,
 	}
 	if len(ingestPaths) > 0 {
 		d.ingestPaths = []string(ingestPaths)
@@ -2469,6 +2545,16 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 				b.Backend(), blockDuration(b), strings.Join(b.Protected(), " "))
 		}
 	}
+	// A guard that cannot refuse one file cannot answer --block-exe, and the
+	// engine says so once at startup rather than per incident, the same bargain
+	// the firewall probe above makes. The rest of the defence is unaffected.
+	if *blockExe {
+		if err := kernelGuardCanBlock(*kernelBin); err != nil {
+			status("[WARN] --block-exe: %v", err)
+			*blockExe = false
+		}
+	}
+
 	d.ready()
 
 	// The signed baseline, read once at startup. Everything that asks "is this
@@ -2555,11 +2641,19 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 	}
 	defer closeSink()
 
+	if d.network {
+		d.packet = netscan.OpenPacketSensor(snapshotContext, *packetInterface, *procRoot, *etcRoot)
+		defer d.packet.Close()
+	}
 	if *once {
+		d.packet.Wait(snapshotContext, *packetWindow)
 		d.sweepDue.Store(!*noWatch)
-		d.cycle()
-		if len(d.seen) > 0 {
+		fresh := d.cycle()
+		if len(fresh) > 0 || len(d.seen) > 0 {
 			return report.ExitThreat
+		}
+		if d.packet != nil && d.packet.Status().State != "active" {
+			return report.ExitScanFailed
 		}
 		return report.ExitOK
 	}
@@ -2856,7 +2950,7 @@ func cfgOrigin(cfg trust.Config) string {
 // did not type. Precedence is built-in default, then the file, then the command
 // line: a flag that was given always wins, because it is the more recent and
 // more specific statement of intent.
-func applyConfigDefaults(cfg trust.Config, given map[string]bool, respond *string, quarantine, blockExe, netblock, reportOnly *bool, feed *string) {
+func applyConfigDefaults(cfg trust.Config, given map[string]bool, respond *string, quarantine, blockExe, netblock, reportOnly *bool, feed *string, store *string, exclude *[]string) {
 	if cfg.Respond != "" && !given["respond"] {
 		*respond = cfg.Respond
 	}
@@ -2871,6 +2965,14 @@ func applyConfigDefaults(cfg trust.Config, given map[string]bool, respond *strin
 	}
 	if cfg.ReportOnly != nil && !given["report-only"] {
 		*reportOnly = *cfg.ReportOnly
+	}
+	if cfg.QuarantineStore != "" && !given["quarantine-store"] {
+		*store = cfg.QuarantineStore
+	}
+	// No flag overrides this, on purpose: the command line can name a watch root,
+	// but what the agent does not look at comes from the file that is signed.
+	if len(cfg.ExcludePaths) > 0 {
+		*exclude = append(*exclude, cfg.ExcludePaths...)
 	}
 	if cfg.Feed != "" && !given["feed"] {
 		*feed = cfg.Feed
@@ -3052,4 +3154,20 @@ func defendPubkey(file string) (selftestKey, error) {
 		}
 	}
 	return resolveSelftestPubkey(file)
+}
+
+// removeRoot drops a watch root that the operator has also excluded, so the
+// exclusion is enforced where the watch is set up rather than only where an
+// event arrives. A root that is itself inside an excluded tree is dropped whole;
+// a root that only contains one is narrowed to what survives.
+func removeRoot(roots []string, exclude string) []string {
+	clean := filepath.Clean(exclude)
+	kept := make([]string, 0, len(roots))
+	for _, r := range roots {
+		if r == clean || strings.HasPrefix(r, clean+string(filepath.Separator)) {
+			continue
+		}
+		kept = append(kept, r)
+	}
+	return kept
 }

@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 
 	"github.com/s-b-repo/cau/internal/parallel"
+	"github.com/s-b-repo/cau/internal/procscan"
 )
 
 // Caps keep a hostile or very large host bounded. None of them is a security
@@ -82,11 +83,13 @@ type Socket struct {
 	otherOwners     []socketOwner
 	ownersTruncated bool
 	sharedOwner     bool
+	startTicks      uint64
 }
 
 type socketOwner struct {
 	pid                int
 	comm, exe, exeKind string
+	startTicks         uint64
 }
 
 // socketsByHolder gives process-specific analytics the view of each holder.
@@ -100,6 +103,7 @@ func socketsByHolder(socks []Socket) iter.Seq[Socket] {
 			for _, owner := range s.otherOwners {
 				view := s
 				view.PID, view.Comm, view.Exe, view.ExeKind = owner.pid, owner.comm, owner.exe, owner.exeKind
+				view.startTicks = owner.startTicks
 				view.sharedOwner = true
 				if !yield(view) {
 					return
@@ -148,13 +152,14 @@ func (s Socket) wildcard() bool {
 // proc is what one process contributes: its identity and the socket inodes it
 // holds.
 type proc struct {
-	pid     int
-	comm    string
-	exe     string
-	exeKind string
-	netns   string
-	inodes  []string
-	partial bool // some of /proc/<pid> could not be read
+	pid        int
+	comm       string
+	exe        string
+	exeKind    string
+	netns      string
+	inodes     []string
+	partial    bool // some of /proc/<pid> could not be read
+	startTicks uint64
 }
 
 func procRoot(opts Options) string {
@@ -278,6 +283,7 @@ func attribute(s *Socket, holders map[string][]*proc) {
 		}
 		if s.PID == 0 {
 			s.PID, s.Comm, s.Exe, s.ExeKind = p.pid, p.comm, p.exe, p.exeKind
+			s.startTicks = p.startTicks
 			continue
 		}
 		if len(s.SharedWith) >= maxSharedHolders {
@@ -285,7 +291,7 @@ func attribute(s *Socket, holders map[string][]*proc) {
 			break
 		}
 		s.SharedWith = append(s.SharedWith, p.pid)
-		s.otherOwners = append(s.otherOwners, socketOwner{p.pid, p.comm, p.exe, p.exeKind})
+		s.otherOwners = append(s.otherOwners, socketOwner{p.pid, p.comm, p.exe, p.exeKind, p.startTicks})
 	}
 }
 
@@ -389,6 +395,7 @@ func readProcs(root string) ([]proc, int) {
 
 func readProc(root string, pid int) proc {
 	base := filepath.Join(root, strconv.Itoa(pid))
+	start := procscan.ReadStartTicks(base)
 	comm := strings.TrimSpace(readLimit(filepath.Join(base, "comm"), 256))
 	if comm == "" {
 		// Gone, or not ours to read: either way there is nothing to attribute.
@@ -414,6 +421,10 @@ func readProc(root string, pid int) proc {
 	p.inodes = inodes
 	if fdPartial {
 		p.partial = true
+	}
+	p.startTicks = procscan.ReadStartTicks(base)
+	if p.startTicks != start {
+		return proc{} // PID changed while reading the executable or descriptors
 	}
 	return p
 }
@@ -566,16 +577,16 @@ func parseEndpoint(s string) (Endpoint, bool) {
 
 // tmpfsPrefixes are filesystems that do not survive a reboot. A program running
 // from one left nothing behind to find later.
-var tmpfsPrefixes = []string{"/dev/shm/", "/run/shm/", "/tmp/", "/var/tmp/"}
+var tmpfsPrefixes = []string{"/dev/shm/", "/run/shm/"}
 
 // ExeKind names why an executable is not an ordinary file on disk: "memfd" for
-// an anonymous in-memory file, "deleted" for an unlinked inode, "tmpfs" for a
-// path that a reboot erases. It is empty for an ordinary binary.
+// an anonymous in-memory file, "deleted" for an unlinked inode and "tmpfs"
+// for a shared-memory path. It is empty for an ordinary binary.
 func ExeKind(exe string) string {
 	switch {
 	case exe == "":
 		return ""
-	case strings.HasPrefix(exe, "/memfd:"), strings.Contains(exe, "memfd:"):
+	case strings.HasPrefix(exe, "/memfd:"), strings.HasPrefix(exe, "memfd:"):
 		return "memfd"
 	case strings.HasSuffix(exe, " (deleted)"):
 		return "deleted"

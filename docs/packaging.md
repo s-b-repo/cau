@@ -227,15 +227,20 @@ commit is green, and only after the packaging workflow's packages are staged
 into `dist/` — so the signed `SHA256SUMS` covers every asset the release
 offers, and a packaging leg that failed to build fails the release.
 
-1. Update `CHANGELOG.md` and move the entry out of `Unreleased`.
-2. Bump `pkgver` in `packaging/arch/PKGBUILD`, then run `updpkgsums` and
-   `makepkg --printsrcinfo` there.
+1. Move the entry out of `Unreleased` in `CHANGELOG.md`. Put
+   `<!-- release-notes: summary-only -->` on the first line of the release
+   section to publish the changelog link and download verification instructions.
+2. Bump `pkgver` in `packaging/arch/PKGBUILD` and sync `.SRCINFO`. Generate
+   the source archive from the candidate commit with
+   `scripts/source-archive.sh VERSION FILE COMMIT` and pin its SHA-256 in both
+   Arch metadata files. The archive excludes these files, so the pin can be
+   committed without changing the archive.
 3. Bump `debian/changelog` to the same upstream version with a `-1` Debian
    revision; `debian/rules` derives the binary's version from it.
-4. Commit, then `git tag -a vX.Y.Z -m '...'` and `git push origin main --tags`.
-   Cut the tag once, after the tree is final: the `PKGBUILD` checksum is a
-   function of the tag's bytes, so moving a tag invalidates it (this cost a
-   green Debian and Kali a red Arch).
+4. Merge the release PR after its checks pass. Verify the Arch checksum against
+   the archive from the merged commit, then tag that commit with
+   `git tag -a vX.Y.Z COMMIT -m 'CAU EDR vX.Y.Z'` and push that tag with
+   `git push origin refs/tags/vX.Y.Z`.
 5. The release workflow publishes the packages and the source tarball as one
    release: it stages the packaging workflow's artifacts for the commit into
    `dist/` before it signs `SHA256SUMS`, then uploads `dist/` in full. Run

@@ -223,6 +223,10 @@ never act should put `--report-only` on the unit's ExecStart line instead, becau
 the command line wins over the file. Both packages install the configuration
 and the rotation policy as conffiles, so local edits survive an upgrade.
 
+The shipped Linux `cau-defend.service` grants `CAP_NET_RAW` and allows
+`AF_PACKET` for default-on packet capture. Check those settings if a
+custom unit reports unavailable packet coverage. [systemd capture setup](../packaging/systemd/README.md#packet-capture-in-cau-defendservice)
+
 ## Packages
 
 The fastest supported install path. Every package is built, installed and

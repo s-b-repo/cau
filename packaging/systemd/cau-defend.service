@@ -11,7 +11,19 @@
 # To watch before you let it act, add --report-only to ExecStart and read
 # /var/log/cau/defend.jsonl for a while. It still detects, alerts and forwards;
 # it just changes nothing. The same switch lives in /etc/cau/cau.conf as
-# `report-only = true`, which does not need this unit edited. A cau.conf that is
+# `report-only = true`, which does not need this unit edited.
+#
+# The vault needs the same attention. The default is under $HOME, which for this
+# unit — running as root — is /root, and ReadWritePaths below does not include it,
+# so ProtectSystem=strict leaves it read-only and every quarantine fails against
+# the daemon's own sandbox: confirmed incidents, an empty vault, nothing in the
+# log to say why. Set `quarantine-store = /var/lib/cau/quarantine` in
+# /etc/cau/cau.conf, or pass --quarantine-store below; either way re-run
+# `cau selftest --record` so the change is the trusted one. /var/lib/cau is
+# already created for this unit by packaging/cau.tmpfiles and is already in
+# ReadWritePaths.
+#
+# A cau.conf that is
 # broken or refused — wrong owner, group-writable, a line the parser rejects —
 # falls back to the built-in defaults, and those act: the agent keeps defending
 # rather than failing closed. On a host that must never act, put --report-only on
@@ -44,11 +56,10 @@
 #   ExecStart=/usr/bin/cau defend ... --wazuh-url https://wazuh.example:55000 \
 #       --wazuh-user cau-agent --wazuh-password-env WAZUH_PASSWORD
 #   EnvironmentFile=/etc/cau/forward.env      # WAZUH_PASSWORD=..., chmod 0600
-# Forwarding also needs the manager reachable, so widen RestrictAddressFamilies
-# to "AF_UNIX AF_INET AF_INET6" below: as shipped this unit has no network at
-# all, which is right for a report-only agent and wrong for a forwarding one.
+# For forwarding, add AF_INET and AF_INET6 to RestrictAddressFamilies below.
 
-# The network layer reads /proc only, so DETECTION works exactly as shipped.
+# The network layer uses /proc for socket ownership and AF_PACKET for packet
+# metadata. The service grants CAP_NET_RAW for that capture socket.
 # Network RESPONSE needs more: nft and iptables change a ruleset over netlink,
 # which takes both a capability and an address family a tight sandbox would
 # drop. Since --netblock is on by default, this unit grants exactly those two
@@ -115,7 +126,8 @@ StandardError=journal
 # block fails with EPERM on every start, which is the worst of both worlds — the
 # unit claims to block and never does. Drop it, and set `netblock = false` in
 # /etc/cau/cau.conf, if you would rather this agent could not touch the firewall.
-CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_KILL CAP_DAC_OVERRIDE CAP_FOWNER CAP_NET_ADMIN
+# CAP_NET_RAW permits passive metadata collection through Linux AF_PACKET.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_KILL CAP_DAC_OVERRIDE CAP_FOWNER CAP_NET_ADMIN CAP_NET_RAW
 StateDirectory=cau
 LogsDirectory=cau
 UMask=0077
@@ -134,17 +146,9 @@ RestrictNamespaces=true
 RestrictRealtime=true
 RestrictSUIDSGID=true
 LockPersonality=true
-# No network: a report-only agent has nothing to talk to, and this closes the
-# most useful socket an attacker who reached this process could ask for. If you
-# enable the SIEM forwarder (--wazuh-url), replace this with the line below or
-# every delivery fails with EPERM:
-#   RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
-#
-# AF_NETLINK is included because nft and iptables reach the kernel over it, and
-# --netblock is on by default. There is still no AF_INET or AF_INET6 here, so as
-# shipped this agent cannot open a network connection at all: add those two only
-# when you turn the SIEM forwarder on.
-RestrictAddressFamilies=AF_UNIX AF_NETLINK
+# AF_NETLINK serves the firewall and AF_PACKET serves passive NDR. To enable
+# the SIEM forwarder, add AF_INET and AF_INET6 to the allowed families.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_PACKET
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM

@@ -102,7 +102,8 @@
 // count grew looks like growth; disks are matched by the path they were named with; option
 // ROM and WPBT contents are not read, so a same-size replacement of either
 // is invisible; BootNext, a one-shot redirection that updates also use, is
-// not part of the baseline.
+// read and reported but deliberately not part of the baseline, because the
+// updates that use it legitimately would make every baseline stale.
 package bootscan
 
 import (
@@ -360,6 +361,12 @@ func Classes() []Class {
 			"the host revocation list lacks entries present in the supplied reference list"},
 		{"efi.bootorder-dangling", techBootkit, 0,
 			"BootOrder names an entry that does not exist"},
+		{"efi.bootnext-pending", techBootkit, 0,
+			"BootNext redirects the next boot to an entry BootOrder also lists: the one-shot shape updates use (observed, never scored)"},
+		{"efi.bootnext-outside-order", techBootkit, 3,
+			"BootNext redirects the next boot to an entry outside BootOrder: the next boot goes where this host would not choose by itself"},
+		{"efi.bootnext-dangling", techBootkit, 4,
+			"BootNext redirects the next boot to an entry that does not exist: an override pointing nowhere"},
 		{"efi.boot-entry-target-missing", techBootkit, 0,
 			"a boot entry points at a file that is not on the scanned ESP (stale entries are common)"},
 		{"acpi.wpbt-present", techFirmware, scoreWPBT,

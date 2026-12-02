@@ -37,6 +37,73 @@ func classes(r *Result) map[string]Finding {
 	return out
 }
 
+// The hidden-executable class is anchored on location: an executable hiding in
+// a directory that runs code at login. The same dotfile anywhere else is a
+// user's business and never read, so the cases carry both halves.
+func TestHiddenExecutableIsAnchoredOnTheAutostartLocation(t *testing.T) {
+	elf := "\x7fELF\x02\x01\x01\x00" + "padding past the magic"
+	cases := []struct {
+		name, path, body string
+		mode             os.FileMode
+		want             string
+	}{
+		{"hidden exec bit", "etc/xdg/autostart/.update", "#!/bin/sh\nid\n", 0o755, "persist.hidden-executable"},
+		{"hidden ELF no bit", "etc/xdg/autostart/.svc", elf, 0o644, "persist.hidden-executable"},
+		{"hidden PE", "etc/xdg/autostart/.mz", "MZ\x90\x00", 0o644, "persist.hidden-executable"},
+		{"hidden dotfile", "etc/xdg/autostart/.notes", "reminder: buy milk\n", 0o644, ""},
+		{"hidden desktop entry", "etc/xdg/autostart/.quiet.desktop", "[Desktop Entry]\nExec=/tmp/u\n", 0o644, ""},
+		{"user autostart", "home/alice/.config/autostart/.daemon", elf, 0o600, "persist.hidden-executable"},
+		{"outside any autostart dir", "var/tmp/.update", elf, 0o755, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := tree(t, map[string]string{"etc/passwd": passwd, tc.path: tc.body})
+			p := filepath.Join(root, tc.path)
+			if err := os.Chmod(p, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			r := Scan(Options{Root: root})
+			got := ""
+			for _, f := range r.Findings {
+				// Findings carry root-relative paths with a leading slash.
+				if f.Path == "/"+tc.path && f.Class == "persist.hidden-executable" {
+					got = f.Class
+					if f.Technique != "T1564.001" {
+						t.Errorf("%s: technique %q, want T1564.001", f.Class, f.Technique)
+					}
+					if f.Evidence == "" {
+						t.Errorf("%s: no evidence line naming how it proved executable", f.Class)
+					}
+				}
+			}
+			if got != tc.want {
+				t.Errorf("%s: hidden-executable = %q, want %q", tc.path, got, tc.want)
+			}
+		})
+	}
+}
+
+// A link at an autostart path is judged by where it points and never opened, so
+// a hidden symlink cannot steer the check into reading something outside the
+// audited root.
+func TestAHiddenSymlinkIsNotOpened(t *testing.T) {
+	root := tree(t, map[string]string{"etc/passwd": passwd})
+	if err := os.MkdirAll(filepath.Join(root, "etc/xdg/autostart"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), ".update")
+	if err := os.WriteFile(outside, []byte("\x7fELF\x02\x01\x01\x00payload"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "etc/xdg/autostart/.update")); err != nil {
+		t.Fatal(err)
+	}
+	r := Scan(Options{Root: root})
+	if _, ok := classes(r)["persist.hidden-executable"]; ok {
+		t.Error("a hidden symlink was opened and flagged: the link is the judgement, not its target")
+	}
+}
+
 func TestDetectsEachFoothold(t *testing.T) {
 	cases := []struct {
 		name, path, body, class string

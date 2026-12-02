@@ -27,13 +27,13 @@ its size and never looks clean by accident.
 
 ## The runtime planes and the correlator
 
-The pipeline above is the file plane. Three more planes read the host as it
-runs, and none of them reads a file's contents to do it:
+Runtime collectors combine kernel state, host configuration, and external
+telemetry into incidents.
 
 ```
   /proc/<pid>/{exe,comm,maps,fd,environ}  ──► internal/procscan ──┐
   /proc/<pid>/net/{tcp,udp}, /proc/net/{arp,route},               │
-  /etc/{resolv.conf,hosts}                ──► internal/netscan  ──┤
+  /etc/{resolv.conf,hosts}, AF_PACKET     ──► internal/netscan  ──┤
   cron, systemd, PAM, keys, SUID, preload ──► internal/persist  ──┼─► internal/correlate ─► incidents
   cau-kernel exec-guard event log         ──► kernel signals    ──┤      (joins on host-scoped
   planted decoys                          ──► internal/canary   ──┤       files and PIDs, and on
@@ -47,7 +47,7 @@ runs, and none of them reads a file's contents to do it:
 `internal/correlate` is a pure function of its input, which is what makes the
 response policy reviewable: `Confirmed` decides what a machine may act on and
 `PlanFor` decides what that action is, both testable without a host or an
-attack. Two properties the planes depend on:
+attack.
 
 - **Link keys are host-scoped.** Two machines each with a `/tmp/payload` and a
   PID 900 are two artefacts. The peer address is the one key that joins across
@@ -55,6 +55,10 @@ attack. Two properties the planes depend on:
 - **Only local signals direct a response.** A signal carrying a host name
   corroborates an incident and is never acted on, because its PID and its paths
   belong to another machine.
+- **Packet findings stand on their own.** The correlator reports Linux scan and
+  flood advisories independently of other signals. An address seen on the wire
+  can be spoofed, so the advisory contributes no authority to a response.
+  [Packet detections](network.md#packet-detections)
 
 ## Verdict tiers
 
@@ -110,7 +114,8 @@ scanner/fusion/        the fusion lattice (weighted sum + attack-path chaining)
 internal/procscan/     read-only live process-table scan (cau ps)
 internal/netscan/      read-only network-plane scan: socket tables per network
                        namespace attributed to processes and executables,
-                       resolver and neighbour state, beaconing over samples (cau net)
+                       resolver and neighbour state, beaconing over samples,
+                       and passive Linux packet metadata (cau net)
 internal/netblock/     reversible, expiring kernel drop rules in cau's own
                        nftables table or iptables chains (cau net block)
 internal/correlate/    joins every layer's signals into incidents and decides

@@ -87,6 +87,27 @@ content before the service starts. The leading `-` on that line is deliberate:
 tampering is reported, and never stops the defence. See
 [Anti-Tamper](../../wiki/Anti-Tamper.md).
 
+## Packet capture in cau-defend.service
+
+On Linux, `cau-defend.service` collects packet metadata on supported Ethernet
+interfaces in its network namespace. Its capability bounding set includes
+`CAP_NET_RAW` and its allowed address families include `AF_PACKET`. A
+custom unit must grant the capability and permit the address family.
+`--report-only` keeps collection enabled. Add `--packet-interface eth0` to `ExecStart` to select
+an interface or `--packet-interface off` to use socket snapshots only.
+
+Inspect capture state and the readiness backend in the journal.
+
+```sh
+journalctl -u cau-defend.service -g 'network packet sensor'
+```
+
+An `active` status shows which backend is in use. When io_uring cannot be
+used, epoll can provide active capture. A `partial` status indicates a
+coverage gap, such as packet or alert drops. An `unavailable` status means
+the packet sensor failed. Socket checks continue in both cases.
+[Network sensor coverage](../../docs/network.md#socket-attribution-and-packet-visibility)
+
 ## 3. Signed updates on a timer (opt-in)
 
 `cau-update.service` + `cau-update.timer` keep the signature database current

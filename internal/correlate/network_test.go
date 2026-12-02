@@ -117,3 +117,45 @@ func TestFingerprintChangesWhenAPeerIsAdded(t *testing.T) {
 		t.Error("learning which peer a process is talking to is new evidence and must raise the incident again")
 	}
 }
+
+func TestBlockRequiresEvidenceForThePeer(t *testing.T) {
+	incidents := Build([]Signal{
+		{Layer: LayerNetwork, Class: "fileless", PID: 900, StartTicks: 10, Live: true, Peers: []string{"203.0.113.9"}},
+		{Layer: LayerNetwork, Class: "port", PID: 900, StartTicks: 10, Peers: []string{"203.0.113.10"}},
+	})
+	if len(incidents) != 1 {
+		t.Fatalf("expected one incident for the process: %+v", incidents)
+	}
+	if got := PlanFor(incidents[0]).Block; !slices.Equal(got, []string{"203.0.113.9"}) {
+		t.Fatalf("blocked peers = %v", got)
+	}
+}
+
+func TestCanonicalPeerCorroboratesAcrossAddressFormats(t *testing.T) {
+	incidents := Build([]Signal{
+		{Layer: LayerNetwork, Class: "port", Peers: []string{"2001:db8::a"}},
+		{Layer: LayerExternal, Class: "ids", Host: "firewall", Score: 7, Peers: []string{" 2001:0DB8:0:0:0:0:0:000A "}},
+	})
+	if len(incidents) != 1 || !incidents[0].Confirmed {
+		t.Fatalf("address forms did not corroborate: %+v", incidents)
+	}
+	plan := PlanFor(incidents[0])
+	if !slices.Equal(plan.Block, []string{"2001:db8::a"}) || len(plan.Stop) != 0 {
+		t.Fatalf("plan = %+v", plan)
+	}
+}
+
+func TestReusedPIDDoesNotCombineProcessAndNetworkEvidence(t *testing.T) {
+	incidents := Build([]Signal{
+		{Layer: LayerProcess, Class: "argv", PID: 900, StartTicks: 10},
+		{Layer: LayerNetwork, Class: "port", PID: 900, StartTicks: 20, Peers: []string{"203.0.113.9"}},
+	})
+	if len(incidents) != 2 || incidents[0].ID == incidents[1].ID {
+		t.Fatalf("distinct holders of the same PID were merged: %+v", incidents)
+	}
+	for _, inc := range incidents {
+		if inc.Confirmed {
+			t.Fatalf("PID reuse provided corroboration: %+v", inc)
+		}
+	}
+}
