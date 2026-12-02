@@ -54,8 +54,9 @@ gh variable set CAU_RELEASE_PUBLIC_KEY --env release < "$CAU_SIGN_DIR/cau-releas
 
 The source-archive script checks selected source paths against the public
 repository layout before writing the archive. Release staging checks Debian,
-Kali and Arch package member paths against the neutral install list before
-copying the validated packages into `dist/`. Update these checks when an
+Kali and Arch package member paths against the public install list before
+copying the validated packages into `dist/`. The packaging workflow runs
+the same staging check against its built artifacts. Update these checks when an
 authorized public source area or installed path changes. `make pipeline-check`
 exercises both checks offline with harmless fixtures. It uses Python 3,
 `dpkg-deb` and zstd in addition to the ordinary shell tools.

@@ -16,6 +16,7 @@ SYSTEMD_UNITS = {
 }
 PUBLIC_PAYLOAD = BASE_BINARIES | {
     "etc/cau/cau.conf", "etc/logrotate.d/cau", "usr/lib/sysusers.d/cau.conf",
+    "usr/lib/tmpfiles.d/cau.conf",
     "usr/share/bash-completion/completions/cau", "usr/share/fish/vendor_completions.d/cau.fish",
     "usr/share/zsh/site-functions/_cau", "usr/share/licenses/cau/LICENSE",
     "usr/share/lintian/overrides/cau", "usr/share/cau/rules/rule_list.yar",

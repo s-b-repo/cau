@@ -182,27 +182,30 @@ jobs:
       # whatever main is, and the gates that ran against main are the ones that
       # apply. Saying so is better than waiting for a run that will never
       # exist.
-      - name: Wait for the CI gates of this commit
+      - name: Wait for the CI and packaging gates of this ref
         if: github.event_name != 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          run_id=""
-          for _ in $(seq 1 24); do
-            run_id=$(bash scripts/find-release-run.sh ci.yml "$GITHUB_SHA" "$GITHUB_REF_NAME")
-            [ -n "$run_id" ] && break
-            sleep 15
+          workflows=(ci.yml)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            workflows+=(package.yml)
+          fi
+          for workflow in "${workflows[@]}"; do
+            run_id=""
+            for _ in $(seq 1 24); do
+              run_id=$(bash scripts/find-release-run.sh "$workflow" "$GITHUB_SHA" "$GITHUB_REF_NAME")
+              [ -n "$run_id" ] && break
+              sleep 15
+            done
+            if [ -z "$run_id" ]; then
+              echo "::error::no $workflow run for $GITHUB_REF_NAME at $GITHUB_SHA"
+              exit 1
+            fi
+            echo "waiting for $workflow run $run_id"
+            gh run watch "$run_id" --exit-status --interval 30
           done
-          if [ -z "$run_id" ]; then
-            echo "::error::no CI run for $GITHUB_SHA: the gates have not run against this commit"
-            exit 1
-          fi
-          echo "waiting for the CI run $run_id to finish"
-          if ! gh run watch "$run_id" --exit-status --interval 30; then
-            echo "::error::the CI run $run_id did not succeed: the gates are not green for this commit"
-            exit 1
-          fi
 
   native:
     name: build and test native desktop release archives

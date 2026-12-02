@@ -1,6 +1,6 @@
 pkgbase = cau
 	pkgdesc = transparent open-source malware detection engine: explained verdicts, labeled classes, ATT&CK techniques
-	pkgver = 0.5.1
+	pkgver = 0.5.2
 	pkgrel = 1
 	url = https://github.com/s-b-repo/cau
 	arch = x86_64
@@ -21,7 +21,7 @@ pkgbase = cau
 	provides = cau-edr
 	backup = etc/logrotate.d/cau
 	backup = etc/cau/cau.conf
-	source = https://github.com/s-b-repo/cau/releases/download/v0.5.1/cau-0.5.1.tar.gz
-	sha256sums = 5398921ca2f6351ea014ab89ef640dbe69ef7281951cec864efe9ae5e5f309b5
+	source = https://github.com/s-b-repo/cau/releases/download/v0.5.2/cau-0.5.2.tar.gz
+	sha256sums = 83e2fe4d289e71057b980a7419f51f7e9398cfdd1bae5efeb2f76ed9b18ebe3b
 
 pkgname = cau
