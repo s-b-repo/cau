@@ -83,6 +83,149 @@ func TestCLISelftestSignedDefeatsRerecord(t *testing.T) {
 	}
 }
 
+// The kernel guard is the one component this engine cannot watch from inside
+// itself: replacing cau-kernel's loader or its eBPF objects makes every
+// kernel-level response — the exec freeze, the kill guard, the per-inode
+// block — answer to whoever installed the replacement. The baseline has to
+// name it, and a drifted object is tamper like any other resource.
+func TestCLISelftestCoversTheKernelGuard(t *testing.T) {
+	work := t.TempDir()
+	db := filepath.Join(work, "hashes.txt")
+	if err := os.WriteFile(db, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(work, "cau-kernel")
+	if err := os.WriteFile(bin, []byte("loader\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(work, "objects")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	obj := filepath.Join(dir, "lsm_guard.bpf.o")
+	if err := os.WriteFile(obj, []byte("guard\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "lsm_killguard.bpf.o"), []byte("killguard\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := filepath.Join(work, "integrity.json")
+
+	record := []string{"selftest", "--record", "--db", db, "--manifest", m, "--kernel-guard-bin", bin, "--kernel-guard-dir", dir}
+	if code, _, e := runCLI(t, record...); code != report.ExitOK {
+		t.Fatalf("record: code=%d err=%s", code, e)
+	}
+
+	// Both guard entries are in the manifest, so the daemon's periodic verify
+	// covers them without being told again.
+	data, err := os.ReadFile(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Entries []struct {
+			Name string `json:"name"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	named := map[string]bool{}
+	for _, e := range doc.Entries {
+		named[e.Name] = true
+	}
+	for _, want := range []string{"kernel-guard-bin", "kernel-guard-dir"} {
+		if !named[want] {
+			t.Errorf("baseline has no %q entry; entries: %v", want, named)
+		}
+	}
+
+	// Clean.
+	if code, _, _ := runCLI(t, "selftest", "--db", db, "--manifest", m, "--kernel-guard-bin", bin, "--kernel-guard-dir", dir); code != report.ExitOK {
+		t.Errorf("verify clean: code=%d", code)
+	}
+
+	// A swapped eBPF object is tamper, and it says which resource drifted.
+	if err := os.WriteFile(obj, []byte("replacement\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut := runCLI(t, "selftest", "--db", db, "--manifest", m, "--kernel-guard-bin", bin, "--kernel-guard-dir", dir)
+	if code != report.ExitThreat {
+		t.Errorf("swapped eBPF object: code=%d, want %d", code, report.ExitThreat)
+	}
+	if !strings.Contains(errOut, "kernel-guard-dir") {
+		t.Errorf("the drift must name the guard objects: %q", errOut)
+	}
+
+	// A missing object is drift too: an attacker who deletes the killguard
+	// object disables that guard without replacing anything.
+	if err := os.Remove(obj); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut = runCLI(t, "selftest", "--db", db, "--manifest", m, "--kernel-guard-bin", bin, "--kernel-guard-dir", dir)
+	if code != report.ExitThreat {
+		t.Errorf("deleted eBPF object: code=%d, want %d", code, report.ExitThreat)
+	}
+	if !strings.Contains(errOut, "kernel-guard-dir") {
+		t.Errorf("the drift must name the guard objects: %q", errOut)
+	}
+
+	// The loader itself: put the objects back, swap the binary.
+	if err := os.WriteFile(obj, []byte("guard\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("replacement loader\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut = runCLI(t, "selftest", "--db", db, "--manifest", m, "--kernel-guard-bin", bin, "--kernel-guard-dir", dir)
+	if code != report.ExitThreat {
+		t.Errorf("swapped guard binary: code=%d, want %d", code, report.ExitThreat)
+	}
+	if !strings.Contains(errOut, "kernel-guard-bin") {
+		t.Errorf("the drift must name the guard binary: %q", errOut)
+	}
+}
+
+// A host with no kernel guard must baseline cleanly: the resource is skipped,
+// not failed, so one default command works whether or not the sibling
+// project's install is present.
+func TestCLISelftestKernelGuardAbsentIsSkipped(t *testing.T) {
+	// Point discovery at nothing: a host with no guard install must baseline
+	// cleanly, and the candidates are swapped rather than assumed absent
+	// because this host — the one the suite runs on — has a real guard.
+	oldBin, oldDir := kernelGuardBinPaths, kernelGuardDirPaths
+	kernelGuardBinPaths = []string{"/no/such/cau-kernel"}
+	kernelGuardDirPaths = []string{"/no/such/cau-kernel-objects"}
+	t.Cleanup(func() { kernelGuardBinPaths, kernelGuardDirPaths = oldBin, oldDir })
+
+	work := t.TempDir()
+	db := filepath.Join(work, "hashes.txt")
+	if err := os.WriteFile(db, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := filepath.Join(work, "integrity.json")
+	if code, _, e := runCLI(t, "selftest", "--record", "--db", db, "--manifest", m); code != report.ExitOK {
+		t.Fatalf("record on a host with no guard: code=%d err=%s", code, e)
+	}
+	data, err := os.ReadFile(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Entries []struct {
+			Name string `json:"name"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range doc.Entries {
+		if strings.HasPrefix(e.Name, "kernel-guard") {
+			t.Errorf("an absent guard was recorded: %q", e.Name)
+		}
+	}
+}
+
 func TestCLISelftestMissingManifest(t *testing.T) {
 	work := t.TempDir()
 	db := filepath.Join(work, "hashes.txt")

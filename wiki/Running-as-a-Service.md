@@ -13,14 +13,16 @@ sudo cau defend --report-only         # the same, changing nothing: start here
 sudo cau defend --siem 10.0.0.5       # stream every incident to a SIEM
 ```
 
-Install it with the `cau-defend.service` unit. A confirmed incident has its process
-frozen, its file moved to the vault, and the kernel and firewall blocks armed where
-the host can do them. What counts as confirmed is live host state, two independent
-layers agreeing, or known-bad content, never one layer's opinion, and every default
-action is reversible. `/etc/cau/cau.conf` holds the settings, and a flag on the
-command line wins over the file. Set `report-only = true` there to watch a host first.
-`sudo make install-logrotate` installs the rotation policy for its log, which both
-packages include.
+Install it with the `cau-defend.service` unit, which ships in `packaging/systemd/`
+and is installed by the packages or by `sudo make install-systemd`. Add
+`sudo make install-config` for `/etc/cau/cau.conf` and
+`sudo make install-logrotate` for the rotation policy for its log — both packages
+include those two. A confirmed incident has its process frozen, its file moved to
+the vault, and the kernel and firewall blocks armed where the host can do them.
+What counts as confirmed is live host state, two independent layers agreeing, or
+known-bad content, never one layer's opinion, and every default action is
+reversible. `/etc/cau/cau.conf` holds the settings, and a flag on the command line
+wins over the file. Set `report-only = true` there to watch a host first.
 
 On Linux the shipped `cau-defend.service` enables passive packet capture
 with `CAP_NET_RAW` and `AF_PACKET`. It also collects in report-only mode.
@@ -83,25 +85,55 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now cau-scan.timer
 ```
 
-The units run as the unprivileged `cau` user (not root): full-filesystem
-scanning needs only `CAP_DAC_READ_SEARCH`, granted narrowly, and systemd creates
-`/var/lib/cau` + `/var/log/cau` for it. They run `cau selftest` as an
-`ExecStartPre` so a tampered-with detection set is caught before each scan, and
-apply a locked-down sandbox (`ProtectProc=invisible`, read-only system, a
-`@system-service` syscall filter) — see [Anti-Tamper](Anti-Tamper). For an
-always-on process with crash/hang auto-recovery instead of a timer, use
-`cau-daemon.service` (`Type=notify`, `WatchdogSec`, `Restart=always`).
+The two scanning units (`cau-scan.service`, `cau-daemon.service`) run as the
+unprivileged `cau` user, not root: full-filesystem scanning needs only
+`CAP_DAC_READ_SEARCH`, granted narrowly, and systemd creates `/var/lib/cau` +
+`/var/log/cau` for it. `cau-defend.service` runs as root, because responding means
+signalling a confirmed process, moving its file into the vault and reading any
+process's `/proc` entries. All three run `cau selftest` as an `ExecStartPre` so a
+tampered-with detection set is caught before each scan, and all three apply a
+locked-down sandbox — read-only system, a `@system-service` syscall filter, and
+`ProtectProc=invisible` on the scanning units — see
+[Anti-Tamper](Anti-Tamper). For an always-on process with crash/hang
+auto-recovery instead of a timer, use `cau-daemon.service` (`Type=notify`,
+`WatchdogSec=60s`, `Restart=always`).
+
+`cau-defend.service` carries `CAP_BPF` + `CAP_SYS_ADMIN` and allows `bpf(2)`
+through its syscall filter for one reason: on a host with the `cau-kernel` guard
+installed, `--block-exe` drives `cau-kernel enforce status|block`, which opens
+the pinned objects under `/sys/fs/bpf/cau-kernel` (mode 0700) and updates the
+pinned inode blocklist — both capability-checked, and `bpf(2)` is not in
+`@system-service`. Without those two lines the daemon quietly answers
+`block-exe=false` (or the guard CLI dies on SIGSYS) and every confirmed file is
+answered with quarantine alone while the guard sits armed and unused. If you run
+the agent somewhere it must never touch the kernel guard, drop the guard
+install and set `block-exe = false` in `/etc/cau/cau.conf` instead of removing
+the capabilities: `enforce status` then reports the guard as absent, which is
+the state the code already handles.
 
 A host that must never act should carry `--report-only` on the `ExecStart` line of
 `cau-defend.service` rather than relying on `report-only = true` in
 `/etc/cau/cau.conf` alone: a cau.conf that is missing, refused or unparseable
 leaves the agent on its built-in defaults, and those act.
 
+### Signed signature updates on a timer (opt-in)
+
+`cau-update.service` + `cau-update.timer`, installed by the same target and never
+enabled for you, run `cau verify-self` against the signed release `SHA256SUMS` and
+then `cau update` for the signature database. Install `/etc/cau/release-pubkey.hex`,
+set the release URL and the installed binary's release name with
+`systemctl edit cau-update.service`, then `systemctl enable --now
+cau-update.timer`. See
+[Updates and Self-Verification](Updates-and-Self-Verification).
+
 ## Windows / macOS
 
-The same `cau scan --interval <dur>` runs everywhere:
+The same `cau scan --interval <dur>` runs everywhere, and both desktop platforms
+also have a first-party package that registers a **report-only** service: the
+Windows MSI installs `CauDefend`, the macOS `.pkg` installs the `org.cau.defend`
+launchd job. Otherwise:
 
-- **Windows:** wrap it with [NSSM](https://nssm.cc/) or `sc.exe create`, or run a
-  one-shot `cau scan` from Task Scheduler.
+- **Windows:** wrap the `--interval` daemon with [NSSM](https://nssm.cc/) or
+  `sc.exe create`, or run a one-shot `cau scan` from Task Scheduler.
 - **macOS:** a `launchd` plist with `StartInterval`, or the `--interval` daemon
   with `KeepAlive`.

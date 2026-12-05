@@ -5,6 +5,53 @@ All notable changes to CAU EDR. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The kernel guard is baselined, so tampering with it is tamper like any
+  other resource.** `cau-kernel`'s loader and its eBPF objects were the one
+  components whose replacement this engine could not notice: a swapped
+  `cau-kernel` or `lsm_killguard.bpf.o` still attaches and still logs, and
+  every kernel-level response (`cau ps --block-exe`, the exec freeze, the kill
+  guard) then answers to whoever wrote the replacement. `cau selftest --record`
+  now digests the guard binary and the objects directory (auto-discovered at the
+  standard install locations, skipped on a host with no guard, overridable with
+  `--kernel-guard-bin` / `--kernel-guard-dir`), the objects reduce to one
+  canonical digest so any add / remove / edit / rename changes it, and
+  `cau defend`'s selftest layer verifies the recorded entries on its cadence
+  with a drift raising `defend.selftest.drift.kernel-guard-*`.
+
+### Fixed
+
+- **`--block-exe` now survives the shipped systemd sandbox.** On a host with the
+  `cau-kernel` guard resident, the daemon drives `cau-kernel enforce status|block`
+  to refuse a confirmed executable — but `cau-defend.service`'s capability
+  bounding set carried no `CAP_BPF` and its `@system-service` syscall filter does
+  not carry `bpf(2)`, so both the capability check and the call itself failed.
+  Measured on a guarded host: the daemon reported `block-exe=false` (or the guard
+  CLI died on SIGSYS, signal 31, with nothing to log) and answered every
+  confirmed file with quarantine alone, with the guard armed and unused. The
+  unit now carries `CAP_BPF` + `CAP_SYS_ADMIN` and allows `bpf(2)`, with the
+  measurement recorded in the comment beside them; nothing else in the sandbox
+  changed.
+- **A watched root that is deleted and recreated is no longer a permanent
+  real-time blind spot.** inotify takes a watch away with no ceremony when its
+  directory is deleted, moved away or unmounted, and nothing announces a root
+  coming back — its parent is outside every watch — so a re-created `/tmp` or
+  `/dev/shm` was watched by nothing from then on, covered only by the file
+  sweep. The watcher now remembers the paths it lost (`Lost()`), re-watches the
+  ones that return (`Heal()`, replaying the files that landed while nothing was
+  watching into the scan queue), and `cau defend` rides the heal on its sweep
+  cadence. A path that never comes back stays counted and is logged once, so
+  the host says out loud that it is thinner than its sweep pretends.
+- **The key-on-host warning no longer fires for the operator's pinned public
+  key.** The scan for signing keys left beside a baseline cannot tell a 32-byte
+  seed from a 32-byte public key by bytes alone, so `--selftest-pubkey
+  /etc/cau/selftest.pub` — a file every signed install is *supposed* to keep on
+  the host, because the agent reads it every cycle — was reported as "a signing
+  key is on this host", which is the warning about the opposite mistake. The
+  pinned key's resolved path is now dropped before the warning is raised, so it
+  lands on the day a private key really is left beside its baseline.
+
 ## [0.5.2] - 2026-12-02
 
 <!-- release-notes: summary-only -->
@@ -33,8 +80,8 @@ workflow waits for the tagged commit’s CI checks and package staging validatio
   stamp from two changes tmpfs stamps into the same kernel jiffy (it now waits
   past the racy window the daemon already uses for exactly that case). The
   engine behaviour is unchanged in both; the claims were unprovable as
-  written. `make ci` is green end to end, and `make fuzz` ran all sixteen
-  parser targets with no crashers.
+  written. `make ci` is green end to end, and `make fuzz` hunted all 38
+  fuzz targets in the tree with no crashers.
 
 ### Added
 

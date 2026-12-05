@@ -85,6 +85,17 @@ func (w *nativeWatch) Dirs() int { return len(w.roots) }
 
 func (w *nativeWatch) Truncated() bool { return w.truncated.Load() }
 
+// Lost is always zero. These platforms recover a lost subscription in place:
+// Windows resubmits the directory request and reports an overflow, macOS repays
+// a root change with an overflow of its own, so there is no path left for a
+// caller to re-arm — the Linux watcher is the one that forgets a root.
+func (w *nativeWatch) Lost() int { return 0 }
+
+// Heal never re-watches anything here, for the same reason Lost is zero: the
+// subscription either reports its own loss as an overflow, which the consumer
+// answers with a sweep, or it does not.
+func (w *nativeWatch) Heal(func(Event)) []string { return nil }
+
 func (w *nativeWatch) Run(fn func(Event)) error {
 	for {
 		select {

@@ -10,7 +10,7 @@ Record a baseline on a known-good install, then verify it (e.g. from a timer, or
 as the `ExecStartPre` the shipped systemd units already use):
 
 ```sh
-cau selftest --record                      # baseline: signatures, rules, fuzzy DB, feed, config, binary
+cau selftest --record                      # baseline: signatures, rules, fuzzy DB, feed, config, binary, canary manifest
 cau selftest                               # verify; drift → exit 1, names the resource
 ```
 
@@ -24,6 +24,12 @@ cau selftest --record --sign-key priv.hex
 cau selftest --pubkey pub.hex              # fail-closed on a bad/missing signature
 ```
 
+Pinning that key into the binary at build time closes the last downgrade:
+`make build SELFTEST_PUBKEY=$(cat pub.hex)`. With no key pinned, "no key
+configured" and "this baseline is unsigned" look the same, so an attacker who
+rewrites the content can also replace the signed baseline with an unsigned one of
+their own. With a key linked in, a signature is expected and that swap fails.
+
 `cau selftest --record` also pins the SIEM address and its CA bundle in the baseline,
 so editing `cau.conf` can no longer redirect or silence the incident stream.
 `cau defend` checks everything it reads twice: how the file sits on disk, and against
@@ -32,6 +38,29 @@ refused while the last trustworthy value stays live, and drift raises a confirme
 incident. A failed check never stops the agent, because that would be a one-file off
 switch. A signing key left on the host is reported, since it reduces a signed baseline
 to an unsigned one.
+
+## The kernel guard itself — `cau selftest` with `--kernel-guard-bin`
+
+The BPF-LSM guards in the sibling `cau-kernel` project are the strongest
+response this stack has, and the one place tampering hides best: replace
+`cau-kernel`'s loader or swap an eBPF object and the guard still attaches,
+still logs, and simply refuses the wrong things — `cau ps --block-exe` would
+answer to whoever installed the replacement. Nothing inside this repository
+can see that, so the baseline has to name it by hand:
+
+```sh
+cau selftest --record --sign-key priv.hex   # digests the guard as well
+cau selftest                                # a swapped object is a TAMPER line
+```
+
+`--kernel-guard-bin` and `--kernel-guard-dir` are auto-discovered at the
+standard install locations and skipped on a host with no guard. The daemon
+verifies the recorded entries on its selftest cadence and a drift raises the
+same `defend.selftest.drift.*` tamper incident any other drifted resource
+does. This is the honest boundary again: an attacker who can replace the
+guard can also replace the pinned binary that checks it, which is what
+`cau verify-self`, the signed update channel and the kernel-level kill guard
+are for — each one raises the cost rather than ending it.
 
 ## The binary itself — `cau verify-self`
 
@@ -103,8 +132,9 @@ the defence. See [Running as a Service](Running-as-a-Service).
 - The quarantine vault is sealed with the SHA-256 of both the original and the
   stored bytes; `cau quarantine verify` exits 1 on any tampering, and restore
   refuses to write wrong bytes back to the live path.
-- `cau update` installs nothing whose Ed25519 signature does not verify, and refuses a
-  bundle older than the one installed.
+- `cau update` installs nothing whose release signature does not verify (Ed25519,
+  or both halves of a hybrid Ed25519 + post-quantum key), and refuses a bundle
+  older than the one installed.
 - Index updates hold a file lock, because the daemon and the CLI share the vault, and
   an entry is the only key to its blob.
 - Both write atomically and `fsync` before rename, so a crash cannot leave a

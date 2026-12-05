@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -30,6 +31,12 @@ const maxPendingCreates = 4096
 // growing goroutines without limit.
 const maxWalks = 8
 
+// maxLost bounds the paths whose watch the kernel took away and that have not
+// come back. A host that deletes directories faster than they return would
+// otherwise grow the set without limit; past it the gap is recorded once as
+// incomplete coverage and the sweep is what covers the rest.
+const maxLost = 4096
+
 // Watcher reports changed files under its roots. Symlinks are not followed: a
 // root-run watcher must not be steered into another tree by a link someone
 // dropped in /tmp.
@@ -43,6 +50,8 @@ type Watcher struct {
 	dirs      map[int32]string
 	truncated bool
 	creating  map[string]*time.Timer // new names waiting for a close
+	roots     map[string]bool        // the trees New was asked to watch
+	lost      map[string]bool        // watched paths whose watch is gone
 	stopped   bool
 }
 
@@ -59,8 +68,14 @@ func New(roots []string, maxDirs int) (*Watcher, error) {
 	// A non-blocking descriptor in an os.File goes through the runtime poller,
 	// so Close unblocks a pending Read.
 	w := &Watcher{f: os.NewFile(uintptr(fd), "inotify"), maxDirs: maxDirs, dirs: map[int32]string{},
-		walks: make(chan struct{}, maxWalks), creating: map[string]*time.Timer{}}
+		walks: make(chan struct{}, maxWalks), creating: map[string]*time.Timer{},
+		roots: map[string]bool{}, lost: map[string]bool{}}
 	for _, r := range roots {
+		// The root is remembered before it is watched: a watch the kernel
+		// later takes away is only a permanent blind spot when it was a root,
+		// because everything below a re-created root is otherwise announced by
+		// the parent that still has a watch.
+		w.roots[r] = true
 		w.addTree(r, nil, nil)
 	}
 	return w, nil
@@ -144,6 +159,10 @@ func (w *Watcher) addTree(root string, found func(string), incomplete func()) {
 			return nil
 		}
 		w.dirs[int32(wd)] = p
+		// A watch that is in place again is not a path the kernel took away:
+		// this is the same bookkeeping Heal relies on, whether the re-watch
+		// came from a creation under a watched parent or from Heal itself.
+		delete(w.lost, p)
 		return nil
 	})
 	if err != nil {
@@ -186,6 +205,14 @@ func (w *Watcher) handle(ev *syscall.InotifyEvent, name string, fn func(Event)) 
 	dir, ok := w.dirs[ev.Wd]
 	if ev.Mask&syscall.IN_IGNORED != 0 {
 		delete(w.dirs, ev.Wd)
+		// The kernel took this watch away: the directory was deleted, moved
+		// out from under it, or its filesystem was unmounted. Nothing below it
+		// produces events again until it is re-armed, so the path is remembered
+		// for Heal. When it was a root the gap is recorded here, because a
+		// host whose watched root vanished is blind there rather than thin:
+		// a re-created root is announced by nobody, since its parent is
+		// outside every watch.
+		w.markLostLocked(dir)
 	}
 	w.mu.Unlock()
 	if !ok || name == "" {
@@ -264,6 +291,87 @@ func (w *Watcher) cancelClose(p string) {
 		t.Stop()
 		delete(w.creating, p)
 	}
+}
+
+// markLostLocked records a path whose watch is gone. It runs with the mutex
+// held, which handle already holds.
+func (w *Watcher) markLostLocked(dir string) {
+	if dir == "" || w.stopped {
+		return
+	}
+	if len(w.lost) < maxLost {
+		w.lost[dir] = true
+	} else {
+		// Past the bound the set is no longer the record of the gap; the gap
+		// is the point, so it is marked and the sweep is what covers the rest.
+		w.truncated = true
+	}
+	if w.roots[dir] {
+		// A root the kernel no longer watches has no parent inside any watch
+		// to recreate it, so the fallback to sweeps is not a nicety here.
+		w.truncated = true
+	}
+}
+
+// Lost reports how many watched paths have no watch: the kernel took them away
+// and Heal has not brought them back. A directory moved away or a filesystem
+// unmounted never comes back, so the count is what says the host is thinner
+// than its sweep suggests rather than the sweep pretending nothing happened.
+func (w *Watcher) Lost() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.lost)
+}
+
+// Heal re-watches every path whose watch the kernel took away that has come
+// back as a directory, and fn receives the files the re-walk finds, so a
+// directory deleted and recreated with content already in it is not reported as
+// covered when nothing under it ever was. It returns the paths it brought back.
+//
+// It is safe to call while Run reads: placing a watch already happens on more
+// than one goroutine. A consumer calls it from its periodic sweep — the same
+// cadence a deleted root would otherwise wait for anyway.
+func (w *Watcher) Heal(fn func(Event)) []string {
+	w.mu.Lock()
+	pending := make([]string, 0, len(w.lost))
+	for p := range w.lost {
+		pending = append(pending, p)
+	}
+	w.mu.Unlock()
+	// A stable order: a re-armed tree is reported the same way every time, so
+	// two hosts with the same history log the same thing.
+	sort.Strings(pending)
+	var healed, found []string
+	for _, p := range pending {
+		info, err := os.Lstat(p)
+		if err != nil || !info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
+			// Gone, or never a directory to watch. The sweep covers it.
+			continue
+		}
+		var tree []string
+		w.addTree(p, func(f string) { tree = append(tree, f) }, nil)
+		w.mu.Lock()
+		_, still := w.lost[p]
+		if !still {
+			delete(w.lost, p)
+		}
+		w.mu.Unlock()
+		if still {
+			// The walk could not put the watch back (ENOSPC, or the directory
+			// vanished between the lstat and the walk): the path stays lost,
+			// and addTree has already recorded the coverage gap.
+			continue
+		}
+		healed = append(healed, p)
+		found = append(found, tree...)
+	}
+	// Events are delivered once every tree is re-watched rather than during
+	// the walk: a scan that starts mid-heal races the watches the rest of the
+	// heal is still installing, and files reported now are found now.
+	for _, f := range found {
+		fn(Event{Path: f})
+	}
+	return healed
 }
 
 // Close stops Run and releases every watch.

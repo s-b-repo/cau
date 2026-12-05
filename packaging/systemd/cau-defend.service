@@ -127,7 +127,18 @@ StandardError=journal
 # unit claims to block and never does. Drop it, and set `netblock = false` in
 # /etc/cau/cau.conf, if you would rather this agent could not touch the firewall.
 # CAP_NET_RAW permits passive metadata collection through Linux AF_PACKET.
-CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_KILL CAP_DAC_OVERRIDE CAP_FOWNER CAP_NET_ADMIN CAP_NET_RAW
+# CAP_BPF and CAP_SYS_ADMIN are here for --block-exe against a host that runs
+# the cau-kernel guard: `cau-kernel enforce status|block` reaches the pinned
+# objects under /sys/fs/bpf/cau-kernel (mode 0700), and BPF_OBJ_GET is a
+# capability check while the inode update is one too. Measured on a host with
+# the guard resident, both missing: the daemon disabled block-exe itself and
+# answered every confirmed file with quarantine alone, with the guard armed and
+# unused — the banner said block-exe=false rather than failing. Without the
+# syscall filter line below the same call dies on SIGSYS instead, which is
+# worse: signal 31 kills the guard CLI with nothing to log. The rest of the
+# sandbox is unchanged, so this widens which kernel interface may be reached,
+# not what the process may do.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_KILL CAP_DAC_OVERRIDE CAP_FOWNER CAP_NET_ADMIN CAP_NET_RAW CAP_BPF CAP_SYS_ADMIN
 StateDirectory=cau
 LogsDirectory=cau
 UMask=0077
@@ -151,6 +162,10 @@ LockPersonality=true
 RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_PACKET
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
+# bpf(2) is the call the kernel guard interface is made of; @system-service
+# does not carry it, and the default error action kills the calling process
+# rather than returning an error for the agent to report.
+SystemCallFilter=bpf
 SystemCallErrorNumber=EPERM
 
 [Install]

@@ -513,6 +513,10 @@ type defender struct {
 	scanning   stripes // one scan of a path at a time
 	acting     stripes // one response to a file at a time
 	sweepDue   atomic.Bool
+	// watchLostReported says the "still unwatched" warning has been logged
+	// once. A path the sweep healed is progress; the ones that never come
+	// back are a standing fact about the host, not news every cycle.
+	watchLostReported atomic.Bool
 
 	wakeProcess, wakePersistence, wakeCanary, wakeSweep, wakeCorrelate, wakeSelftest, wakeFeed wakeup
 	wakeNetwork, wakeIngest                                                                    wakeup
@@ -642,6 +646,35 @@ func (d *defender) requestSweep() {
 	d.wakeSweep.fire()
 }
 
+// healWatch re-arms watches the kernel took away. inotify drops a watch with
+// no ceremony when its directory is deleted, moved away or unmounted, and a
+// watched root that comes back is announced by nobody: its parent is outside
+// every watch, so a re-created /tmp is a permanent blind spot the sweep would
+// otherwise carry alone. The files the re-walk finds go through the queue like
+// any live path — they landed while nothing was watching them.
+//
+// It runs on the sweep's cadence, which is also when a consumer would notice:
+// the sweep is the fallback coverage for exactly the gap this closes.
+func (d *defender) healWatch(w *watch.Watcher, status func(string, ...interface{})) {
+	if w == nil {
+		return
+	}
+	var replayed atomic.Int64
+	healed := w.Heal(func(e watch.Event) {
+		if e.Overflow {
+			return
+		}
+		replayed.Add(1)
+		d.enqueue(e.Path)
+	})
+	if n := len(healed); n > 0 {
+		status("[*] real-time watch re-armed: %d watched path(s) the kernel had dropped came back, and %d file(s) already in them are queued to scan", n, replayed.Load())
+	}
+	if n := w.Lost(); n > 0 && d.watchLostReported.CompareAndSwap(false, true) {
+		status("[WARN] %d watched path(s) still have no watch (deleted and not back, or unmounted); the %s sweep covers them while they are gone", n, d.sweepEvery)
+	}
+}
+
 func isDropZone(path string) bool {
 	for _, z := range dropZones {
 		if strings.HasPrefix(path, z) {
@@ -649,6 +682,24 @@ func isDropZone(path string) bool {
 		}
 	}
 	return false
+}
+
+// withoutPath drops one path from a list. The key-on-host warning looks for
+// files that could be a signing key, and 32 hex bytes are a seed or a public key
+// with nothing in the bytes to say which — but the pinned public key is on the
+// host by design, so its known path is dropped rather than warned about.
+func withoutPath(paths []string, drop string) []string {
+	if drop == "" || len(paths) == 0 {
+		return paths
+	}
+	kept := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if p == drop {
+			continue
+		}
+		kept = append(kept, p)
+	}
+	return kept
 }
 
 // sweepRoots queues what is already there: a watch only sees what happens after
@@ -2183,6 +2234,7 @@ func (d *defender) run(w *watch.Watcher, interval time.Duration, stop <-chan str
 	loop("sweep", d.sweepEvery, d.wakeSweep, func() {
 		d.sweepDue.Store(false)
 		d.sweepRoots()
+		d.healWatch(w, status)
 	})
 	loop("process", interval, d.wakeProcess, d.processLayer)
 	loop("persistence", interval, d.wakePersistence, d.persistenceLayer)
@@ -2586,7 +2638,13 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 		// private key is somewhere this host is not. Left in /etc/cau beside
 		// the manifest it signed, it reduces the signed case to the unsigned
 		// one exactly, and nothing about the running daemon would look wrong.
-		if keys := trust.SigningKeysNearby(filepath.Dir(guard.Path()), filepath.Dir(trust.DefaultConfigPath)); len(keys) > 0 {
+		keys := trust.SigningKeysNearby(filepath.Dir(guard.Path()), filepath.Dir(trust.DefaultConfigPath))
+		// The pinned public key itself lives here on purpose: the agent reads
+		// it at startup to check the signature, and a public key is not a
+		// signing key — an attacker cannot forge anything with it. Dropping it
+		// keeps this warning about what it means, so it still lands on the day
+		// a private key really is left here.
+		if keys = withoutPath(keys, d.selftestPubKey.path); len(keys) > 0 {
 			status("[WARN] what looks like a signing key is on this host (%s): an attacker who can rewrite the content can sign their own baseline over it, which makes the signature worth no more than a digest. Keep it elsewhere.",
 				strings.Join(keys, " "))
 			d.weakness(weakSigningKeyOnHost, strings.Join(keys, " "),

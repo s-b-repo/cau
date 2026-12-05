@@ -19,3 +19,9 @@ func (*Watcher) Truncated() bool { return false }
 
 // Dirs is always zero.
 func (*Watcher) Dirs() int { return 0 }
+
+// Lost is always zero: nothing is watched to lose.
+func (*Watcher) Lost() int { return 0 }
+
+// Heal never re-watches anything.
+func (*Watcher) Heal(func(Event)) []string { return nil }

@@ -789,6 +789,30 @@ func TestDefenderDoesNotEnqueueAnExcludedTree(t *testing.T) {
 	}
 }
 
+// The pinned public key belongs on the host — the agent reads it every cycle —
+// and a public key forges nothing. The key-on-host warning is about a private
+// key left beside its baseline, so the pinned key's own path is dropped rather
+// than warned about, or every signed install cries wolf and the warning stops
+// meaning anything.
+func TestWithoutPathDropsThePinnedKey(t *testing.T) {
+	keys := []string{"/etc/cau/selftest.pub", "/etc/cau/priv.hex", "/var/lib/cau/old.key"}
+	got := withoutPath(keys, "/etc/cau/selftest.pub")
+	if len(got) != 2 || got[0] != "/etc/cau/priv.hex" || got[1] != "/var/lib/cau/old.key" {
+		t.Errorf("withoutPath = %v, want the private keys it found, minus the pinned public key", got)
+	}
+	// No pinned path (a key from the environment or the build) drops nothing,
+	// and dropping a path that is not in the list changes nothing either.
+	if got := withoutPath(keys, ""); len(got) != 3 {
+		t.Errorf("an empty drop must keep every key: %v", got)
+	}
+	if got := withoutPath(keys, "/not/here.hex"); len(got) != 3 {
+		t.Errorf("dropping an absent path must keep every key: %v", got)
+	}
+	if got := withoutPath(nil, "/etc/cau/selftest.pub"); got != nil {
+		t.Errorf("an empty list stays empty: %v", got)
+	}
+}
+
 // An exclusion is the one setting that can make the agent blind, so a hostile
 // one has to end up with the agent scanning MORE, not less. cmdDefend answers an
 // unusable config by running on built-in defaults and raising tamper: the
