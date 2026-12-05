@@ -2424,6 +2424,14 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 		for _, k := range cfg.Unknown {
 			status("[WARN] %s: unknown setting %q, ignored", cfg.Path, k)
 		}
+		// A dropped exclusion is reported where the unknown keys are: the
+		// operator wrote a tree the file layer does not look at, and the layer
+		// looks at it until the path exists. That is the fail direction the
+		// setting is written for, and it is not something to discover later
+		// from a vault that filled with the operator's own fixtures.
+		for _, w := range cfg.ExcludeWarnings {
+			status("[WARN] %s: %s", cfg.Path, w)
+		}
 	}
 	exclude := []string{}
 	applyConfigDefaults(cfg, given, respond, quarantineFlag, blockExe, netblockOn, reportOnly, feedPath, store, &exclude)
@@ -2508,10 +2516,16 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 	}()
 
 	roots := defendWatchRoots(watchDirs)
-	if err := trust.ValidateExclusions(exclude); err != nil {
-		return fail(stderr, report.ExitUsage, "%s", err.Error())
+	effective, excludeWarnings, resolveErr := trust.ResolveExclusions(exclude)
+	if resolveErr != nil {
+		return fail(stderr, report.ExitUsage, "%s", resolveErr.Error())
 	}
-	for _, e := range exclude {
+	// A dropped entry is reported, not applied: the operator wrote a tree the
+	// layer does not look at, and the layer looks at it until the path exists.
+	for _, w := range excludeWarnings {
+		fmt.Fprintf(stderr, "[WARN] %s\n", w)
+	}
+	for _, e := range effective {
 		// An excluded tree that is also a watch root would be announced to the
 		// kernel on one hand and discarded on the other, which is how a setting
 		// ends up looking like it works.

@@ -778,7 +778,13 @@ func (c config) writeSummary(w io.Writer, in Input) {
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, strings.Repeat("-", 60))
 	fmt.Fprintf(w, " Scan complete         : %s\n", elapsedString(in.Elapsed))
-	fmt.Fprintf(w, " Files scanned         : %d\n", len(in.AllPaths()))
+	fmt.Fprintf(w, " Files scanned         : %d\n", in.FilesScanned())
+	if in.RowsOmitted > 0 {
+		// The listing is bounded, and the run says so: every detection is in it,
+		// and the rows that are not are clean rows past the bound.
+		fmt.Fprintf(w, " Files listed          : %d of %d (clean rows past the row bound omitted; every detection is listed)\n",
+			in.FilesScanned()-in.RowsOmitted, in.FilesScanned())
+	}
 	fmt.Fprintf(w, " Hash detections       : %d\n", hash)
 	fmt.Fprintf(w, " YARA detections       : %d\n", yara)
 	fmt.Fprintf(w, " Heuristic detections  : %d\n", heur)

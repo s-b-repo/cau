@@ -483,7 +483,7 @@ func (r *SARIFReporter) build(in Input) sarifLog {
 		Invocations: []sarifInvocation{inv},
 		Results:     results,
 		Properties: map[string]interface{}{
-			"filesScanned":        len(in.AllPaths()),
+			"filesScanned":        in.FilesScanned(),
 			"hashDetections":      in.HashDetectionCount(),
 			"yaraDetections":      in.YaraDetectionCount(),
 			"heuristicDetections": len(in.HeuristicBreach(c.heuristicThreshold)),

@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -102,6 +103,13 @@ type Config struct {
 	// Unknown keys, kept so the caller can warn rather than silently ignore a
 	// typo in a file nobody is watching.
 	Unknown []string
+
+	// ExcludeWarnings names the exclusion entries that were dropped rather
+	// than applied. A stale entry excludes nothing today, and the tree it
+	// names is scanned — which is the fail direction this file is written
+	// for — so the caller reports the drop instead of the agent running on a
+	// list that no longer says what the operator wrote.
+	ExcludeWarnings []string
 }
 
 // LoadConfig reads a configuration file. A missing file is not an error: it
@@ -128,47 +136,82 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, fmt.Errorf("trust: %s: %w", path, err)
 	}
 	cfg.Path = path
-	if err := ValidateExclusions(cfg.ExcludePaths); err != nil {
+	effective, warnings, err := ResolveExclusions(cfg.ExcludePaths)
+	if err != nil {
 		return Config{}, fmt.Errorf("trust: %s: %w", path, err)
 	}
+	cfg.ExcludePaths, cfg.ExcludeWarnings = effective, warnings
 	return cfg, nil
 }
 
-// ValidateExclusions refuses an exclusion list that would blind the agent,
-// because the cheapest attack on an EDR is not a new technique, it is editing
-// the one file that decides what it looks at.
+// ResolveExclusions turns the raw exclusion list into the trees the file
+// layer skips, the warnings about the entries it dropped, and the error that
+// refuses the whole list.
 //
-// Every entry must be an absolute path that exists and resolves to a directory:
-// a relative path is a mistake and would silently exclude whatever the daemon's
-// working directory happened to be, and a path that does not exist yet is how a
-// world-writable directory gets carved out before anything lands in it.
+// An entry that fails a hard rule — not absolute, the filesystem root, a system
+// tree the persistence audit reads, or a path that exists and is not a
+// directory — refuses the whole list: that is a config written to blind the
+// agent, and the cheapest attack on an EDR is editing the one file that decides
+// what it looks at.
 //
-// Two things cannot be excluded at all: the filesystem root, and the trees the
-// persistence and package layers read for what will run at boot. Excluding
-// either turns the agent into one that reports a host it is not watching.
-func ValidateExclusions(paths []string) error {
+// An entry that does not exist at all is a different thing: a stale line, from
+// a tmpfs tree that came and went or a directory not created yet. Refusing it
+// costs every other entry on the list — one stale path once took an operator's
+// whole tooling tree out of the exclusion and filled the vault with the repo's
+// own detection fixtures — so it is dropped and named instead. The fail
+// direction is unchanged: the tree it names is scanned, not exempted.
+//
+// Because the file is root-owned and signed into the integrity baseline, the
+// entry an attacker adds to carve out a directory they control is a directory
+// that EXISTS, and it is applied and reported as drift, exactly as before.
+func ResolveExclusions(paths []string) (effective, warnings []string, err error) {
+	// because the cheapest attack on an EDR is not a new technique, it is editing
+	// the one file that decides what it looks at.
+	//
+	// Every entry must be an absolute path that exists and resolves to a directory:
+	// a relative path is a mistake and would silently exclude whatever the daemon's
+	// working directory happened to be, and a path that does not exist yet is how a
+	// world-writable directory gets carved out before anything lands in it.
+	//
+	// Two things cannot be excluded at all: the filesystem root, and the trees the
+	// persistence and package layers read for what will run at boot. Excluding
+	// either turns the agent into one that reports a host it is not watching.
 	for _, p := range paths {
 		if !filepath.IsAbs(p) {
-			return fmt.Errorf("exclude %q is not an absolute path: an exclusion nobody can name from the agent's working directory is a mistake", p)
+			return nil, nil, fmt.Errorf("exclude %q is not an absolute path: an exclusion nobody can name from the agent's working directory is a mistake", p)
 		}
 		if p == string(filepath.Separator) {
-			return fmt.Errorf("exclude %q would exclude everything: that is an off switch, not a setting", p)
+			return nil, nil, fmt.Errorf("exclude %q would exclude everything: that is an off switch, not a setting", p)
 		}
 		resolved := filepath.Clean(p)
 		for _, protected := range protectedTrees {
 			if resolved == protected || strings.HasPrefix(resolved, protected+string(filepath.Separator)) {
-				return fmt.Errorf("exclude %q is a system tree the persistence audit reads: it cannot be exempted", p)
+				return nil, nil, fmt.Errorf("exclude %q is a system tree the persistence audit reads: it cannot be exempted", p)
 			}
 		}
-		info, err := os.Stat(p)
-		if err != nil {
-			return fmt.Errorf("exclude %q cannot be read: %w", p, err)
+		info, statErr := os.Stat(p)
+		if statErr != nil {
+			if errors.Is(statErr, fs.ErrNotExist) {
+				// Stale, not hostile: the tree excludes nothing today, and
+				// the direction of the failure is that it is scanned.
+				warnings = append(warnings, fmt.Sprintf("exclude %q does not exist, so it excludes nothing and that tree is scanned", p))
+				continue
+			}
+			return nil, nil, fmt.Errorf("exclude %q cannot be read: %w", p, statErr)
 		}
 		if !info.IsDir() {
-			return fmt.Errorf("exclude %q is not a directory: only a tree can be exempted", p)
+			return nil, nil, fmt.Errorf("exclude %q is not a directory: only a tree can be exempted", p)
 		}
+		effective = append(effective, resolved)
 	}
-	return nil
+	return effective, warnings, nil
+}
+
+// ValidateExclusions is ResolveExclusions for the caller that only needs the
+// refusal: a stale entry is a warning there, so it does not refuse.
+func ValidateExclusions(paths []string) error {
+	_, _, err := ResolveExclusions(paths)
+	return err
 }
 
 // protectedTrees are what will run on this host after a reboot or a login. The

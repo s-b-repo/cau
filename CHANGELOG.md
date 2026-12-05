@@ -5,6 +5,48 @@ All notable changes to CAU EDR. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A whole-disk scan no longer holds the whole disk in memory.** `cau scan
+  --dir /` handed every file's verdict back at once and the CLI kept the entire
+  set: measured on a real host, the packaged daily scan peaked at **6.2 GB of
+  resident memory** for one root scan, and stayed that way for the 28 hours the
+  scan ran. The engine's streaming API (`ScanDirectoryEach`) existed and the
+  CLI never used it; it does now. Each verdict is handed over as it is reached
+  and a collector keeps the rows the report can print:
+  - text and JSON list every scanned file, so their runs keep rows up to a
+    50,000-row bound and say which rows they hold (`files_listed` in the JSON
+    summary, a "Files listed: N of M" line in text) — a summary that says
+    600,001 files were scanned while listing 25,000 of them is the dishonest
+    shape those fields exist to name;
+  - every other format prints only what was found, so a clean row is a row
+    nothing reads and the run is bounded by its findings, not by the tree;
+  - a detection is never a clean row, so the bound never drops a finding — a
+    60,001-file scan under a 200 MB hard limit completes and still lists the
+    YARA match sitting past the bound;
+  - a file the caller names keeps its row whatever the format;
+  - `--provenance` resolves per file as the stream runs, so its map holds the
+    reported rows rather than the whole tree, and a package-owned executable
+    whose bytes no longer match is still kept and still reported.
+  Output is unchanged for every scan under the bound: nine formats byte-for-byte
+  between the old and new binary on the smoke corpus, timestamps and
+  milliseconds aside.
+
+### Changed
+
+- **A stale exclusion entry no longer disables every exclusion.** The rule that
+  refuses an exclusion path that does not exist was written to stop a
+  world-writable directory being carved out before anything lands in it, and it
+  charged the whole list for it: one such entry once took an operator's entire
+  tooling tree out of the exclusion, the daemon fell back to acting built-in
+  defaults, and the vault filled with the repo's own detection fixtures. An
+  entry that does not exist is now dropped and named (in the daemon's startup
+  log, where unknown keys are named) while every other entry still applies, and
+  the direction of the failure is unchanged — the tree it names is scanned, not
+  exempted. The hard refusals (a relative path, the filesystem root, a
+  persistence-audit tree, a path that exists and is not a directory) still
+  refuse the list.
+
 ### Added
 
 - **The kernel guard is baselined, so tampering with it is tamper like any

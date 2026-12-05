@@ -113,7 +113,13 @@ type ToolInfo struct {
 
 // Summary is the run-level roll-up.
 type Summary struct {
-	FilesScanned         int `json:"files_scanned"`
+	FilesScanned int `json:"files_scanned"`
+	// FilesListed is how many file rows this document carries, present only
+	// when the run bounded the listing: the gap to FilesScanned is the clean
+	// rows past the bound, counted rather than listed. Every detection is
+	// listed either way, so a consumer that only reads detections can ignore
+	// this and a consumer that counts rows must not.
+	FilesListed          int `json:"files_listed,omitempty"`
 	HashDetections       int `json:"hash_detections"`
 	YaraDetections       int `json:"yara_detections"`
 	HeuristicDetections  int `json:"heuristic_detections"`
@@ -899,7 +905,7 @@ func (c config) buildDocument(in Input) Document {
 		GeneratedAt: c.timestamp(),
 		Root:        c.root,
 		Summary: Summary{
-			FilesScanned:               len(in.AllPaths()),
+			FilesScanned:               in.FilesScanned(),
 			HashDetections:             in.HashDetectionCount(),
 			YaraDetections:             in.YaraDetectionCount(),
 			HeuristicDetections:        len(in.HeuristicBreach(c.heuristicThreshold)),
@@ -940,6 +946,11 @@ func (c config) buildDocument(in Input) Document {
 		},
 		RunError: c.errorString(in.RunError),
 		Files:    []File{},
+	}
+	// Only a bounded run carries files_listed: an unbounded one lists every row
+	// it scanned, and a field that is always there says nothing.
+	if in.RowsOmitted > 0 {
+		doc.Summary.FilesListed = in.FilesScanned() - in.RowsOmitted
 	}
 
 	byPath := in.HeuristicsByPath()
