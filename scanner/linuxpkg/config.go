@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"regexp"
 	"strings"
+	"sync"
+
+	"github.com/s-b-repo/cau/internal/prefilter"
 )
 
 // This file extends the detector to executable *configuration*: the files a
@@ -89,20 +92,47 @@ var (
 	reShellRCMark  = regexp.MustCompile(`(?m)^\s*(?:export\s+\w+=|alias\s+\w+=|PATH=|source\s+|\.\s+[~/]|eval\s+")`)
 )
 
+// configFilter says which of the four classification expressions can match a
+// file, so the ones that cannot are not run at all. Every one of them is
+// anchored at a line start and needs a literal from the shape it names, so a
+// file holding none of those literals holds no desktop entry, no unit header, no
+// APT source line and no shell startup directive either.
+//
+// The four ran over the classification head for every file that is not a
+// package, which made them the detector's second-largest cost. One pass over
+// the needles replaces those four runs on the files that could not have matched
+// anyway, which is nearly all of them, and the regex still decides the files
+// that could.
+var configFilter = sync.OnceValue(func() *prefilter.Set {
+	return prefilter.New([]string{
+		reDesktopEntry.String(),
+		reSystemdUnit.String(),
+		reDebLine.String(),
+		reShellRCMark.String(),
+	})
+})
+
 // isExecConfig reports whether data is an executable configuration file we scan.
 // It is deliberately specific: a structured desktop/systemd unit, or a shell
 // startup file that actually carries shell directives.
 func isExecConfig(data []byte) bool {
 	head := data[:min(len(data), maxManifestBytes)]
-	if reDesktopEntry.Match(head) || reSystemdUnit.Match(head) {
+	hits := configFilter().ScanBytes(head)
+	defer hits.Release()
+	// A shebang means the file is a script, which FormatScript already claims.
+	noShebang := !bytes.HasPrefix(data, []byte("#!"))
+	if hits.May(0) && reDesktopEntry.Match(head) {
 		return true
 	}
-	if isAptSources(data) {
+	if hits.May(1) && reSystemdUnit.Match(head) {
 		return true
 	}
-	// Shell startup file without a shebang (those are handled as FormatScript):
-	// require real shell-rc directives so arbitrary text is not misfiled.
-	if !bytes.HasPrefix(data, []byte("#!")) && reShellRCMark.Match(head) {
+	// APT sources: the deb line, or the deb822 Types/URIs pair, which the
+	// substring search is already cheap enough for.
+	if hits.May(2) && isAptSources(data) {
+		return true
+	}
+	if noShebang && hits.May(3) && reShellRCMark.Match(head) {
 		return true
 	}
 	return false
