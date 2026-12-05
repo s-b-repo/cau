@@ -147,6 +147,48 @@ type Input struct {
 	// Provenance never changes a verdict: it is context on every row and, for
 	// a modified package-owned executable, an observation beside the verdict.
 	Provenance map[string]provenance.Provenance
+
+	// FilesScannedReported is the number of files the run actually scanned when
+	// the caller streamed the results and bounded the rows it kept. A directory
+	// scan hands each verdict over as it is reached, and past the row bound the
+	// clean rows are counted rather than kept: a whole-disk scan used to hold
+	// every row in memory at once, measured at 6.2 GB for one root scan, which
+	// is the process being scanned rather than the six gigabytes it took to
+	// find anything.
+	//
+	// Zero means "derive it from Results", which is what every in-memory caller
+	// does and what keeps a small run's report identical.
+	FilesScannedReported int
+
+	// RowsOmitted is how many scanned files' rows were not kept, bounded the
+	// same way. It is reported, never silent: a summary that says 500,000 files
+	// were scanned while the listing holds 25,000 of them is the dishonest shape
+	// this field exists to name. Every detection is kept whichever way the run
+	// goes: the bound only ever drops clean rows, and a detection is never a
+	// clean row.
+	RowsOmitted int
+}
+
+// ListsEveryRow reports whether the renderer for a scan output format prints a
+// row for every scanned file. Text and JSON do — their record of a run is the
+// whole tree, clean files included — so a streamed scan keeps rows for them up
+// to the caller's bound. Every other format prints only what was found, so a
+// clean row is a row nothing reads.
+func ListsEveryRow(format string) bool {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "text", "json":
+		return true
+	}
+	return false
+}
+
+// FilesScanned is the number of files the run looked at: the explicit total
+// when the caller bounded the listing, otherwise the rows it holds.
+func (in Input) FilesScanned() int {
+	if in.FilesScannedReported > 0 {
+		return in.FilesScannedReported
+	}
+	return len(in.AllPaths())
 }
 
 // ProvenanceFor returns the provenance recorded for a scanned path.

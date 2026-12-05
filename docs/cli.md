@@ -456,8 +456,8 @@ anything, because `grep "/dev/tcp" notes.txt` reads exactly like the attack. Onl
 file the content scanner flagged is quarantined, never a cron table or a PAM stack
 that merely names it, and never a system path. System paths also never link
 signals: every shell's executable is `/usr/bin/bash`, and joining on it would merge
-every unrelated incident on the host. `--once` exits 0 clean, 1 incidents, 3 failed,
-4 usage. Alerts are text, or one JSON object per line with `--format json`.
+every unrelated incident on the host. `--once` exits 0 clean, 1 incidents, 2 incomplete packet
+collection, 3 failed, 4 usage. Alerts are text, or one JSON object per line with `--format json`.
 
 **Forwarding to a SIEM.** Each incident is posted as one OCSF 1.3.0 Detection
 Finding in the same envelope `cau scan --format ocsf` writes, so one correlation
@@ -529,7 +529,7 @@ quiet. Full policy in [network.md](network.md).
 | `--siem <addr>` | | where to forward: IP, host, host:port or full URL. `10.0.0.5` means `https://10.0.0.5:55000` |
 | `--respond <action>` | `stop` | stop, kill or none for confirmed processes. `stop` is reversible and keeps the memory |
 | `--quarantine` | **on** | move confirmed files into the vault |
-| `--block-exe` | **on** | ask the kernel to refuse confirmed files; skipped if cau-kernel is absent |
+| `--block-exe` | **on** | ask the kernel to refuse confirmed files; skipped if cau-kernel is absent **or unreachable from the unit's sandbox** (needs `CAP_BPF` + `bpf(2)`; see [Running as a Service](Running-as-a-Service)) |
 | `--netblock` | **on** | drop traffic to and from a confirmed incident's peers; skipped with no firewall |
 | `--block-ttl <dur>` | 1h | how long a block lasts; 0 means until it is removed |
 | `--sever` | off | with `--netblock`: destroy established connections to a blocked peer |
@@ -539,6 +539,20 @@ quiet. Full policy in [network.md](network.md).
 | `--packet-interface <name>` | `any` on Linux | select an Ethernet interface for passive NDR, or use `off` |
 | `--packet-window <duration>` | `6s` | packet observation time in a `--once` run |
 | `--no-network` | | disable the network layer |
+| `--interval <dur>` | 30s | cycle period for the process, persistence, network, canary and external layers |
+| `--watch <dir>` | | watch this tree instead of the default roots; repeatable |
+| `--no-watch` | off | do not watch files in real time |
+| `--once` | off | run one cycle and exit |
+| `--format <fmt>` | `text` | `text` or `json` alerts |
+| `--quarantine-store <dir>` | default vault | vault directory the confirmation files move into |
+| `--package-interval <dur>` | 1h | how often to audit installed packages; 0 disables |
+| `--feed-reload <dur>` | 10m | how often to re-read the feed from disk; 0 disables |
+| `--selftest-interval <dur>` | 15m | how often to verify detection-content integrity; 0 disables |
+| `--selftest-manifest <file>` | `integrity.json` next to the signature DB | baseline the selftest layer checks against |
+| `--selftest-pubkey <file>` | | hex Ed25519 public key the baseline's signature must verify against |
+| `--kernel-events <file>` | auto-discovered | `cau-kernel` guard event log to correlate |
+| `--canary-manifest <file>` | auto-discovered | canary manifest from `cau canary plant` |
+| `--kernel-bin <path>` | `cau-kernel` | the kernel guard binary `--block-exe` drives |
 
 `packaging/systemd/cau-defend.service` runs it as a service, defending, with
 `--report-only` documented in the unit for operators who want to watch first.
@@ -664,8 +678,8 @@ a build you compiled yourself pins no key at all, and drift records *when* but
 not *who*.
 
 **Leaving it running.** The unit appends to `/var/log/cau/defend.jsonl`, so
-`packaging/logrotate/cau` (installed to `/etc/logrotate.d/cau` by the Debian and
-Arch packages, or by `make install-logrotate`) rotates it daily, at 100 MB, over
+`packaging/logrotate/cau` (installed to `/etc/logrotate.d/cau` by the Debian,
+Arch and RPM packages, or by `make install-logrotate`) rotates it daily, at 100 MB, over
 14 generations. Without it the one thing an always-on agent is guaranteed to do
 is fill the disk of the host it protects. The newest rotation is left
 uncompressed for `grep` and `jq`. Rotation restarts the unit to reopen the
@@ -731,7 +745,8 @@ system tree is taken at face value: packages create them by the hundred.
 The Plasma package walk goes further and refuses a link anywhere between the
 home directory and the file, because those trees belong to the user.
 Run as root: without it `/etc/shadow`, other users' homes and their crontabs are
-skipped. Exit codes: 0 clean, 1 detections, 4 usage.
+skipped. Exit codes: 0 nothing flagged, 1 one or more detections, 2 the audit
+could not read every path (coverage incomplete), 4 usage.
 
 ## cau ps
 
@@ -856,7 +871,8 @@ skipped and counted as *unreadable* rather than failing the scan.
 | `--feed <path>` | search path | abuse-intel feed to match process command lines against (empty = none) |
 | `--proc-root <dir>` | `/proc` | override the procfs root (testing) |
 
-Exit codes: `0` nothing flagged, `1` one or more processes flagged, `4` usage.
+Exit codes: `0` nothing flagged, `1` one or more processes flagged, `2` unavailable
+or incomplete collection, `4` usage.
 (The procscan techniques are a **runtime** surface and are not yet part of the
 `cau coverage` ATT&CK matrix, which today ingests the file-scanner detectors.)
 
@@ -990,7 +1006,7 @@ not call it protection.
 | `--block-ttl <d>` | how long a block lasts (default 1h; 0 means until removed) |
 | `--sever` | also destroy established connections to a blocked peer |
 | `--dry-run` | print the firewall commands and run none of them |
-| `--backend nftables\|iptables` | force a backend instead of discovering one |
+| `--backend nftables\|iptables\|wfp\|pf` | force a backend instead of discovering one |
 | `--ledger <path>` | where blocks are recorded (default `/var/lib/cau/netblock.log`) |
 | `--reason <text>` | with `block`: why, for the ledger |
 | `--proc-root`, `--etc-root` | override `/proc` and `/etc` (testing) |
@@ -1292,8 +1308,10 @@ The `--implants` file is one `guid` or `guid|name` per line, `#` comments.
 | Flag | Default | Meaning |
 |---|---|---|
 | `--format <fmt>` | `text` | `text` or `json` |
-| `--threshold N` | 8 | score at which the image is reported suspicious |
+| `--threshold N` | 8 | score at which the image is reported suspicious (`0` = the default) |
 | `--implants <file>` | none | implant-GUID blocklist (empty/omitted = structural inventory only) |
+| `--rules <dir>` | auto-discovered | YARA rule file or directory run over the module bodies |
+| `--no-yara` | off | do not run YARA rules over module bodies |
 
 Exit codes: `0` clean, `1` suspicious, `3` the run failed, `4` usage. (This is a
 standalone command; UEFI is not part of the per-file `cau scan`.)
@@ -1318,8 +1336,10 @@ this build cannot open is reported with its offset and the reason it was not
 opened — never as an empty result, because an image whose filesystem was not
 unpacked is an image nothing was measured in.
 
-The extraction is bounded: at most `--max-members` members per image, each
-member and the whole extraction under fixed byte budgets.
+The extraction is bounded: at most `--max-members` members per image (512 by
+default), each member and the whole extraction under fixed byte budgets.
+`--fail-on` defaults to `none`; `heuristic` and `malicious` are the other
+tiers.
 
 ## cau boot-scan
 
@@ -1372,6 +1392,7 @@ finding and is never evidence that the code is benign.
 | `--force` | off | with `--record`: replace an existing baseline |
 | `--format <fmt>` | `text` | `text` or `json` |
 | `--threshold N` | 8 | score at which the scan is reported suspicious |
+| `--proc <dir>` | auto | procfs root for the kernel's own state (taint word, module signature enforcement) |
 
 **Baselines: has the boot chain changed?** `--record` saves the comparable
 facts of a scan (boot entries and order, Secure Boot state, digests of
@@ -1644,10 +1665,48 @@ The corpus is cut at the period boundary and both sides are scored by the same
 scan. The gate fails when the content loses more recall across the boundary
 than the policy allows. See [Evaluation](evaluation.md#the-temporal-gate).
 
+## cau heldout
+
+The encrypted, held-out recall corpus: the real malware the detectors are
+measured against but were **not** authored from. Only SHA-256 hashes are
+stored, encrypted at rest with AES-256-GCM under a passphrase (PBKDF2), so the
+ciphertext database is safe to commit while the hashes and the samples are not.
+The passphrase comes from `CAU_HELDOUT_KEY` or `--key-file <path>`.
+
+```sh
+export CAU_HELDOUT_KEY=...            # or --key-file <path>
+cau heldout init
+cau heldout pull --source full        # full MalwareBazaar export + intel, resumable
+cau heldout pull --source recent      # fast daily top-up
+cau heldout add --sha256 <64hex> --family lokobot --url https://bazaar.abuse.ch/sample/<64hex>/
+cau heldout remove --sha256 <64hex>
+cau heldout list                      # decrypts in memory; hashes never hit disk
+cau heldout manifest --out corpus/heldout/manifest.json
+```
+
+| Subcommand | Meaning |
+|---|---|
+| `init` | create a new, empty encrypted hash database |
+| `pull` (alias `sync`) | download a MalwareBazaar export into the database incrementally, resuming an interrupted run |
+| `add` | add or replace a sample hash |
+| `remove` (`rm`) | drop a sample hash |
+| `list` (`ls`) | print the records |
+| `manifest` | emit a live eval corpus manifest for the recorded hashes |
+
+Every subcommand shares `--db <path>` (default `corpus/heldout/hashes.db`) and
+`--key-file <path>`. `add`/`remove` take `--sha256`, plus `--family`,
+`--label`, `--url`, `--license` and `--notes` for the provenance record;
+`manifest` takes `--out <path>` and `--root <dir>` (where the fetched samples
+live, default the database's directory plus `/samples`). `pull` takes
+`--source full|recent` (default `full`), `--url`, `--limit <n>`, `--family`,
+`--batch <n>` (default 20000, records between encrypted checkpoints) and
+`--retries <n>` (default 5). Exit codes: 0 ok, 3 the run failed (including a
+wrong passphrase), 4 usage.
+
 ## cau rules
 
 ```sh
-cau rules lint [--rules path] [--profile cau|generic] [--format text|json] [--strict]
+cau rules lint [--rules path] [--profile cau|generic] [--format text|json] [--strict] [--output file]
 cau rules list [--rules path] [--format text|json]
 ```
 
@@ -1666,7 +1725,7 @@ rule with namespace, level, family, technique and description.
 ```sh
 cau coverage [--rules path] [--no-yara] [--db path] [--fuzzy-db path]
              [--format text|json|navigator|sarif] [--pretty] [--output file]
-             [--expect file] [--record] [--include-info]
+             [--expect file] [--record] [--include-info] [--frameworks] [--quiet]
 ```
 
 Builds the ATT&CK coverage matrix of the shipped content: for every
@@ -1938,6 +1997,9 @@ says "the model did not run" is an error, never a clean result.
 | `--sig PATH` | | the detached signature over the registry |
 | `--pubkey FILE` | `$CAU_MODEL_PUBKEY` | the trusted public key (hex) |
 | `--model ID` | | the artifact to act on, as `name@version` |
+| `--file PATH` | | the file to score (`score`) |
+| `--sidecar PATH` | `/run/cau-model.sock` | the inference sidecar's unix socket (`score`) |
+| `--fail-at SCORE` | off | exit non-zero when the sidecar scores at or above this (`score`) |
 | `--format text\|json` | text | stdout rendering |
 | `--out PATH` | the registry | write the result here instead of stdout |
 
@@ -2016,8 +2078,9 @@ install has nothing to compare against, and `--allow-downgrade` installs an
 older bundle on purpose, to back out a bad release. `--from` reads a local
 directory (also the air-gap path — the identical payload delivered by media);
 `--url` fetches `<base>/hashes.txt`, `<base>/manifest.json` and
-`<base>/manifest.json.sig`. `--dry-run` verifies only. The trusted Ed25519
-public key (hex) comes from `--pubkey`, else `$CAU_UPDATE_PUBKEY`, else the
+`<base>/manifest.json.sig`. `--dry-run` verifies only. `--pubkey` takes an
+Ed25519 (hex) key or a hybrid `cau-hybrid-v1` key. The trusted
+public key comes from `--pubkey`, else `$CAU_UPDATE_PUBKEY`, else the
 key pinned in the build; with none configured, update refuses to install
 anything. Exit codes: 0 ok, 1 verification failed, 3 failed, 4 usage.
 
@@ -2058,6 +2121,26 @@ the command behind the pipe may stop to ask for a passphrase. A public key gets
 five seconds, because `cau defend` reads one at startup with nobody watching.
 Devices are refused.
 
+### The kernel guard is baselined too
+
+`cau-kernel` — the sibling project whose BPF-LSM guards `cau ps --block-exe` and
+the exec freeze drive — is the one component whose tampering this engine cannot
+see from inside itself: swap its loader or its eBPF objects and every
+kernel-level response answers to whoever wrote the replacement, with nothing on
+this side left to object. `--kernel-guard-bin` and `--kernel-guard-dir` baseline
+it by digest (the objects reduce to one canonical digest over the directory, so
+adding, removing or editing any object file changes it), auto-discovered at the
+standard install locations on `--record`. It is skipped on a host with no guard,
+so one default command works either way; `cau defend`'s selftest layer verifies
+the recorded entries on its 15-minute cadence and a drift is a
+`defend.selftest.drift.kernel-guard-*` tamper incident.
+
+```sh
+cau selftest --record --sign-key priv.hex   # baselines the guard as well
+cau selftest --record --kernel-guard-bin /opt/cau-kernel/cau-kernel \
+                        --kernel-guard-dir /opt/cau-kernel/bpf
+```
+
 ## cau verify-self
 
 ```sh
@@ -2072,7 +2155,8 @@ against the trusted key (`--pubkey`, else `$CAU_UPDATE_PUBKEY`, else the pinned
 key), and only then compares its own digest to the signed entry. A MITM of the
 download cannot forge the signature, so a tampered binary or manifest fails
 closed. `--name` overrides the filename looked up in `SHA256SUMS` (default: the
-running executable's own name). Exit 0 verified, 1 failed, 3 run error, 4 usage.
+running executable's own name). `--pubkey` takes an Ed25519 (hex) key or a
+hybrid `cau-hybrid-v1` key. Exit 0 verified, 1 failed, 3 run error, 4 usage.
 
 ## cau bundle
 
@@ -2104,8 +2188,10 @@ checked, and a key that is named and cannot be read or parsed is an error
 (exit 3), never "no key". Sizes: public key file 4,015 bytes, signature file
 6,792 bytes. The hybrid file format (`cau-hybrid-v1`) is this project's own,
 not the IETF composite encoding. Limits: hybrid keys need a binary built with
-Go 1.27 or later (an older build refuses them), and `go.mod` and CI are still
-on Go 1.24, so released binaries are Ed25519-only until that changes; the
+Go 1.27 or later (an older build refuses them); `go.mod` pins Go 1.24.1, and
+the packaging and runtime targets (`GOTOOLCHAIN=local` in the Arch recipe, the
+Android job and the release build) build with the toolchain they find, so a
+hybrid key works only where a newer toolchain is present. The
 `cau selftest` baseline signature is Ed25519-only; the code is new and has had
 no outside review.
 

@@ -347,6 +347,85 @@ func TestDefendRealTimeWatch(t *testing.T) {
 	t.Fatal("no incident from a dropped file")
 }
 
+// A watched root deleted and recreated has no watched parent to announce its
+// return: the sweep re-arms it, the file that landed while nothing was watching
+// is scanned, and the next file after that is a live event again.
+func TestDefendHealsAWatchedRootThatCameBack(t *testing.T) {
+	f := newFixture(t)
+	f.d.process, f.d.persistence = false, false
+	drop := t.TempDir()
+	f.d.roots = []string{drop}
+	w, err := watch.New(f.d.roots, 0)
+	if err != nil {
+		t.Skipf("inotify unavailable: %v", err)
+	}
+	defer w.Close()
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() { f.d.run(w, time.Hour, stop, func(string, ...interface{}) {}); close(done) }()
+	defer func() { close(stop); <-done }()
+
+	if err := os.RemoveAll(drop); err != nil {
+		t.Fatal(err)
+	}
+	// Wait for the kernel to take the watch away before bringing the root back.
+	deadline := time.Now().Add(5 * time.Second)
+	for w.Lost() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if w.Lost() == 0 {
+		t.Fatal("the watcher never lost the deleted root")
+	}
+	if err := os.MkdirAll(drop, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(drop, "shell.php"), []byte(fixtureShell), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// hits is keyed by path, so it counts scans rather than raised incidents
+	// (two files with the same shape raise the same incident once).
+	scanned := func() int {
+		f.d.mu.Lock()
+		defer f.d.mu.Unlock()
+		return len(f.d.hits)
+	}
+	// The heal rides the sweep: request one, the way a lost-events warning would.
+	f.d.requestSweep()
+	deadline = time.Now().Add(5 * time.Second)
+	for scanned() == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if scanned() == 0 {
+		t.Fatal("the file that landed while nothing was watching was never scanned")
+	}
+	// Wait for the watch itself to come back before writing the second file:
+	// the sweep may scan the first one before the heal finishes re-walking.
+	deadline = time.Now().Add(5 * time.Second)
+	for w.Dirs() != 1 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if w.Dirs() != 1 {
+		t.Fatal("the sweep never re-armed the deleted root's watch")
+	}
+	// The decisive half: with the watch re-armed the next file is an event,
+	// not a sweep finding — the next sweep is an hour away.
+	if err := os.WriteFile(filepath.Join(drop, "after.php"), []byte(fixtureShell), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	after := scanned()
+	// Fifteen seconds, not five: this chain is watch event → queue → worker →
+	// scan → publish, and the suite runs it under load, where five seconds was
+	// measured to be too tight — a slow pass is not a silent root.
+	deadline = time.Now().Add(15 * time.Second)
+	for after == scanned() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if scanned() == after {
+		t.Fatal("a file written after the heal was not seen in real time: the root is still unwatched")
+	}
+}
+
 // A new file in a drop zone must not wait for every layer, but a change to what
 // runs at boot must reach the persistence audit at once.
 func TestDefendChangeRouting(t *testing.T) {

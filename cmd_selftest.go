@@ -56,6 +56,31 @@ const (
 	selftestResBinary     = "binary"
 	selftestResSIEMCA     = "siem-ca"
 	selftestResCanary     = "canary-manifest"
+	// The kernel guard is the one component whose tampering this engine
+	// cannot see by itself: replace cau-kernel's loader or swap the eBPF
+	// objects its guards attach, and every kernel-level response silently
+	// answers to whoever wrote the replacement. It lives outside this
+	// repository, so the baseline has to name it by hand.
+	selftestResKernelGuardBin = "kernel-guard-bin"
+	selftestResKernelGuardDir = "kernel-guard-dir"
+)
+
+// kernelGuardBinPaths and kernelGuardDirPaths are where the sibling project's
+// install puts its pieces. Auto-discovered so a default baseline covers a
+// standard install; the flags override a host that keeps it elsewhere. An
+// empty result means the host has no guard, and the resource is skipped.
+var (
+	kernelGuardBinPaths = []string{
+		"/usr/local/bin/cau-kernel",
+		"/usr/bin/cau-kernel",
+		"/opt/cau-kernel/cau-kernel",
+	}
+	kernelGuardDirPaths = []string{
+		"/usr/local/share/cau-kernel",
+		"/usr/share/cau-kernel",
+		"/usr/lib/cau-kernel",
+		"/opt/cau-kernel/bpf",
+	}
 )
 
 // siemCAPath is the CA bundle the configuration points the forwarder at, or ""
@@ -93,6 +118,17 @@ func selfExePath() string {
 		return resolved
 	}
 	return exe
+}
+
+// kernelGuardPath takes an explicit path verbatim — a typo is reported rather
+// than quietly baselining a standard location the operator did not name — and
+// otherwise discovers the first standard location that exists, or "" so a host
+// with no guard skips the resource instead of failing its baseline.
+func kernelGuardPath(explicit string, candidates []string) string {
+	if explicit != "" {
+		return explicit
+	}
+	return existingPath(candidates...)
 }
 
 // selftestPins records the settings that are not files but would change where
@@ -176,6 +212,13 @@ Flags:
                       verified where it now lives. An override the baseline does
                       not cover is an error: re-record to cover it
 
+--kernel-guard-bin <path> / --kernel-guard-dir <path>
+                       the sibling project's guard loader and eBPF objects,
+                       auto-discovered at their standard locations. Replacing
+                       either one makes every kernel-level response answer to
+                       whoever wrote the replacement — this is what baselines it.
+                       Skipped on a host with no guard installed
+
 Exit codes: 0 intact, 1 drift or a bad/missing signature, 3 the run failed,
 4 usage.
 `, envSelftestKey)
@@ -194,6 +237,8 @@ func cmdSelftest(args []string, stdout, stderr io.Writer) int {
 	feedFlag := fs.String("feed", "", "threat-intel feed (default: auto-discovered)")
 	configFlag := fs.String("config", "", "agent configuration file (default "+trust.DefaultConfigPath+")")
 	canaryManifest := fs.String("canary-manifest", "", "canary manifest from `cau canary plant` (default: auto-discovered)")
+	kernelGuardBin := fs.String("kernel-guard-bin", "", "the cau-kernel guard binary (default: auto-discovered)")
+	kernelGuardDir := fs.String("kernel-guard-dir", "", "the cau-kernel eBPF objects directory (default: auto-discovered)")
 	if err := fs.Parse(interspersed(fs, args)); err != nil {
 		return report.ExitUsage
 	}
@@ -216,6 +261,10 @@ func cmdSelftest(args []string, stdout, stderr io.Writer) int {
 			setFlag[selftestResConfig] = true
 		case "canary-manifest":
 			setFlag[selftestResCanary] = true
+		case "kernel-guard-bin":
+			setFlag[selftestResKernelGuardBin] = true
+		case "kernel-guard-dir":
+			setFlag[selftestResKernelGuardDir] = true
 		}
 	})
 
@@ -263,6 +312,14 @@ func cmdSelftest(args []string, stdout, stderr io.Writer) int {
 		// the stream goes to you with TLS verification still "on".
 		{Name: selftestResSIEMCA, Path: existingPath(siemCAPath(*configFlag))},
 		{Name: selftestResCanary, Path: canaryPath},
+		// The kernel guard is baselined by digests over its loader and its
+		// eBPF objects: swapping either one makes `cau ps --block-exe` and
+		// the exec-freeze switch answer to whoever installed the
+		// replacement, with nothing on this side able to notice. The
+		// objects are a directory, so the digest binds every file in it:
+		// adding, removing or editing one changes it.
+		{Name: selftestResKernelGuardBin, Path: kernelGuardPath(*kernelGuardBin, kernelGuardBinPaths)},
+		{Name: selftestResKernelGuardDir, Path: kernelGuardPath(*kernelGuardDir, kernelGuardDirPaths)},
 	}
 
 	mpath := *manifestPath
@@ -361,6 +418,11 @@ func selftestVerify(resources []selftest.Resource, mpath string, pubKey selftest
 type selftestKey struct {
 	key ed25519.PublicKey
 	set bool
+	// path is the file the key was read from, or "" when it came from the
+	// environment or the build. The daemon needs it to tell the operator's
+	// pinned public key apart from a private key an attacker left in the
+	// same directory: one belongs on the host, the other must not be.
+	path string
 }
 
 // resolveSelftestPubkey loads the key a signature is verified against.
@@ -411,5 +473,9 @@ func resolveSelftestPubkey(file string) (selftestKey, error) {
 	if err != nil {
 		return selftestKey{}, fmt.Errorf("the pinned public key in %s is not usable: %w; refusing to fall back to an unsigned check", origin, err)
 	}
-	return selftestKey{key: k, set: true}, nil
+	keyPath := ""
+	if file != "" {
+		keyPath = file
+	}
+	return selftestKey{key: k, set: true, path: keyPath}, nil
 }

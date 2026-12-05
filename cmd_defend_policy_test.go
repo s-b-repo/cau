@@ -725,13 +725,49 @@ func TestExclusionsAreRefusedWhenTheyWouldBlindTheAgent(t *testing.T) {
 		{"boot tree", "exclude = /etc/systemd\n", "cannot be exempted"},
 		{"child of a boot tree", "exclude = /etc/cron.d\n", "cannot be exempted"},
 		{"a file", "exclude = /etc/hostname\n", "not a directory"},
-		{"absent", "exclude = /nope/not/here\n", "cannot be read"},
 	} {
 		if _, err := trust.LoadConfig(writeTrustConf(t, tc.body)); err == nil {
 			t.Errorf("%s: %q should be refused", tc.name, tc.body)
 		} else if !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: want %q, got %q", tc.name, tc.want, err.Error())
 		}
+	}
+}
+
+// A stale exclusion â a tmpfs tree that came and went, a directory not created
+// yet â used to take the whole list down with it: one such line once cost an
+// operator's entire tooling tree its exclusion, and the vault filled with the
+// repo's own detection fixtures because the daemon fell back to acting
+// defaults. The entry is dropped and named now, and the tree it names is
+// scanned, which is the fail direction the setting was written for.
+func TestAStaleExclusionIsDroppedAndNamedNotRefused(t *testing.T) {
+	lab := t.TempDir()
+	cfg, err := trust.LoadConfig(writeTrustConf(t, "exclude = "+lab+"\nexclude = /nope/not/here\n"))
+	if err != nil {
+		t.Fatalf("a stale entry refused the whole list: %v", err)
+	}
+	if len(cfg.ExcludePaths) != 1 || cfg.ExcludePaths[0] != filepath.Clean(lab) {
+		t.Errorf("ExcludePaths = %v, want the one real directory", cfg.ExcludePaths)
+	}
+	if len(cfg.ExcludeWarnings) != 1 || !strings.Contains(cfg.ExcludeWarnings[0], "/nope/not/here") {
+		t.Errorf("ExcludeWarnings = %v, want the stale path named", cfg.ExcludeWarnings)
+	}
+	// The refused list still refuses: the tolerance is for absence, nothing else.
+	if _, err := trust.LoadConfig(writeTrustConf(t, "exclude = "+lab+"\nexclude = /etc/systemd\n")); err == nil {
+		t.Error("a boot-tree entry beside a valid one must still refuse the list")
+	}
+}
+
+// An existing directory is applied with no warning, and the stale rule does not
+// become an exemption an attacker can use.
+func TestAnExistingDirectoryIsStillExcluded(t *testing.T) {
+	lab := t.TempDir()
+	cfg, err := trust.LoadConfig(writeTrustConf(t, "exclude = "+lab+"\n"))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if len(cfg.ExcludePaths) != 1 || cfg.ExcludePaths[0] != filepath.Clean(lab) || len(cfg.ExcludeWarnings) != 0 {
+		t.Errorf("ExcludePaths = %v warnings = %v, want one path and no warnings", cfg.ExcludePaths, cfg.ExcludeWarnings)
 	}
 }
 
@@ -786,6 +822,30 @@ func TestDefenderDoesNotEnqueueAnExcludedTree(t *testing.T) {
 	d.roots = []string{excluded, scanned}
 	if got := removeRoot(d.roots, excluded); len(got) != 1 || got[0] != scanned {
 		t.Errorf("removeRoot = %v, want just the surviving root", got)
+	}
+}
+
+// The pinned public key belongs on the host — the agent reads it every cycle —
+// and a public key forges nothing. The key-on-host warning is about a private
+// key left beside its baseline, so the pinned key's own path is dropped rather
+// than warned about, or every signed install cries wolf and the warning stops
+// meaning anything.
+func TestWithoutPathDropsThePinnedKey(t *testing.T) {
+	keys := []string{"/etc/cau/selftest.pub", "/etc/cau/priv.hex", "/var/lib/cau/old.key"}
+	got := withoutPath(keys, "/etc/cau/selftest.pub")
+	if len(got) != 2 || got[0] != "/etc/cau/priv.hex" || got[1] != "/var/lib/cau/old.key" {
+		t.Errorf("withoutPath = %v, want the private keys it found, minus the pinned public key", got)
+	}
+	// No pinned path (a key from the environment or the build) drops nothing,
+	// and dropping a path that is not in the list changes nothing either.
+	if got := withoutPath(keys, ""); len(got) != 3 {
+		t.Errorf("an empty drop must keep every key: %v", got)
+	}
+	if got := withoutPath(keys, "/not/here.hex"); len(got) != 3 {
+		t.Errorf("dropping an absent path must keep every key: %v", got)
+	}
+	if got := withoutPath(nil, "/etc/cau/selftest.pub"); got != nil {
+		t.Errorf("an empty list stays empty: %v", got)
 	}
 }
 

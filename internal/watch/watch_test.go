@@ -317,6 +317,91 @@ func TestDeletionIsAnEvent(t *testing.T) {
 	expect(t, ch, p)
 }
 
+// A directory deleted and recreated is a blind spot until its watch comes back:
+// the parent's watch announces the new directory, but nothing announces the one
+// that replaced a whole watched root — its parent is outside every watch.
+func TestDeletedRootIsLostUntilHealed(t *testing.T) {
+	root := t.TempDir()
+	w, err := New([]string{root}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := make(chan Event, 32)
+	go func() { _ = w.Run(func(e Event) { ch <- e }) }()
+	t.Cleanup(func() { _ = w.Close() })
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	// The kernel takes the watch away; wait for the event to land before asking.
+	deadline := time.Now().Add(5 * time.Second)
+	for w.Lost() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if w.Lost() == 0 {
+		t.Fatal("the watcher forgot the directory it was told to lose")
+	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(root, "implant")
+	if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Without the heal this file is invisible: the root has no watch and no
+	// watched parent to notice it came back.
+	var replayed []Event
+	healed := w.Heal(func(e Event) { replayed = append(replayed, e) })
+	if len(healed) != 1 || healed[0] != root {
+		t.Fatalf("healed %v, want the root %s", healed, root)
+	}
+	if w.Lost() != 0 {
+		t.Fatalf("Lost = %d after a heal, want 0", w.Lost())
+	}
+	if len(replayed) != 1 || replayed[0].Path != p {
+		t.Fatalf("the healed tree replayed %v, want the file that landed while nothing was watching", replayed)
+	}
+	// And the watch is live again: a new write is an event, not just a replay.
+	next := filepath.Join(root, "later")
+	if err := os.WriteFile(next, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	expectEvent(t, ch, next)
+}
+
+// A directory that never comes back stays counted: the host is thinner than its
+// sweep pretends, and a consumer has to be able to say so.
+func TestLostPathThatNeverReturnsStaysCounted(t *testing.T) {
+	root := t.TempDir()
+	w, _ := start(t, root)
+	gone := filepath.Join(root, "gone")
+	if err := os.Mkdir(gone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Wait for the watch on the new directory: deleting it before its watch
+	// exists loses the IN_IGNORED the whole case is about, and the race would
+	// make this test pass or fail on scheduling rather than on behaviour.
+	armed := time.Now().Add(5 * time.Second)
+	for w.Dirs() != 2 && time.Now().Before(armed) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if w.Dirs() != 2 {
+		t.Fatal("the new directory was never watched")
+	}
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for w.Lost() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if healed := w.Heal(func(Event) {}); len(healed) != 0 {
+		t.Fatalf("healed %v for a directory that is still gone", healed)
+	}
+	if w.Lost() == 0 {
+		t.Fatal("a directory that was deleted and did not come back must stay counted")
+	}
+}
+
 // Past the directory limit a new tree goes unwatched, and the consumer has to be
 // told at the moment it happens to find what landed in it.
 func TestReachingTheLimitAtRuntimeAsksForASweep(t *testing.T) {

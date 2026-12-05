@@ -702,45 +702,47 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 	scanOnce := func() report.Input {
 		start := time.Now()
 		in := report.Input{}
+		// One collector for the whole run, whichever shape the targets take: a
+		// stream for a directory, one row for each file the caller named.
+		//
+		// The bound is what the report can print. Text and JSON list every
+		// scanned file, so their runs keep rows up to the bound and say which
+		// rows they hold; every other format prints only what was found, so a
+		// clean row is a row nothing reads and the run is bounded by its
+		// findings rather than by the tree. The sink format counts too: a
+		// --format json run whose sink is syslog still needs its own rows.
+		bound := 0
+		if report.ListsEveryRow(f.format) || report.ListsEveryRow(f.sinkFormat) {
+			bound = maxReportedRows
+		}
+		collect := rowCollector{bound: bound, in: &in}
+		if f.provenance {
+			// Resolved per file as the stream runs, so the map holds the rows
+			// that are reported rather than the whole tree.
+			collect.resolver = provenance.New(f.provenanceRoot)
+			in.Provenance = map[string]provenance.Provenance{}
+		}
+		defer collect.report(status)
 		for _, target := range targets {
 			info, err := os.Stat(target)
 			if err != nil {
-				in.Results = append(in.Results, scanner.ScanResult{FilePath: target, Verdict: scanner.VerdictError, Error: err})
+				collect.addNamed(scanner.ScanResult{FilePath: target, Verdict: scanner.VerdictError, Error: err}, nil)
 				continue
 			}
 			if info.IsDir() {
 				status("[*] Scanning directory %s", target)
-				rs, hs := engine.ScanDirectory(target, nil)
-				in.Results = append(in.Results, rs...)
-				in.Heuristics = append(in.Heuristics, hs...)
+				// Streamed: each verdict is handed over as it is reached, and
+				// the collector keeps the rows the report can print while
+				// counting the rows it does not.
+				engine.ScanDirectoryEach(target, func(res scanner.ScanResult, h *scanner.HeuristicResult) {
+					collect.add(res, h)
+				})
 				continue
 			}
 			status("[*] Scanning %s", target)
 			r, h := engine.ScanFile(target)
-			in.Results = append(in.Results, r)
-			if h != nil {
-				in.Heuristics = append(in.Heuristics, *h)
-			}
-		}
-		// Provenance (--provenance): after the scan, resolve each result
-		// against the host's package database using the digests the engine
-		// already computed. The index loads once, on the first lookup, and is
-		// rebuilt per cycle in daemon mode so an upgrade is seen. It never
-		// changes a verdict: it is context on every row plus the
-		// modified-system-binary observation.
-		if f.provenance {
-			resolver := provenance.New(f.provenanceRoot)
-			in.Provenance = make(map[string]provenance.Provenance, len(in.Results))
-			for _, r := range in.Results {
-				if r.Error != nil {
-					continue
-				}
-				in.Provenance[r.FilePath] = resolver.Lookup(r.FilePath, provenance.Digests{MD5: r.MD5, SHA1: r.SHA1, SHA256: r.SHA256})
-			}
-			status("[*] Provenance: %s", resolver.Summary())
-			for _, n := range resolver.Notes() {
-				status("[WARN] provenance: %s", report.TermSafe(n))
-			}
+			collect.addNamed(r, h)
+			continue
 		}
 		in.Elapsed = time.Since(start)
 
@@ -770,6 +772,105 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 	// scanner — register it as a systemd service (see packaging/systemd) or a
 	// Windows service wrapper; real-time kernel monitoring is the sensor's job.
 	return runScanDaemon(f.interval, scanOnce, finish, status, stderr)
+}
+
+// maxReportedRows bounds how many per-file rows a scan keeps in memory. Past
+// it the clean rows are counted rather than kept: a whole-disk scan used to
+// hold every row at once (measured at 6.2 GB for one root scan on a real host),
+// and the bound keeps that bounded. Every detection, error, warning and
+// YARA match is kept whichever way the run goes, because a detection is never
+// a clean row — so the bound sheds only rows no report prints as a finding,
+// and the run reports what it shed (Input.RowsOmitted, rendered in every
+// format's summary).
+const maxReportedRows = 50000
+
+// rowCollector keeps the rows a scan's report needs and counts the ones it
+// does not, so a directory scan can stream. It is fed one (result, heuristic)
+// pair per file, in the engine's lexical order, exactly as ScanDirectory used
+// to hand back the whole set at once.
+type rowCollector struct {
+	bound    int
+	in       *report.Input
+	resolver *provenance.Resolver
+
+	kept    int
+	omitted int
+	scanned int
+}
+
+// add takes one scanned file from a directory stream. A row is always kept
+// when the report can print something about it — a detection, a non-clean verdict, an error, a warning, a
+// YARA match, a heuristic breach, or a provenance observation — and past the
+// bound only those rows are kept, with the rest counted.
+func (c *rowCollector) add(res scanner.ScanResult, h *scanner.HeuristicResult) {
+	c.keep(res, h, false)
+}
+
+// addNamed takes one scanned file the caller named on the command line: its
+// row is the point of the run, so the bound never sheds it.
+func (c *rowCollector) addNamed(res scanner.ScanResult, h *scanner.HeuristicResult) {
+	c.keep(res, h, true)
+}
+
+// keep folds one scanned file into the report input. named means the caller
+// named the file, and its row is kept whatever the bound.
+func (c *rowCollector) keep(res scanner.ScanResult, h *scanner.HeuristicResult, named bool) {
+	c.scanned++
+	keep := reportableRow(res, h)
+	// Provenance rides with the row: a package-owned executable whose bytes no
+	// longer match is an observation the report prints, so the row is kept for
+	// it, and every kept row keeps the provenance object the report shows
+	// beside it. Resolving per file is also what bounds the resolver's own map
+	// to the rows that are reported rather than to the whole tree.
+	var prov provenance.Provenance
+	var haveProv bool
+	if c.resolver != nil && res.Error == nil {
+		prov = c.resolver.Lookup(res.FilePath, provenance.Digests{MD5: res.MD5, SHA1: res.SHA1, SHA256: res.SHA256})
+		haveProv = true
+		if prov.Finding != nil {
+			keep = true
+		}
+	}
+	if named || keep || c.kept < c.bound {
+		c.in.Results = append(c.in.Results, res)
+		if h != nil {
+			c.in.Heuristics = append(c.in.Heuristics, *h)
+		}
+		if haveProv {
+			c.in.Provenance[res.FilePath] = prov
+		}
+		c.kept++
+		return
+	}
+	c.omitted++
+}
+
+// report folds the counts into the Input and says what it shed.
+func (c *rowCollector) report(status func(string, ...interface{})) {
+	c.in.FilesScannedReported += c.scanned
+	c.in.RowsOmitted += c.omitted
+	if c.resolver != nil {
+		status("[*] Provenance: %s", c.resolver.Summary())
+		for _, n := range c.resolver.Notes() {
+			status("[WARN] provenance: %s", report.TermSafe(n))
+		}
+	}
+	if c.omitted > 0 {
+		status("[*] %d clean row(s) past the %d-row bound omitted from the listing; every detection is listed", c.omitted, c.bound)
+	}
+}
+
+// reportableRow reports whether the report prints anything about this file: a
+// detection, a verdict that is not clean, an error, a warning, a YARA match, or
+// a heuristic result that is more than an empty one.
+func reportableRow(res scanner.ScanResult, h *scanner.HeuristicResult) bool {
+	if res.Detected || res.Verdict != scanner.VerdictClean || res.Error != nil {
+		return true
+	}
+	if len(res.YaraMatches) > 0 || len(res.Warnings) > 0 {
+		return true
+	}
+	return h != nil && (h.Error != nil || h.Skipped != "" || len(h.Categories) > 0)
 }
 
 // runScanDaemon runs scanOnce on a fixed interval until SIGINT/SIGTERM, writing
