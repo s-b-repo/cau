@@ -1,6 +1,6 @@
 # Alerting and Detection Strategies
 
-One document per detector in the
+One document per detection strategy in the
 [Palantir ADS](https://github.com/palantir/alerting-detection-strategy-framework)
 format. Each answers the same nine questions so an analyst reading a hit
 knows what the detector is for, what it cannot see, why it fires on benign
@@ -22,3 +22,12 @@ Context, Blind Spots and Assumptions, False Positives, Validation, Priority,
 Response. Numbers in the blind-spot and false-positive sections come from
 [Limitations](../limitations.md) and [Evaluation](../evaluation.md); when a
 number there changes, the ADS changes with it.
+
+The table is the set that has an ADS, not the set of detectors. The
+format-specific passes — encoded executables (`encchain`), Shell Links, OLE /
+VBA, PDF, ISO 9660, archives, CHM, Linux packages and UEFI firmware — each fire
+on their own threshold with their own labeled classes, and those classes, their
+weights and their techniques are documented in their catalogues and in
+[Detectors](../detectors.md) rather than in an ADS. Adding one to this table
+means writing its nine sections with measured numbers, not renaming a
+detector doc.

@@ -67,7 +67,7 @@ The detectors above read files. Three more layers read the host as it runs, and
 | Plane | Command | Question it answers |
 |---|---|---|
 | **Process** | `cau ps` | is anything running that a benign system would not run? Fileless execution, masquerades, injection hooks, network shells and pipe relays, set-uid shells |
-| **Network** | `cau net` | which processes own the visible sockets, and what traffic looks suspicious? Socket snapshots identify fileless egress, known-bad peers, and beaconing across samples. On Linux, passive capture is enabled by default and adds advisories for port scans and half-open SYN floods. [Network detection and response](docs/network.md) |
+| **Network** | `cau net` | which processes own the visible sockets, and what traffic looks suspicious? Socket snapshots identify fileless egress, known-bad peers, beaconing across samples, and two listeners on one port that are not one program — the shape a bind shell uses to answer on the port of the service it hides behind. On Linux, passive capture is enabled by default and adds advisories for port scans and half-open SYN floods. [Network detection and response](docs/network.md) |
 | **Persistence** | `cau persist` | what will run again after a reboot or a login? |
 
 Response is tiered the same way everywhere: `--respond stop` freezes a confirmed
@@ -106,8 +106,8 @@ corroborate each other, and never lowers anything.
 
 | Area | Command | What it gives you |
 |---|---|---|
-| **Boot chain** | `cau boot-scan` | MBR and both GPT copies, every EFI binary on the ESP, Secure Boot state and dbx, WPBT and option ROMs. Read-only, and a test fails the build if it ever gains a write |
-| **Firmware** | `cau firmware` | a UEFI image's module inventory, through LZMA and nested volumes, with every module body run through the YARA rules |
+| **Boot chain** | `cau boot-scan` | MBR and both GPT copies, every EFI binary on the ESP, Secure Boot state and dbx, WPBT and option ROMs, and the one-shot `BootNext` override. Read-only, and a test fails the build if it ever gains a write |
+| **Firmware** | `cau firmware`, `cau firmware scan` | a UEFI image's module inventory, through LZMA and nested volumes, with every module body run through the YARA rules; `scan` finds the containers a device image actually holds (squashfs, cramfs, jffs2, ext, FAT, zip, tar, uImage, ISO) and runs the ordinary detectors over the members it can extract, naming what it could not open |
 | **Hardware identity** | `cau hwid` | DMI, NIC addresses, TPM PCRs and the entropy source, with `--record` and `--check` against a baseline, and `--redact` for sharing |
 | **Threat intel** | `cau intake` | STIX, MISP, MalwareBazaar, LOLDrivers and TAXII 2.1 with a persisted cursor, recording the provenance of every signature |
 | **SIEM delivery** | `cau scan --format`, `--sink-url`, `--wazuh-url` | fourteen formats, including STIX, ECS, CEF, LEEF, GELF, RFC 5424 syslog and OTLP, delivered over UDP, TCP, TLS or HTTPS. Free, and `cau defend` streams to Wazuh by itself |
@@ -160,7 +160,7 @@ failed, 4 usage.
 | [MCP server](docs/mcp.md) | `cau-mcp`: the engine over the Model Context Protocol, its tools/resources/prompts and the scan-root sandbox |
 | [Detectors](docs/detectors.md) | how each detector scores, its classes and techniques, and the numbers it was tuned on |
 | [Network plane](docs/network.md) | the network sensor's classes, the blocker's policy and backends, and how telemetry from other hosts is joined |
-| [Output formats](docs/output-formats.md) | the text report, JSON schema 1.13.0, SARIF 2.1.0 rule ids, OCSF Detection Findings, the exit policy |
+| [Output formats](docs/output-formats.md) | the text report, JSON schema 1.13.0, SARIF 2.1.0 rule ids, OCSF Detection Findings, the SIEM sink formats, the exit policy |
 | [Detection content](docs/detection-content.md) | signature databases, YARA conventions and the rule linter, the fuzzy-hash database |
 | [Detection engineering](docs/detection-engineering.md) | ADS documents, the ATT&CK coverage matrix and its gate, Pyramid of Pain, OCSF |
 | [Evaluation harness](docs/evaluation.md) | corpora, baselines, regression gates, every measurement behind the docs |
@@ -168,6 +168,7 @@ failed, 4 usage.
 | [Library usage](docs/library.md) | using the engine and the fusion lattice from Go |
 | [Architecture](docs/architecture.md) | the single-read pipeline, verdict tiers, design rules, layout |
 | [Packaging](docs/packaging.md) | the maintainer guide: what CI builds on push and tag, the release checklist, the signed apt repository |
+| [Pricing](docs/pricing.md) | what stays free (all detection and all on-host prevention, MIT, unmetered) and what the multi-agent console is paid for, rendered from `pricing.toml` |
 | [Limitations](docs/limitations.md) | what each detector cannot do, documented false-positive classes |
 | [Contributing](docs/contributing.md) | development, tests, the measure-or-don't-ship rule, the regex audit |
 | [PLAN.md](PLAN.md) · [CHANGELOG.md](CHANGELOG.md) | roadmap and design reasoning · release notes |
@@ -175,7 +176,8 @@ failed, 4 usage.
 ## Measured, not asserted
 
 Every row below was re-derived on `v0.3.0-2-g8cdb25b` (2026-11-11) unless the
-row says otherwise. Re-run them with `make eval-lab`, `make eval`, and the
+row says otherwise; the rows marked (0.5.2) were measured on the current
+release. Re-run them with `make eval-lab`, `make eval`, and the
 measurement tests named in [docs/evaluation.md](docs/evaluation.md).
 
 | Claim | Where it was measured | Result |
@@ -202,6 +204,9 @@ measurement tests named in [docs/evaluation.md](docs/evaluation.md).
 | the response really happens, and only where it should | the running kernel in QEMU, the real binary with its defaults as real root (`make vm-respond`) | 19/19: a shell on a TCP socket and a deleted binary stopped, one killed, a file moved to the vault and caught again when re-dropped; argv text, `/etc` and PID 1 left alone |
 | nothing regresses silently | `corpus/smoke` on every push | 100 % recall, 0 false positives, gated in CI against the committed baseline |
 | coverage claims are derived, not typed | `cau coverage` on every push | 95 techniques with content — 92 covered, 3 held honestly as `partial` — and 20 declared not-covered (`none`, owned by sensor/console, named with their analytic), gated against `baselines/attack-coverage.txt`; every bundled rule passes `cau rules lint` |
+| the rename-storm tripwire fires on renames, not on write volume | `cau defend`, synthetic blue/red pairs | a threshold burst trips it, three times the volume of *creations* does not, a drip across many directories does not, and a fully drained window stops reporting (0.5.2) |
+| the port-sharing bind shell excludes the protocols that legitimately share a port | measured live on the development host | the first run reported UDP 5353 held by an mDNS responder and an unattributed second binder — avahi-daemon — so that port is excluded as protocol-shared and the port beside it still reports (0.5.2) |
+| an executable hidden in a login-autostart directory is rare on a real host | `cau persist` on this host | 0 findings across the readable autostart surface (`/etc/xdg/autostart`, 23 entries; the user's autostart, 1; `/root`'s unreadable unprivileged), which is the engine's facet of T1564.001 (0.5.2) |
 
 Details and caveats in [docs/evaluation.md](docs/evaluation.md).
 

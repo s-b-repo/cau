@@ -7,14 +7,19 @@ the paths, and everything after `--` is a path.
 | Command | What it does |
 |---|---|
 | `cau scan` | scan files/dirs; detectors (PE/ELF/Mach-O, document, Linux-package), thresholds, formats, `--quarantine`, `--interval` (daemon) |
-| `cau ps` | read-only scan of the live process table over `/proc` (fileless, masquerade, injection, ptrace) |
-| `cau net` | snapshot visible sockets and process owners. Linux adds default-on packet advisories for scans and SYN floods. `block`, `unblock`, `blocks`, and `clear` manage firewall rules |
+| `cau ps` | read-only scan of the live process table — Linux reads `/proc` (fileless, masquerade, injection, ptrace, network shells); `--respond` stops confirmed ones |
+| `cau net` | snapshot visible sockets and process owners. Linux adds default-on packet advisories for scans and SYN floods. `block` / `unblock` / `blocks` / `clear` manage firewall rules, `dns` inspects the resolver |
 | `cau persist` | read-only persistence audit, of a live host or a mounted disk |
 | `cau defend` | the resident agent: every layer, correlated incidents, real-time file scanning, automatic response. `--report-only` watches without acting |
+| `cau notify` | show `cau defend` incidents as desktop notifications (KDE Plasma, GNOME); reads the incident log and changes nothing |
 | `cau boot-scan` | read-only boot-chain scan: MBR, GPT, the ESP, Secure Boot and dbx, WPBT, option ROMs |
 | `cau firmware` | parse a UEFI image: module inventory through LZMA and nested volumes, integrity, rules, implant blocklist |
 | `cau hwid` | snapshot the hardware identity; `--record` / `--check` against a baseline, `--redact` for sharing |
 | `cau installed` | audit already-installed packages' maintainer scripts in place (dpkg/pacman; RPM is a gap) |
+| `cau inventory` | report registered system software from local package and installer records |
+| `cau patches` | assess cached OS update and restart readiness |
+| `cau posture` | read firewall and disk-encryption settings, changing nothing |
+| `cau capabilities` | report platform capability providers and their support |
 | `cau feed` | abuse-intel feed (IPs/domains/URLs/hashes): `list` / `check` / `update` (offline cache, opt-in fetch) |
 | `cau hash` | print SHA-256, imphash, TLSH, ssdeep digests |
 | `cau cluster` | group PE files by import-table similarity |
@@ -23,9 +28,11 @@ the paths, and everything after `--` is a path.
 | `cau heldout` | manage the encrypted held-out recall corpus (init/pull/add/remove/list/manifest) |
 | `cau rules` | `lint` / `list` the YARA rules |
 | `cau coverage` | ATT&CK coverage matrix derived from content; `--frameworks` for the Unified Kill Chain view |
+| `cau model` | the signed registry of model artifacts: `list` / `verify` / `promote` / `rollback` (plus `card`, `score`) |
 | `cau quarantine` | vault flagged files: `add` / `list` / `restore` / `verify` / `delete` |
 | `cau canary` | plant decoy files and detect tampering |
 | `cau peel` | walk obfuscation chains through every common base, rot and Caesar, in parallel; `--jobs` for several files, `--stream` for live output (NOVEL-012) |
+| `cau evasion` | `report` / `bench`: how many bytes must change for each detector to stop firing, per file or per corpus |
 | `cau intake` | ingest a threat-intel feed (STIX / MISP / MalwareBazaar / LOLDrivers, or TAXII 2.1 with `--taxii`) into the DB, recording `--provenance` |
 | `cau update` | install a signed signature-DB bundle, fail-closed; refuses an older bundle unless `--allow-downgrade` |
 | `cau selftest` | verify detection content, the feed, the config and the binary against a baseline |
@@ -40,10 +47,11 @@ the paths, and everything after `--` is a path.
 | Flag | Meaning |
 |---|---|
 | `--quarantine` | move MALICIOUS-verdict files into the vault (free prevention) |
+| `--quarantine-level <bar>` | what `--quarantine` blocks: `malicious` (hash/YARA, the default) or `suspicious` (also the fused multi-indicator score) |
 | `--quarantine-store <dir>` | vault directory |
 | `--interval <dur>` | daemon mode: re-scan every interval until SIGINT/SIGTERM |
 | `--signers <file>` | flag binaries signed by a known-abused certificate (lolcerts) |
-| `--format <fmt>` | text, json, sarif, ocsf, or a SIEM sink: ecs, cef, leef, gelf, syslog, syslog-ecs, syslog-cef, syslog-leef, otlp |
+| `--format <fmt>` | text, json, sarif, ocsf, stix, or a SIEM sink: ecs, cef, leef, gelf, syslog, syslog-ecs, syslog-cef, syslog-leef, otlp |
 | `--sink-url <url>` | deliver a sink format over `udp://`, `tcp://`, `tls://` or `https://` |
 | `--wazuh-url <url>` | post findings to a Wazuh manager (free) |
 
@@ -60,5 +68,6 @@ packet collection is incomplete and there are no findings.
 
 ## Exit codes
 
-`0` completed with no findings · `1` finding or verification failure ·
-`2` incomplete collection · `3` run failed · `4` usage error.
+`0` completed with nothing at or above `--fail-on` · `1` a finding at or above
+`--fail-on` · `2` some files could not be scanned / collection was incomplete ·
+`3` the run failed · `4` usage error.

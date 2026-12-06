@@ -6,8 +6,8 @@ sequences and their combinations, with the rule's meta carried into the
 report.
 
 ## Categorization
-Per rule, from `meta.mitre_attack` (bundled rules: T1003, T1027.007,
-T1059.001, T1486, T1555). Pyramid of Pain: tools. Tier: MALICIOUS.
+Per rule, from `meta.mitre_attack` (bundled rules: T1003, T1027.007, T1059.001,
+T1059.003, T1082, T1486, T1555). Pyramid of Pain: tools. Tier: MALICIOUS.
 
 ## Strategy Abstract
 Rules are compiled once at startup with libyara and matched in memory, with

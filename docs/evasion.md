@@ -99,7 +99,12 @@ evasion bench: corpus/smoke/manifest.json
   encchain encchain.elf                1         1  1 byte(s)
   hash Smoke_Hash Synthetic Sample     1         1  1 byte(s)
   yara generic_ransomware_extensi…     1         1  1 byte(s)
+  static dynamic.interp-unusual        1         0  n/a
+  static imports.loader-only           1         0  n/a
+  static segment.exec-high-entropy     1         0  n/a
   static segment.rwx                   1         0  n/a
+  yara lokibot_stealer                 1         0  2 byte(s)
+  yara mimikatz_strings                1         0  2 byte(s)
   yara wannacry_ransomware             1         0  2 byte(s)
   stego stego.codepoints               1         0  48 byte(s)
 ```

@@ -21,6 +21,8 @@ written in Go. These pages are the reference; the repository
 | [Architecture](architecture.md) | the single-read pipeline, verdict tiers, design rules, repository layout |
 | [Limitations](limitations.md) | what each detector cannot do, the documented false-positive classes |
 | [Contributing](contributing.md) | development environment, tests, the measure-or-don't-ship rule, corpus policy, the regex audit |
+| [Packaging](packaging.md) | the Debian/Kali `.deb`, the Arch PKGBUILD and the RPM spec, the signed apt repository, and the release workflow with its desktop installers |
+| [Pricing](pricing.md) | what stays free (all detection and all on-host prevention/response, MIT, unmetered) and what the multi-agent console is paid for, rendered from [`pricing.toml`](../pricing.toml) |
 
 Roadmap and design reasoning live in [PLAN.md](../PLAN.md); release notes in
 [CHANGELOG.md](../CHANGELOG.md).

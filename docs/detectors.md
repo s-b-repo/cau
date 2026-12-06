@@ -137,7 +137,8 @@ module needs to find and patch kernel text (`kallsyms_lookup_name`,
 `sys_call_table`), which no ordinary driver imports.
 
 The indicator tables are in `scanner/heuristics.go`; `scanner.Categories()`
-returns this table programmatically.
+returns this table programmatically. `--no-heuristics` disables the pass and
+`--heuristic-threshold` tunes the score.
 
 ## Static structure
 
@@ -192,7 +193,9 @@ relocatable objects and kernel modules), and the Mach-O parts on Mach-O images
 Findings are labeled **anomaly classes**, each with a weight, a category and
 an ATT&CK technique where one applies. Categories are capped (Sections 5,
 Entry Point 4, Headers 3, Imports 3, Packer 4, Signature 8, Overlay 2,
-Format 3, Similarity 8; for ELF also Dynamic Linking 4 and Kernel Module 3)
+Format 3, Similarity 8; for ELF also Dynamic Linking 4, Kernel Module 3 and
+Persistence 6, the cap on the persistence content classes, which keeps them
+together below the threshold on purpose)
 and the threshold is 8, so several independent things must be wrong at once.
 
 | Class | Weight | Meaning |
@@ -212,6 +215,7 @@ and the threshold is 8, so several independent things must be wrong at once.
 | `packer.credential-imports` | 3 | a *packed* executable whose import table still names the credential stores' own libraries (`samlib`, `samsrv`, `cryptdll`, `lsasrv`, `vaultcli` and the authentication packages), or a credential API that happened to survive (`SamConnect`, `LsaRetrievePrivateData`, `LsaFreeReturnBuffer`, the vault enumerators) (T1003). A packer keeps one import from each library so the loader can map it: the list of libraries survives packing, and so does the function list, because a packer that keeps the import table keeps the names the loader needs to rebuild the address table. All five packed tools in the corpus keep theirs. The libraries a remote dumper shares with every file manager and every Qt program are deliberately not read |
 | `overlay.high-entropy`, `overlay.present` | 2, 1 | data appended past the last section (T1027.009) |
 | `authenticode.vendor-name-self-signed` | 6 | a self-signed certificate wearing a well-known vendor's name crosses the threshold on its own (T1036.001) |
+| `authenticode.known-abused-signer` | 9 | a *valid* signature from a certificate on the operator-supplied known-abused blocklist (`--signers`, the lolcerts sha-1 / serial feed): a stolen key, not a forged one, so it crosses the threshold on its own (T1553.002) |
 | `authenticode.self-signed`, `.no-codesign-eku`, `.long-validity`, `.compiled-outside-validity`, `.parse-error` | 3, 2, 1, 2, 1 | signer implausibility (T1553.002, T1070.006, T1036.001) |
 | `format.truncated`, `.section-overlap`, `.no-sections`, `.unparseable` | 2 each | malformed images |
 | `fuzzy.tlsh`, `fuzzy.ssdeep`, `fuzzy.imphash` | 8, 5–8, 4 | similarity to a database entry |
@@ -224,18 +228,33 @@ ELF classes (the shared names above keep their weights; `segment.*` is the
 | `segment.rwx` | 3 | writable and executable `PT_LOAD` (T1027.009) |
 | `segment.exec-high-entropy`, `segment.virtual-raw-mismatch` | 2, 2 | executable segment above 7.0 bits/byte; executable segment far larger in memory than on disk (T1027, T1027.002) |
 | `section.headers-missing` | 2 | no section table at all: sstrip, a packer or a hand-built loader (T1027.002) |
+| `elf.tiny-loader` | 3 | an ELF too small to be linker output, with no sections and no interpreter: a hand-built stub (T1027.002) |
 | `section.name-perm-mismatch`, `section.exec-unusual-name` | 2, 1 | as for PE; the kernel's own executable section names and `.text.*` are exempt |
 | `entrypoint.zero`, `.outside-segments`, `.non-exec-segment`, `.outside-sections`, `.non-exec-section` | 2, 3, 2, 2, 2 | where the entry point lands |
 | `segment.exec-stack`, `segment.no-gnu-stack` | 2, 1 | `PT_GNU_STACK` requests an executable stack, or is absent from a dynamically linked image |
 | `dynamic.interp-unusual` | 2 | program interpreter outside the system loader directories or not named like a loader (T1574) |
 | `dynamic.rpath-insecure` | 2 | `RPATH` / `RUNPATH` with a relative or empty component, or under `/tmp`, `/dev/shm`, `/home` and the like (T1574); `$ORIGIN` idioms are informational |
 | `dynamic.needed-path`, `dynamic.textrel`, `dynamic.init-outside-code` | 1, 1, 2 | dependency named by path; text relocations; `DT_INIT` outside executable memory (T1574, T1027) |
+| `dynamic.preinit-in-library` | 1 | a shared object carrying `.preinit_array` entries the loader ignores: present only in hand-built objects |
 | `dynamic.preload-interposer` | 3 | a shared object that defines two or more of the libc entry points preload rootkits replace (`readdir`, `open`, `stat`, `accept`, `execve`, `ptrace`, ...) and imports `dlsym` to reach the originals (T1574.006); sanitizer runtimes, fakeroot, `libeatmydata`, sudo's noexec shims and other known interposers are reported at weight 0 under `-known` |
 | `imports.none`, `.loader-only`, `.minimal` | 2, 2, 1–2 | a dynamically linked image that imports nothing, only `dlopen` / `dlsym` and memory calls, or three or fewer substantive symbols (T1027.007); statically linked images are informational |
 | `packer.upx` / `packer.generic` | 2 / 3 | UPX by its `UPX!` markers (the copyright banner alone is not evidence: the `upx` binary carries it); otherwise no section table plus a packed executable segment plus nothing imported |
 | `overlay.present`, `overlay.high-entropy` | 1, 2 | data past the end of every header, segment and section (T1027.009); an AppImage's appended filesystem is informational |
 | `module.unsigned`, `module.info-missing` | 1, 2 | a kernel module without an appended signature (presence only: the keyring is not here), or without `.modinfo` vermagic (T1014) |
 | `header.class-machine-mismatch`, `format.program-table-invalid`, `format.section-table-invalid`, `format.truncated`, `format.interp-without-dynamic`, `format.type-unknown` | 1, 2, 2, 2, 2, 2 | malformed images; a section table pointing outside the file is the classic trick that breaks analysis tools while the loader does not care |
+
+The loadable part of an ELF is also read for what a compiled binary can carry
+that a script would otherwise have to — the path of a file that installs
+something, or a public key to install it with:
+
+| Class | Weight | Meaning |
+|---|---|---|
+| `content.direct-syscalls` | 2 (Imports) | a dynamically linked image whose code loads sensitive syscall numbers and traps directly instead of calling libc (T1106) |
+| `content.ssh-authorized-key` | 3 | an `authorized_keys` path together with a complete embedded OpenSSH public key (T1098.004) |
+| `content.sshd-config-edit` | 3 | the `sshd_config` path together with a login-widening directive written with its value (T1098.004) |
+| `content.cron-job` | 3 | a crontab location or a crontab invocation together with a crontab line (T1053.003) |
+| `content.systemd-unit` | 2 | a persistent systemd unit directory together with a whole unit-file body (T1543.002) |
+| `content.autostart-multi` | 3 | three or more autostart mechanisms named, at least one with the body to install (T1547) |
 
 Honesty rules baked into the output: packed is not malicious (a Debian-shipped
 UPX binary is packed, correctly, by provenance); signature presence is not
@@ -256,9 +275,11 @@ weight 0.
 
 `static.Classes()` returns this catalog programmatically, with a test that
 pins it to the emitting code; `cau coverage` reads it.
-`cau hash` prints the digests, `cau cluster` groups PE and ELF files by
-import similarity (exact imphash or ELF import-set hash, then MinHash / LSH
-over import sets).
+`--no-static` disables the pass and `--static-threshold` tunes the score;
+`--no-fuzzy` skips TLSH/ssdeep altogether, which also switches off the
+similarity lookups. `cau hash` prints the digests, `cau cluster` groups PE and
+ELF files by import similarity (exact imphash or ELF import-set hash, then
+MinHash / LSH over import sets).
 
 ## Invisible codepoints (stego)
 
@@ -376,13 +397,15 @@ nothing: one base64 blob in a script is the same packaging as one base64 file.
 | `peel.revealed-executable` | 60 | a PE or ELF at depth 2 or more, or behind a substitution |
 | `peel.revealed-script` | 40 | a script at depth 2 or more, or behind a substitution |
 | `peel.exhausted` | 30 | a chain outlived the budget, which is never reported as clean |
+| `peel.deep-chain` | the depth total: 15 a layer past 2, capped at 100 | four or more layers peeled even when no payload qualified under them |
 
 Depth past 2 adds 15 per layer, and a substitution adds 15 at any depth, because no
 packaging tool writes one. The threshold is 50. One budget covers the whole tree:
 512 nodes, 64 MiB of decoded output, depth 32, 6 branches per node, 5 seconds.
 Everything is T1027 and NOVEL-012, and the chain signature, such as
 `base64>rot13>flate`, is the family key. Over 130,673 benign files it flagged
-10 (0.0077 %), all real payloads inside offensive tooling.
+10 (0.0077 %), all real payloads inside offensive tooling. `--no-peel`
+disables it and `--peel-threshold` tunes the score.
 
 ## Shell Link (.lnk)
 
@@ -560,6 +583,15 @@ T1027). The default threshold is 8; a benign source tarball of ordinary
 files scores zero, while a one-member `invoice.pdf.exe` ZIP crosses on the
 double-extension-plus-single-executable combination alone.
 
+An OOXML document is a zip, and two things inside it are invisible to plain
+container hygiene: the `vbaProject.bin` a macro-enabled document carries (the
+OLE pass never sees it, because the zip is not a compound file) is decompressed
+within its own caps and run through the OLE pass, and its findings are carried
+as `archive.ooxml.*` with the OLE weights; and a Word document's attached
+template (`word/_rels/settings.xml.rels`) that is an `http`/`https`/`file` URL
+is `archive.ooxml.remote-template` (T1221), reported with the target host only,
+never the URL.
+
 It is SUSPICIOUS-tier, never MALICIOUS. `--no-archive` disables it and
 `--archive-threshold` tunes the score.
 
@@ -659,6 +691,7 @@ than convicts.
 | `behavior.fanotify-ignored-mask` | NOVEL-008 | the same listener asking **not** to be told about some events. An ignored mask is the suppression primitive, so it scores above the listener itself |
 | `behavior.systemd-generator` | NOVEL-009 | a unit under `/run/systemd/generator` that no package owns: it adds itself at every boot |
 | `behavior.bpf-program` | NOVEL-010 | a pinned object under `/sys/fs/bpf` that no package owns: a program loaded into the kernel |
+| `behavior.rename-storm` | — (an inversion-table row, not a NOVEL id) | 200 or more renamed paths in one data directory inside a 30-second window: the canonical ransomware tripwire (T1486). The count is of renames, not writes, and the anchor is the location, never the file extension, which is attacker-chosen |
 
 The benign anchor is the package database, and it is reported: with no package
 database there is no anchor, so the inventories are published without one and
@@ -722,7 +755,8 @@ is capped (0.75, no more than one corroborating source), so no amount of chainin
 can run away from the evidence. Chains build only on sources that already count —
 never a way to resurrect evidence the lattice discarded below the floor. The
 default engine verdict uses this hybrid (`fusion.FuseChained`); the flat weighted
-sum (`fusion.Fuse`) remains available to library callers.
+sum (`fusion.Fuse`) remains available to library callers. `--no-fusion` disables
+the lattice, so every detector is judged on its own threshold again.
 
 The lattice never creates evidence: a file silent on every detector stays
 clean, and raising any input never lowers the fused score or tier (a

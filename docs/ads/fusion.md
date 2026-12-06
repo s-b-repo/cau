@@ -49,7 +49,7 @@ files of the Kali Windows tool set; the nearest benign file (UPX-packed
 `scanner/fusion/fusion_test.go` (monotonicity, floor and cap cases);
 `scanner/fusion/chain_test.go` (chain matching, the distinct-source bipartite
 assignment, the bonus cap); `scanner/engine_fusion_test.go`; the `fusion` eval
-detector and the "Fused-only detections" summary line.
+detector; and the "Fused-only detections" line the text report prints.
 
 ## Priority
 Medium, with the confidence field as the tie-breaker: high confidence is two

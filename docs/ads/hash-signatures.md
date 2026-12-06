@@ -17,9 +17,12 @@ the fusion lattice never downgrades it.
 The database is pipe-delimited text validated on load (type, hex, exact
 length per type, no duplicates, conflicts kept at the first entry and
 reported). The reported signature count is the number of entries that can
-actually match. `cau add-hash` appends through the same validation. Phase 4
-of the plan replaces hand-typed entries with MalwareBazaar / MISP /
-LOLDrivers intake.
+actually match. `cau add-hash` appends through the same validation. Instead of
+hand-typed entries there is now an intake: `cau intake` reads STIX, MISP,
+MalwareBazaar and LOLDrivers feeds (or a TAXII 2.1 collection) and appends what
+is not already there, never re-labelling an existing entry; the weekly
+`.github/workflows/intake.yml` run publishes candidates for a human to promote,
+and `cau update` installs a signed database from the release channel.
 
 ## Blind Spots and Assumptions
 A single flipped byte defeats it. It assumes the database is current and

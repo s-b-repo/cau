@@ -459,17 +459,18 @@ attribution on top of the overall verdict.
 
 ### Near misses
 
-The report also carries a `near_miss` section: for each scored detector
-(`heuristic`, `static`, `stego`, `encchain`), how close the benign samples
-came to firing without crossing the line. A clean corpus can only ever count
-the false positives it already has; it cannot, on its own, say how close it
-came to more. The near-miss metric answers that — the count of benign files
-the detector scored but did not fire on, the width of the "near" band (a
-quarter of the threshold), how many fell inside it, the single closest margin,
-and the full margin histogram. A detector whose nearest benign file sits one
-point under the threshold is one tuning change away from a false-positive
-storm; one whose nearest benign file is far below has headroom. Each scored
-bridge detector records its sub-threshold score for every file (see
+The report also carries a `near_miss` section: for every scored detector
+(`heuristic`, `static`, `stego`, `encchain` and the document, container and
+package passes), how close the benign samples came to firing without crossing
+the line. A clean corpus can only ever count the false positives it already
+has; it cannot, on its own, say how close it came to more. The near-miss metric
+answers that — the count of benign files the detector scored but did not fire
+on, the width of the "near" band (a quarter of the threshold), how many fell
+inside it, the single closest margin, and the full margin histogram. A detector
+whose nearest benign file sits one point under the threshold is one tuning
+change away from a false-positive storm; one whose nearest benign file is far
+below has headroom. Each scored bridge detector records its sub-threshold score
+for every file (see
 `internal/eval/scannerbridge`), so this is measured, not estimated. Binary
 detectors (`hash`, `yara`, `fusion`) have no score and no margin, so they do
 not appear.

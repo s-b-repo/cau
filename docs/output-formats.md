@@ -35,6 +35,7 @@ everything else, then a summary. Markers:
 |---|---|
 | `[!] DETECTED (Hash)` / `(YARA)` | MALICIOUS, with the signature or the rule, its meta and the matched strings at their offsets |
 | `[!] DETECTED (Heuristics)` / `(Static)` / `(Stego)` | SUSPICIOUS, with the score, the threshold and the categories, anomaly classes or codepoints responsible, each with its technique |
+| `[!] DETECTED (Encoded executable)`, `(Shell Link)`, `(OLE macro)`, `(PDF document)`, `(ISO container)`, `(Linux package …)`, `(archive …)`, `(CHM help file)`, `(Tradecraft)`, `(obfuscation chain)` | SUSPICIOUS, one label per file-plane detector, each with its own score, threshold and finding classes |
 | `[!] DETECTED (Fusion)` | SUSPICIOUS by corroboration: no single detector crossed, the agreeing sources are listed with their ratios and evidence |
 | `[+] Fusion` | the fused view of a file some detector already flagged, printed only when at least two sources agreed |
 | `[~] LOW SUSPICION` | sub-threshold evidence, with the score and the classes seen |
@@ -65,6 +66,7 @@ should ignore unknown fields.
     "pdf_detections": 0, "iso_detections": 0, "linuxpkg_detections": 0,
     "archive_detections": 0, "chm_detections": 0, "peel_detections": 0, "tradecraft_detections": 0,
     "fusion_detections": 0,              // suspicious by corroboration only
+    "provenance_resolved": 0, "provenance_modified_binaries": 0,  // only with --provenance
     "errors": 0, "elapsed_ms": 12,
     "heuristic_threshold": 7, "static_threshold": 8, "stego_threshold": 4,
     "encchain_threshold": 8, "lnk_threshold": 8, "ole_threshold": 8,
@@ -100,6 +102,7 @@ Per file:
 | `peel` | `score`, `threshold`, `detected`, `skipped`, `outcome`, `max_depth`, `primary_signature` (the ordered chain, e.g. `base64>gzip>base64`), `exhausted`, `exhaust_reason`, `findings[]` (NOVEL-012) |
 | `tradecraft` | `score`, `threshold`, `detected`, `skipped`, `decoded` (carrier layers analysed), `findings[]` (`class`, `score`, `technique`, `detail`, `evidence`) — behaviour in scripts and payload bytes. Classes span web shells (`tradecraft.webshell.*`), network shells (`tradecraft.netshell.*`), in-memory loaders (`tradecraft.memory.*`), shellcode primitives (`tradecraft.shellcode.*`), living-off-the-land abuse (`tradecraft.lolbin.*`, `tradecraft.gtfobins.*`), script tradecraft (`tradecraft.script.*`), trusted-SaaS C2 channels (`tradecraft.c2service.*`) and EDR-bypass primitives (`tradecraft.bypass.*`) |
 | `fusion` | `tier`, `score`, `threshold`, `confidence`, `agreed[]`, `techniques[]`, `novel[]`, `frameworks[]` (per-technique ATT&CK + Unified Kill Chain phase/stage), `corroborated`, `explanation`, `sources[]` (`name`, `role`, `hit`, `score`, `threshold`, `ratio`, `weight`, `counted`, `skipped`, `evidence[]` with `label`, `detail`, `technique`, `novel`, `weight`). The engine verdict applies the attack-path chaining layer (`FuseChained`); the chaining bonus is folded into `score`/`tier`. |
+| `provenance` | present only with `--provenance`: `manager`, `package`, `version`, `state` (owned-intact, owned-modified, owned-conffile, owned-unverifiable, unowned, unsupported, unknown), `shipped_digest` with its `digest_algo`, and a `finding` (`provenance.modified-system-binary`) when an owned, non-conffile executable no longer matches the package's digest. Context, never a score, and it never changes the verdict or the exit code |
 
 Verdict precedence per file: `error` when the file could not be read or a
 pass failed on it, `malicious` on a hash or YARA hit, `suspicious` on a
@@ -151,6 +154,8 @@ one result per finding.
 | `heuristic/score` | note | a heuristic breach, with every indicator in `properties.indicators` |
 | `static/score` | note | a static breach, with the anomalies, imphash (PE) or import hash and interpreter (ELF), packer and TLSH in properties |
 | `stego/zero-width`, `stego/bidi-control`, `stego/tag`, `stego/variation-selector` | note | one result per scored stego class, with a byte-offset region (`byteOffset`, `byteLength`, `startLine`) at the first hidden codepoint and the modifiers in properties |
+| `encchain/pe`, `encchain/elf`, `lnk/…`, `ole/…`, `pdf/…`, `iso/…`, `peel/…` | note | one rule per finding class of those detectors: the class's own name with the detector prefix swapped for the class's (`lnk.command.powershell` becomes `lnk/command.powershell`) |
+| `provenance/modified-system-binary` | note | with `--provenance`: a package-owned file whose bytes no longer match what the package shipped (T1554), reported, never scored |
 | `fusion/corroborated` | note | a fused verdict reached by corroboration, with the agreeing sources, techniques and the one-line explanation |
 | `scan/error` | warning | a file that could not be scanned: a coverage gap, not a clean bill of health |
 
@@ -245,8 +250,12 @@ Each standard has a committed conformance fixture under
 one LEEF event, one GELF message, one ECS document, one OCSF object, one OTLP
 batch). The test suite regenerates each, compares it byte for byte and parses
 it back with a reader written against the standard, so a change to a profile
-is a visible fixture diff. `--sink-url` delivers these formats to a collector;
-see [cli.md](cli.md#siem-sink-formats-and-forwarding-free).
+is a visible fixture diff. `--sink-url` delivers these formats to a collector:
+`--sink-format` picks which one and defaults to `--format` when that is a sink
+format, and `stix` is a document rather than a sink format and is never sent.
+The transports are `udp://`, `tcp://`, `tls://` and `https://` (`otlp` is
+HTTP-only), and none of them can ever fail a scan — see
+[cli.md](cli.md#siem-sink-formats-and-forwarding-free).
 
 ## STIX
 

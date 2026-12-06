@@ -58,7 +58,8 @@ sudo cau ps --format json    # full visibility, machine-readable
 It catches what a file scan structurally cannot — a dropper that decoded and
 executed in memory (memfd, deleted binary, `/dev/shm`), a process masquerading as
 `btop`/`sshd`/`[kworker]`, a `.so` injected from a world-writable or deleted path,
-and reverse-shell command lines. Exit `0` clean, `1` flagged, `4` usage.
+and reverse-shell command lines. Exit `0` clean, `1` flagged, `2` collection
+unavailable or incomplete, `4` usage.
 
 ## Prevent (free)
 
@@ -70,8 +71,9 @@ cau scan --dir /mnt/usb --quarantine
 cau scan --dir / --quarantine --quarantine-store /var/lib/cau/quarantine
 ```
 
-`--quarantine` is explicit and off by default (the move is destructive). It acts
-only on the MALICIOUS tier (hash/YARA), never on sub-threshold suspicions.
+`--quarantine` is explicit and off by default (the move is destructive). By
+default it acts only on the MALICIOUS tier (hash/YARA); `--quarantine-level
+suspicious` widens it to the fused multi-indicator tier as well.
 
 The vault is a neutralized, integrity-sealed store:
 
@@ -91,7 +93,7 @@ instead of restoring wrong bytes.
 
 ```sh
 cau canary plant --dir /srv/share/.decoys --manifest canary.json --count 8
-cau canary check --manifest canary.json      # modified/deleted/meta-changed → exit 1
+cau canary check --dir /srv/share/.decoys --manifest canary.json   # tripped → exit 1
 ```
 
 A decoy nobody advertised has no legitimate reason to be touched, so a tripped

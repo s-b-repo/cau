@@ -192,7 +192,7 @@ This installs:
 | `$PREFIX/share/cau/signatures/fuzzy.txt` | the fuzzy-hash database (empty on purpose, see [Detection content](detection-content.md)) |
 | `$PREFIX/share/man/man1/cau*.1` | the man pages |
 | `$PREFIX/share/licenses/cau/LICENSE` | the license |
-| `$PREFIX/share/doc/cau/` | this documentation, the README and the changelog |
+| `$PREFIX/share/doc/cau/` | the README and the changelog |
 | `$PREFIX/share/bash-completion/completions/cau` | bash completion |
 | `$PREFIX/share/zsh/site-functions/_cau` | zsh completion |
 | `$PREFIX/share/fish/vendor_completions.d/cau.fish` | fish completion |
@@ -278,7 +278,8 @@ it from a checkout still builds that release. It builds from the vendored module
 tree without contacting the Go module proxy or downloading a toolchain, and
 stamps `pkgver` into both binaries. CI separately stages the current checkout
 as a source archive so every change is packaged and tested before release. The packaged
-systemd units run as the unprivileged `cau` user, so the package ships a
+scan and daemon units run as the unprivileged `cau` user (the defend unit runs as
+root), so the package ships a
 `sysusers.d` snippet that creates that system account (no home, no login shell)
 at install time; on a host without systemd-sysusers, create it yourself with
 `useradd --system --no-create-home --shell /usr/sbin/nologin cau` before
@@ -293,7 +294,7 @@ release is the one `cau selftest` verifies against.
 
 ## Release tarballs
 
-The first tag, `v0.1.0`, was cut on 2026-11-02. Every `v*` tag triggers the CI
+The first tag, `v0.1.0`, was cut on 2026-11-04. Every `v*` tag triggers the CI
 release job, which builds `cau-<tag>-linux-amd64.tar.gz` with the rules and
 signatures and attaches it to the GitHub release together with `SHA256SUMS`,
 the `cau_<version>-1_amd64.deb`, the `cau-kali_<version>-1_amd64.deb` and the
@@ -308,9 +309,10 @@ or build from source.
 
 `SHA256SUMS` is signed with the release key, and `cau verify-self` checks a
 binary against it, but it only covers what the release job staged into its own
-`dist/` before signing: the source tarball `cau-<tag>-linux-amd64.tar.gz`, the
-binaries `cau-<tag>-linux-amd64` and `cau-<tag>-linux-arm64`, the Android
-binaries and archives `cau-<tag>-android-arm64` and `cau-<tag>-android-amd64`,
+`dist/` before signing: the source tarball `cau-<version>.tar.gz`, the binaries
+`cau-<version>-linux-amd64` and `cau-mcp-<version>-linux-amd64` (each also as a
+`.tar.gz` and with a CycloneDX `.cdx.json`), the Android
+binaries and archives `cau-<version>-android-arm64` and `cau-<version>-android-amd64`,
 the Windows and macOS release archives, the update bundle
 (`hashes.txt`, `manifest.json`, `manifest.json.sig`), the integrity baseline
 `integrity.json`, the pinned public key `release-pubkey.hex` and the distro

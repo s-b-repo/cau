@@ -149,6 +149,7 @@ observation of published list prices, not a negotiated deal.
 | Baseline covers protection + management | yes | **Assumption** | whole-product comparison, not detection-only |
 | Host refresh cycle | 4 years | **Assumption** | licenses move with re-purchased hosts |
 | Deployment labour | 1 operator-day / 100 agents | **Assumption** | enroll, group and baseline |
+| Per additional tenant / month | $40 | **Assumption** | draft add-on rate; confirm with the owner before quoting it |
 | Scan metering / egress | $0 | Fact | no per-scan charge for the free engine |
 
 ### Worked examples (3-year horizon, draft)

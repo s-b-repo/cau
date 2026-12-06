@@ -5,18 +5,19 @@
 ```sh
 source scripts/dev-env.sh   # only for a user-local Go / libyara layout
 make build                  # ./cau
-make lint                   # gofmt + go vet
+make lint                   # gofmt + go vet + the pipeline regression checks
 make test                   # unit tests
 make test-race              # with the race detector; the CI `test` lane
-make bench                  # YARA, heuristics, static and stego benchmarks
+make bench                  # scanner, static, stego and peeler benchmarks
 make eval                   # validate the smoke corpus, run it, gate against the baseline
+make vm-respond             # prove the response on a real kernel in QEMU, as root
 make regex-audit            # sweep the tree for bug shapes; a new hit fails
-make ci                     # lint + build + race tests + eval + the sweep; the local aggregate
+make ci                     # lint + build + race tests + the detection gates + the sweep; the local aggregate
 ```
 
 `.github/workflows/ci.yml` runs these same targets as six named, time-bounded
 lanes (`lint`, `test`, `gates`, `selfscan`, `fuzz`, `reproducible`) instead of
-one serial `make ci` job. Three more workflows sit beside it:
+one serial `make ci` job. Four more workflows sit beside it:
 
 - `.github/workflows/package.yml` — the packaging proof (every distro package
   built, installed into a clean container and driven with a scan).
@@ -28,24 +29,35 @@ one serial `make ci` job. Three more workflows sit beside it:
   content gates in one place.
 - `.github/workflows/release.yml` — the release: a main release, a patch
   release and a beta, all built and signed by the same steps.
+- `.github/workflows/android.yml` — the Android builds (arm64 phones and amd64
+  emulators, NDK toolchain, a pinned libyara).
+- `.github/workflows/intake.yml` — the weekly intelligence-intake run: feeds
+  become *candidate* signatures published as an artifact, never committed, so
+  promotion stays a human's pull request.
+- `.github/workflows/native.yml` — the Windows and macOS installers and their
+  smoke tests.
+- `.github/workflows/wiki.yml` — `wiki/` to the GitHub wiki.
 
-- **`lint` (15 min)** runs `gofmt` + `go vet`, the regex sweep for bug shapes
-  (`make regex-audit`: a hit that is not in `scripts/regex-audit.baseline` fails
-  the job, because a baseline entry stands for a hit somebody read), plus a
+- **`lint` (15 min)** runs `gofmt` + `go vet` and the pipeline regression
+  checks (`make lint`), `actionlint` over the workflows, the regex sweep for bug
+  shapes (`make regex-audit`: a hit that is not in `scripts/regex-audit.baseline`
+  fails the job, because a baseline entry stands for a hit somebody read), plus a
   `vendor/` consistency gate (`go mod vendor && git diff --exit-code -- vendor`),
   so a stale committed tree fails here where it costs seconds instead of in the
   Debian and Arch builds that carry `GOPROXY=off`.
 - **`test` (45 min)** runs `make test-race` over every package.
 - **`gates` (20 min)** runs `make build build-mcp`, `make lint-rules`,
   `make coverage` (the ATT&CK-coverage gate against `baselines/attack-coverage.txt`),
-  `make eval` (the smoke-corpus recall + FP regression gate) and, on `main`,
-  proves `dpkg-buildpackage -us -uc -S` builds the Debian source package from
-  a sanitised copy of the tree.
+  `make eval` (the smoke-corpus recall + FP regression gate, which runs the
+  temporal gate too) and `make temporal-gate` as its own step, so a failure says
+  which of the two gates failed. The Debian and Arch packaging proofs live in
+  `package.yml`.
 - **`selfscan` (20 min)** runs `cau scan --dir .` in SARIF and OCSF and
   uploads `cau.sarif` to GitHub code scanning via `github/codeql-action/upload-sarif`.
 - **`fuzz` (30 min)** runs `make fuzz FUZZTIME=30s`, a coverage-guided hunt
   over every `Fuzz*` target. Seeds already run as unit tests, so this lane
-  buys mutation coverage, not re-runs.
+  buys mutation coverage, not re-runs; the nightly `schedule` raises the budget
+  to 4 minutes per target inside a 180-minute job.
 - **`reproducible` (20 min)** builds the same checkout in two directories of
   different depth and requires the binaries to be byte-identical.
 
@@ -55,8 +67,9 @@ patch release or a beta — see [packaging.md](packaging.md#releases).
 
 A per-ref `concurrency` group cancels a superseded pull-request run; a nightly
 `schedule` is the drift canary for CGO against a moving Go / libyara / glibc
-runner image; pull requests that touch only Markdown, wiki, docs, completions,
-packaging, scripts or `debian/` get no runner time. The lanes share the
+runner image; pull requests that touch only Markdown, wiki, docs, completions or
+`debian/` get no runner time — `scripts/` and `packaging/` do, because they move
+the release wiring. The lanes share the
 `.github/actions/cau-env` composite action (Go pinned by `go.mod`,
 libyara 4.3+, pkg-config).
 
@@ -82,7 +95,9 @@ Go 1.24, libyara 4.3 with headers and pkg-config are required; see
    baselines. New static classes go in `static.Classes()` (a test fails
    otherwise); a new technique id fails `make coverage-gate` until it is
    recorded in `baselines/attack-coverage.txt` with `make coverage-record`,
-   and every detector change is reflected in its [ADS](ads/README.md).
+   and every detector change is reflected in its [ADS](ads/README.md) where it
+   has one — the format-specific passes are documented in
+   [detectors.md](detectors.md) instead.
 3. **Synthetic fixtures only.** Nothing in this repository is built from a
    real sample. PE fixtures are constructed in the tests (`scanner/static/pe_test.go`);
    text fixtures are prose. Real corpora are referenced by hash and URL from
@@ -101,8 +116,9 @@ Go 1.24, libyara 4.3 with headers and pkg-config are required; see
    `Engine.ScanFile` recovers per file so one bad file cannot drop a whole
    directory scan. A fuzz crasher is committed as a seed under
    `testdata/fuzz/` and fixed before merge.
-7. **Standard library** for reporters and the harness; the YARA binding is
-   the only third-party module.
+7. **Standard library** for the reporters and the harness. The third-party
+   modules are the YARA binding and the TLSH and ssdeep fuzzy-hash libraries
+   the similarity pass is built on; everything else is stdlib.
 
 ## Tests to expect
 

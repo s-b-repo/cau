@@ -16,7 +16,7 @@ bounded runtime:
 
 | Job | Container | Builds | Then |
 |---|---|---|---|
-| `Debian (.deb, x86_64)` / `Debian (.deb, arm64)` | `debian:trixie` | source + binary `.deb` (the source package is built from the tag tarball) | `dpkg -i`, then `scripts/package-smoke.sh` |
+| `Debian (.deb, x86_64)` / `Debian (.deb, arm64)` | `debian:trixie` | source + binary `.deb` (the source package is built from the tag tarball) | `apt install ./cau_*_<arch>.deb`, then `scripts/package-smoke.sh` |
 | `Kali Linux (.deb, x86_64)` / `Kali Linux (.deb, arm64)` | `kalilinux/kali-rolling:latest` | binary `.deb` | `apt install ./*.deb`, then smoke test |
 | `Arch Linux (.pkg.tar.zst, x86_64)` / `Arch Linux (.pkg.tar.zst, arm64)` | `archlinux:latest` / `menci/archlinuxarm:latest` | `.pkg.tar.zst` from the `PKGBUILD`, with the current checkout staged as source | `pacman -U`, then smoke test |
 
@@ -99,15 +99,16 @@ sudo apt install ../cau_*_amd64.deb
 | `/usr/share/cau/rules/*.yar`, `/usr/share/cau/signatures/*.txt` | bundled detection content |
 | `/usr/share/man/man1/cau.1`, `cau-mcp.1` | man pages |
 | `/usr/share/{bash,zsh,fish}/completions/...` | completions, all three shells |
-| `/usr/lib/systemd/system/cau-{daemon,scan}.service`, `cau-scan.timer` | optional scheduled-scan units |
+| `/usr/lib/systemd/system/cau-{daemon,defend,scan,update}.service`, `cau-{scan,update}.timer` | optional scheduled-scan units |
 | `/usr/lib/tmpfiles.d/cau.conf` | creates `/var/log/cau` and `/var/lib/cau` at install and at boot |
 | `/usr/share/doc/cau/`, `/usr/share/licenses/cau/LICENSE` | docs and license |
 
 Runtime behaviour worth knowing before you ship an update:
 
 - `debian/cau.postinst` creates the unprivileged system user `cau` that the
-  units run as. On `remove`, the user stays (a reinstall must keep the uid the
-  quarantine vault was written with); `purge` removes it.
+  daemon, scan and update units run as (defend runs as root). On `remove`, the
+  user stays (a reinstall must keep the uid the quarantine vault was written
+  with); `purge` removes it.
 - It also creates `/var/log/cau` and `/var/lib/cau`, because
   `cau-defend.service` cannot create the directory it appends to: systemd opens
   a unit's standard output *before* it applies `LogsDirectory=`, so that unit

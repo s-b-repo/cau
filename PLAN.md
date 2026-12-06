@@ -87,8 +87,12 @@ console's web GUI is where an MDR dashboard belongs.
   Silicon macOS and Windows x64 and ARM64. Verify signed installers.
 - [~] Public release publication requires a valid manifest signature and
   matching asset digests. The signing step runs after a separate read-only
-  build. Verify the configured release environment and signed native
-  installers in hosted CI before promotion.
+  build, and the workflow waits for the tagged commit's CI and packaging
+  checks before it publishes (that path is what cut `v0.5.2`). **Open:** the
+  release environment's Apple Developer ID and Windows code-signing
+  certificates — until `CAU_DESKTOP_INSTALLERS` is enabled the installer job
+  is skipped and no installer is published unsigned, so the signed desktop
+  installers are still unverified in hosted CI.
 - [~] Compare configured resolver addresses on Linux, Windows and macOS with
   `cau net dns`. Extend endpoint controls with DNS policy enforcement and resolver health, bounded
   ransomware behavior detection, auditable application control, firewall
@@ -178,7 +182,7 @@ detail and the open items. Everything here is measured and gated in CI
   `baselines/attack-coverage.txt`; text / JSON / Navigator / SARIF output.
   Covered techniques are recorded; gaps are published, never padded.
 - YARA rule linter (`cau rules lint`), `cau rules list`.
-- Output: text, versioned JSON (schema 1.10.0), SARIF 2.1.0, OCSF 1.3.0.
+- Output: text, versioned JSON (schema 1.13.0), SARIF 2.1.0, OCSF 1.3.0.
 - Evaluation harness with a committed smoke corpus and regression gates.
 - Threat-intel intake (`cau intake`, `internal/intake`): STIX 2.1 / MISP /
   MalwareBazaar / LOLDrivers parsers that feed the hash signature database from
@@ -209,9 +213,11 @@ detail and the open items. Everything here is measured and gated in CI
   first-class outcome and a revealed payload flags only at chain depth >= 2
   (0/116,201 benign FP, 0/291 on the repo). T1027 (partial).
 - MCP server (`cau-mcp`): the engine over JSON-RPC on stdio (with an optional
-  streamable-HTTP transport, `--http <addr>`) — nine tools
-  (scan/explain/test-and-draft-rules/coverage), signature and coverage
-  resources, two triage/review prompts, all behind a path-confined sandbox.
+  streamable-HTTP transport, `--http <addr>`) — fifteen tools (scan, explain,
+  test-and-draft-rules, coverage, the honesty index, eval reports, peel,
+  firmware, boot-scan and hardware identity beside them), four resources
+  (signatures, coverage, honesty, rules/{name}), three prompts (triage, rule
+  review, boot-chain review), all behind a path-confined sandbox.
 
 **Robustness (engine hardening):**
 - Coverage-guided fuzzers on every untrusted-input parser (`make fuzz`),
@@ -254,8 +260,13 @@ where the plan's own table puts them.
 **Measured 2026-11-11** (`v0.3.0-2-g8cdb25b`, re-run end to end): the first
 recall number that is not synthetic. A local lab
 corpus of real offensive tooling, split by tool, took held-out detection from 25.4 %
-to 61.1 % (`docs/evaluation.md`). Recall against real malware (`make eval-recall`)
-is still unmeasured, so the Phase 1 "real corpus" item stays open.
+to 61.1 %; the follow-up content pass (0.3.1) took it to **63.9 % (179/280)** on
+the held-out split and **87.4 % (194/222)** on the dev split, with false positives
+unchanged (6/2,398 held-out, 38/24,999 on the wide sweep — `docs/evaluation.md`).
+The `corpus/heldout` machinery (`internal/heldout`, `make eval-recall`) exists but
+the corpus itself is not committed, so recall against *real malware* rather than
+public offensive tooling stays unmeasured and the Phase 1 "real corpus" item
+stays open.
 
 **Not yet shipped (see phases):** the live intelligence-feed *sync* (the intake
 parsers — STIX / MISP / MalwareBazaar / LOLDrivers — and `cau intake` shipped
@@ -465,8 +476,11 @@ identically.
 
 Tools shipped: `scan_file`, `scan_dir`, `scan_hash`, `explain_verdict`,
 `yara_test_rule`, `generate_yara_rule`, `list_signatures`, `add_signature`,
-`mitre_coverage`. Resources: `cau://signatures`, `cau://coverage`,
-`cau://rules/{name}`. Prompts: `triage_sample`, `rule_review`.
+`mitre_coverage`, plus the 2026-11-07 analysis set — `honesty_index`,
+`eval_report`, `peel_file`, `firmware_image`, `boot_scan` and
+`hardware_identity` (redacted by default) — fifteen tools in all. Resources:
+`cau://signatures`, `cau://coverage`, `cau://honesty`, `cau://rules/{name}`.
+Prompts: `triage_sample`, `rule_review`, `boot_chain_review`.
 
 Scope-note deviations from the sketch below, stated plainly:
 - `evasion_report` (tool) and `evasion_assessment` (prompt) are **not** shipped:
@@ -490,6 +504,9 @@ cmd/cau-mcp/          # stdio primary, streamable-HTTP optional
 internal/mcp/           # tools / resources / prompts registry
 internal/mcp/sandbox.go # path allowlist, size caps, timeouts, TOCTOU guards
 ```
+
+**The original sketch** (recorded so the deviations below are legible — none of the
+`cau://corpus/...`, `cau://model/...` or `evasion_*` surfaces ever shipped):
 
 **Tools**: `scan_file`, `scan_dir`, `scan_hash`, `explain_verdict` (which rule, which
 score, which offset), `yara_test_rule` (against corpus, returns FP/FN), `generate_yara_rule`,
@@ -605,7 +622,8 @@ score, which offset), `yara_test_rule` (against corpus, returns FP/FN), `generat
       (11/18 phases covered). The `Binding` type also carries `MISPCluster` and
       `MalpediaFamily`, left for an intel feed to populate because they tag a sample, not a
       technique. Scan report findings now carry a `frameworks` array on the `fusion` object
-      (ATT&CK id + UKC phase/stage per technique; JSON schema 1.10.0), so consumers pick
+      (ATT&CK id + UKC phase/stage per technique; landed in JSON schema 1.10.0, now 1.13.0),
+      so consumers pick
       their scheme. **Intake tagging shipped 2026-11-06:** MISP galaxy-cluster tags
       (`misp-galaxy:<galaxy>="<value>"`) on a MISP event or attribute, or in a STIX
       indicator's labels, are carried verbatim into the intake provenance record
@@ -833,9 +851,13 @@ schemas. Drift between them is a CI failure.
 
 - [x] Wazuh — direct Wazuh Manager API forwarder (POST /events with JWT),
       OCSF-identical payload, `cau scan --wazuh-url` et al, free (single-host
-      action, licensing rule: only the multi-agent pane is paid). RFC 5424
-      syslog + CEF framing stay a follow-on for sites that front Wazuh with a
-      log aggregator that prefers them.
+      action, licensing rule: only the multi-agent pane is paid). `cau defend`
+      carries the same `--wazuh-*` flags and streams every incident, so a host
+      that already runs a Wazuh manager does not have to learn a second URL
+      shape. Sites that front Wazuh with a log aggregator that prefers line
+      formats get RFC 5424 and CEF framing from the same engine
+      (`--format syslog`, `syslog-cef`, `cef`, shipped 2026-11-06); a run
+      against a live Wazuh manager is the remaining check.
 - [~] Security Onion — ECS-JSON syslog + a STIX 2.1/TAXII feed. **ECS-in-syslog shipped
       2026-11-06**: `--format syslog-ecs` (RFC 5424 frames whose MSG is the ECS document),
       delivered with `--sink-url tls://…` using RFC 6587 octet counting.
@@ -1247,7 +1269,7 @@ command, not part of the per-file `cau scan`. The remaining Phase 8 items below 
   `make fuzz` list was hand-kept, and it had rotted — the peeler's zip layer,
   the OLE VBA-dir parser, the ELF content pass, the boot-chain baseline parser,
   the provenance readers, the prefilter and the SIEM renderer were shipped with
-  harnesses the list never drove (36 harnesses in the tree, 25 run). `make
+  harnesses the list never drove (38 harnesses in the tree, 25 driven). `make
   fuzz` now walks the tree and hunts every `Fuzz*` it finds, so a harness is
   hunted the day it lands and the sentence above is true by construction
   instead of by memory.
@@ -2545,17 +2567,28 @@ become implants, and the exclusion list outlives every review that approved it.
 
 ```
 cau/                         # MIT — the engine (module github.com/s-b-repo/cau, binary `cau`)
-  main.go, cmd_*.go          # CLI: scan, hash, cluster, add-hash, add-fuzzy, eval
-  scanner/                   # engine (single-pass), hash DB, YARA, heuristics
-  scanner/static/            # structural pass: PE parser, entropy, fuzzy hashes, anomalies
+  main.go, cmd_*.go          # CLI, one file per command: scan, defend, ps, net, persist,
+                             #   quarantine, canary, peel, coverage, rules, eval, heldout,
+                             #   intake, feed, installed, inventory, patches, posture, notify,
+                             #   capabilities, firmware, boot-scan, hwid, model, evasion,
+                             #   honesty, selftest, verify-self, update, bundle, hash,
+                             #   cluster, add-hash, add-fuzzy, completion, version
+  scanner/                   # engine (single-read), hash DB, in-process YARA, heuristics,
+                             #   tradecraft, fusion + the per-format passes:
+  scanner/static/            # own PE/ELF/Mach-O parsers, entropy, fuzzy hashes, anomaly classes
   scanner/stego/             # invisible-codepoint pass (NOVEL-001/002)
-  scanner/fusion/            # detection fusion lattice
-  internal/report/           # text / JSON / SARIF reporters, exit policy
+  scanner/encchain/ scanner/lnk/ scanner/ole/ scanner/pdf/ scanner/iso/
+  scanner/chm/ scanner/linuxpkg/ scanner/archive/ scanner/uefi/ scanner/firmware/
+  internal/report/           # text / JSON (1.13.0) / SARIF / OCSF + the SIEM sink profiles
   internal/eval/             # corpus harness, metrics, diff, gates (+ scannerbridge)
+  internal/{mcp,peeler,quarantine,canary,bootscan,behavior,provenance,intake,
+            updater,model,evasion,honesty,hwanchor,netscan,procscan,watch,
+            correlate,selftest,coverage,frameworks,...}
   rules/, signatures/        # bundled detection content
   corpus/smoke/, baselines/  # committed smoke corpus, baseline, gate policy
-  cmd/cau-mcp/             # MCP server (Phase 3, planned)
-  evasionsuite/              # Episode 7 adversarial harness (Phase 6, planned)
+  cmd/cau-mcp/               # MCP server (Phase 3, shipped: stdio + streamable HTTP)
+
+cau-kernel/                  # MIT, sibling repo — kernel sensor + BPF-LSM guard
 
 cau-console/               # proprietary
   cmd/cau-sensor/          # resident agent (licensed, enforcing)

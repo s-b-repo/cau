@@ -28,8 +28,8 @@ notes on the re-verification itself:
   waits past the racy window so the two changes land on different ticks —
   the daemon always covered the same-tick case with the racy window, which is
   why this was a test-claim problem, not a missed-detection one.
-- No crashers from `make fuzz`: all sixteen parser targets ran the full
-  budget with nothing failing and nothing new committed to
+- No crashers from `make fuzz`: all 38 fuzz targets in the tree ran the
+  full budget with nothing failing and nothing new committed to
   `testdata/fuzz`.
 
 ## Follow-up verification
@@ -37,7 +37,7 @@ notes on the re-verification itself:
 - Linux quarantine pins the source directory and moves the entry into private
   staging before verifying and deleting it. Regression tests cover source
   replacement, rollback when the source name is free, and preservation when the
-  name has been reused. [Implementation](internal/quarantine/source_linux.go), [Regression tests](internal/quarantine/source_linux_test.go)
+  name has been reused. [Implementation](internal/quarantine/source_staged.go), [Regression tests](internal/quarantine/source_staged_test.go)
 - TAXII persists a continuation at a page boundary and advances the timestamp
   after the last page. The CLI test exercises both runs and verifies the
   resulting signature database. [Implementation](internal/intake/taxii.go), [CLI regression test](cmd_intake_test.go)
@@ -54,7 +54,7 @@ pathname; an attacker controlling the parent could swap the name between the
 two steps. Fixed by the follow-up above: the source directory is pinned and the
 entry moves into per-removal staging before it is deleted, and
 `resolveQuarantinePath` resolves symlinks and refuses system configuration
-before anything is moved. [source_linux.go](internal/quarantine/source_linux.go),
+before anything is moved. [source_staged.go](internal/quarantine/source_staged.go),
 [quarantine.go](internal/quarantine/quarantine.go)
 
 ## P2 — Material

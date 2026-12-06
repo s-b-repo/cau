@@ -13,8 +13,10 @@
                                                  ▼
                               fusion lattice: ratios, roles, techniques, tier
                                                  ▼
-                      internal/report: text | JSON 1.13.0 | SARIF 2.1.0 | OCSF 1.3.0 + exit policy
-                      internal/eval:   corpus runner, metrics, diff, regression gate
+                      internal/report: text | JSON 1.13.0 | SARIF 2.1.0 | OCSF 1.3.0
+                                      | STIX 2.1 + the exit-code policy
+                      internal/eval:   corpus runner, metrics, diff, regression
+                                      gate and the temporal gate
 ```
 
 Before the engine existed, every file was opened and parsed up to four times.
@@ -35,9 +37,10 @@ telemetry into incidents.
   /proc/<pid>/net/{tcp,udp}, /proc/net/{arp,route},               │
   /etc/{resolv.conf,hosts}, AF_PACKET     ──► internal/netscan  ──┤
   cron, systemd, PAM, keys, SUID, preload ──► internal/persist  ──┼─► internal/correlate ─► incidents
-  cau-kernel exec-guard event log         ──► kernel signals    ──┤      (joins on host-scoped
-  planted decoys                          ──► internal/canary   ──┤       files and PIDs, and on
-  another host's or sensor's telemetry    ──► internal/ingest   ──┘       peer addresses across hosts)
+  auditor libs, fanotify, generators, BPF ──► internal/behavior ──┤      (joins on host-scoped
+  cau-kernel exec-guard event log         ──► kernel signals    ──┤       files and PIDs, and on
+  planted decoys                          ──► internal/canary   ──┤       peer addresses across hosts)
+  another host's or sensor's telemetry    ──► internal/ingest   ──┘
                                                                             │
                                                   correlate.PlanFor ────────┤
                                                                             ▼
@@ -93,8 +96,9 @@ hit. Both rules are tested.
   format, and `--fail-on-scan-error` turns unscanned files into a non-zero
   exit.
 - **Standard library for the load-bearing parts.** The reporters and the
-  harness have no third-party dependencies; the only external module is the
-  YARA binding.
+  harness have no third-party dependencies; the only external modules are the
+  YARA binding and the TLSH and ssdeep libraries the similarity pass is built
+  on.
 - **Detection content never anchors on attacker-controlled surface.** PDB
   paths, file names and similar strings render as metadata, never as a
   verdict (see the analytic-design rule in PLAN.md).
@@ -125,6 +129,10 @@ internal/ingest/       telemetry from other hosts and sensors, joined on the
 internal/peeler/       obfuscation-chain peeler (cau peel): bases, rot and Caesar,
                        decoders run at once, results rejoin in rank order
 internal/persist/      read-only persistence audit (cau persist)
+internal/behavior/     host-behaviour inventories run by the resident agent
+                       (auditor libraries, fanotify listeners, systemd
+                       generators, pinned BPF objects) and the rename-storm
+                       tripwire (cau defend)
 internal/watch/        inotify on the places attacks land (cau defend)
 internal/trust/        the configuration loader and the integrity guard
 internal/forward/      SIEM delivery: a bounded queue with retries, Wazuh, collectors
@@ -153,11 +161,18 @@ corpus/smoke/          committed synthetic corpus
 baselines/             baseline report, gate policy, ATT&CK coverage expectation
 docs/                  these pages
 .github/workflows/     ci.yml: lint + vendor check, race tests, detection gates
-                       (rule lint, coverage gate, corpus validation, eval gate),
-                       SARIF/OCSF self-scan uploaded to code scanning, a fuzz
-                       hunt, signed releases on tags
+                       (rule lint, coverage gate, corpus validation, eval gate,
+                       temporal gate), SARIF/OCSF self-scan uploaded to code
+                       scanning, a fuzz hunt
                        package.yml: the Debian/Kali/Arch packaging proof (build,
                        install, smoke test, attach to the release)
+                       release.yml: on a v* tag, wait for the tagged commit's
+                       checks, build and sign the release (SBOM, SHA256SUMS,
+                       signed update bundle; desktop installers only when the
+                       signing certificates are configured)
+                       native.yml: Windows x64/ARM64, macOS Intel and Apple
+                       Silicon builds with installer smoke tests
+                       intake.yml: the weekly threat-intel intake run
                        wiki.yml: wiki/ -> the GitHub wiki
                        actions/cau-env: the shared Go + libyara + pkg-config
                        environment

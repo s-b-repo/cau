@@ -1,9 +1,12 @@
 # Limitations
 
 Every detector has a failure mode, and this engine is built so that each one
-is stated rather than hidden. The planned evasion suite (PLAN.md, Phase 6)
-will demonstrate all of them against this engine; the evaluation harness
-exists so the demonstration can be measured.
+is stated rather than hidden. The measurement half of the evasion suite
+(PLAN.md, Phase 6) already ships — `cau evasion report` and `cau evasion bench`
+(see [Evasion](evasion.md)) — while the half that would *generate* attacks is
+declined on purpose, so the demonstration of these failure modes stays a
+measurement an operator runs over their own corpus rather than an attack this
+repository ships.
 
 ## By detector
 
@@ -288,6 +291,14 @@ too.
   descriptor's region layout is detected but not fully parsed; NVRAM, signatures
   and boot policy are not analysed. This is the Phase-8 wedge with a small-n
   truth set, stated as such rather than oversold.
+  `cau firmware scan`, the other half of that phase, looks *inside* an image: it
+  reports every container format it finds (squashfs, cramfs, jffs2, ext, FAT,
+  gzip, zip, tar, xz, zstd, LZMA, uImage, ISO) with its offset, and extracts and
+  scans the members of the ones this build can open (gzip, zip and tar), capped
+  by `--max-members` (512 by default). A container this build cannot open is
+  reported with its offset and the reason, never as an empty result — so an image
+  whose filesystem was not unpacked is an image nothing was measured in, and a
+  payload inside an unopened squashfs is out of reach for now.
 - **ELF, what the pass does not do.** It reads headers, segments, sections, the
   dynamic table, symbols, versions (`.gnu.version_r` / `_d`), notes and
   `.modinfo`. It resolves `.init_array` and `.preinit_array` constructor

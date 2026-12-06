@@ -55,8 +55,10 @@ code; the smoke corpus has a dropper-profile ELF as the detector's true
 positive (`make eval`).
 
 ## Priority
-Medium; a self-signed certificate wearing a vendor name crosses alone and is
-the one class worth treating as high.
+Medium; the one class that crosses the threshold on its own is a signature from
+a known-abused signer (`authenticode.known-abused-signer`, weight 9, from the
+lolcerts blocklist), and that one is worth treating as high. A self-signed
+certificate wearing a vendor name weighs 6 and needs a second observation.
 
 ## Response
 Read the classes: a packer name plus nothing else is provenance work

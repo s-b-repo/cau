@@ -28,8 +28,13 @@ Rules enforced by `scanner.LoadSignatures` and the tests:
 real hashes only; the synthetic filler the original project carried was
 removed, and a test fails on invalid or synthetic entries.
 
-The planned intake (PLAN.md, Phase 4) replaces hand-typed hashes with
-MalwareBazaar / MISP / LOLDrivers feeds and signed release-channel updates.
+The intake PLAN.md's Phase 4 asked for is shipped as `cau intake`: `stix`,
+`misp`, `malwarebazaar` and `loldrivers` feed files (or a TAXII 2.1 collection
+polled with a persisted cursor) are normalised into validated hash signatures
+and appended, and an entry already in the database is never re-labelled.
+Promotion stays human: `.github/workflows/intake.yml` runs the feeds weekly and
+publishes the candidates plus the evaluation-gate result as an artifact,
+committing nothing. Signed release-channel updates arrive through `cau update`.
 
 ## YARA rules (`rules/`)
 

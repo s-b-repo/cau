@@ -13,8 +13,10 @@ Palantir ADS format: goal, ATT&CK categorization, strategy abstract,
 technical context, blind spots and assumptions, false positives, validation,
 priority, response. The blind-spot and false-positive sections are the
 measured ones from [Limitations](limitations.md), not aspirations; the
-validation section names the fixtures and the harness command that prove
-the detection still works.
+validation section names the fixtures and the harness command that prove the
+detection still works. The format-specific passes are documented by their class
+catalogues and in [Detectors](detectors.md) instead: the ADS set is the one the
+table in `ads/README.md` names, and nothing more is claimed for it.
 
 ## Every finding maps to ATT&CK, and the gaps are published
 
@@ -47,10 +49,10 @@ visibility honestly instead of implying coverage.
 
 As of 2026-12-01 the expectation carries **20 `none` rows** beside its 92
 covered and 3 partial: every technique of the PLAN Phase 11 matrix that this
-engine does not cover and that the sensor or the console owns (T1573.002,
-T1008, T1037.004, T1546.016, T1046, T1016, T1033, T1083, T1110.001, T1110.003,
-T1552.001, T1003.008, T1021.004, T1210, T1005, T1119, T1041, T1048.003, T1485,
-T1489, T1498), each with the owner and the declared analytic in its note. They
+engine does not cover and that the sensor or the console owns (T1003.008,
+T1005, T1008, T1021.004, T1037.004, T1041, T1046, T1048.003, T1083, T1110.001,
+T1110.003, T1119, T1202, T1210, T1485, T1489, T1498, T1546.016, T1552.001,
+T1573.002), each with the owner and the declared analytic in its note. They
 are rendered by `cau coverage` (text table, JSON `gaps`, grey Navigator
 entries, SARIF informational results that name the owning engine) and counted
 by `cau honesty` ("Declared gaps: 20, 0 planned, 20 owned by sensor/console").
@@ -64,7 +66,7 @@ technique with no row anywhere was indistinguishable from one without content.
 | Source | Entries | Source | Entries |
 |---|---|---|---|
 | `static` | 83 | `lnk` | 11 |
-| `tradecraft` | 99 | `pdf` | 9 |
+| `tradecraft` | 101 | `pdf` | 9 |
 | `heuristic` | 33 | `yara` | 8 |
 | `linuxpkg` | 32 | `stego` | 6 |
 | `archive` | 23 | `iso` | 6 |
@@ -74,9 +76,9 @@ technique with no row anywhere was indistinguishable from one without content.
 | | | `uefi` | 3 |
 | | | `similarity` | 3 |
 
-**355 entries in total.** They map to **95 ATT&CK techniques with content** —
+**357 entries in total.** They map to **95 ATT&CK techniques with content** —
 92 covered and 3 partial (T1057, T1082, T1564.001) — with **20 sensor/console
-rows declared not covered** (`none`; see below)
+rows declared not covered** (`none`; see above)
 and 22 entries carrying content that maps to no technique. `cau honesty`
 reports the same three numbers in the same words, and the expectation file
 `baselines/attack-coverage.txt` carries one row per technique, which CI
@@ -132,7 +134,13 @@ mapping is in [Output formats](output-formats.md).
 Against the detection-maturity models on the list (Stillions' DML, the
 Elastic and Snowflake matrices), the engine sits where a static file scanner
 can: it detects at the level of tools and techniques for file content, it
-measures itself, and it publishes its gaps. It has no telemetry, no
-behavioural analytics and no response; those belong to the sensor and
-console described in [PLAN.md](../PLAN.md), and nothing here claims
+measures itself, and it publishes its gaps. The file scanner is now joined by
+the resident agent's own runtime planes — process, network (sockets, resolver,
+beaconing and packet metadata), persistence, boot chain and host-behaviour
+inventories — and `cau defend` holds the on-host response over them
+(stop/kill, quarantine, kernel block, netblock), so the "no telemetry, no
+behavioural analytics, no response" row of those models is not where this
+engine stops. What still belongs to the sensor fleet and the console
+described in [PLAN.md](../PLAN.md) is the multi-host half: fleet inventory,
+central policy and telemetry this host does not own, and nothing here claims
 otherwise.

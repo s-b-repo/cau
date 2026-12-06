@@ -41,10 +41,10 @@ plane scan with reversible blocks (`cau net`), a persistence audit (`cau persist
 a boot-chain scan (`cau boot-scan`), a hardware identity baseline (`cau hwid`), an
 installed-package audit (`cau installed`), and an abuse-intel feed (`cau feed`).
 `cau defend` chains all of it into one resident agent that correlates incidents and
-responds by itself. Every verdict is machine-readable (text, JSON, SARIF, OCSF, and
-nine SIEM formats) with CI exit codes, ATT&CK coverage is **derived from the shipped
-content, never hand-typed** (`cau coverage`), and `cau honesty` states what is covered
-and what was measured, with no overall score.
+responds by itself. Every verdict is machine-readable (text, JSON, SARIF, OCSF,
+STIX 2.1 and nine SIEM sink formats) with CI exit codes, ATT&CK coverage is
+**derived from the shipped content, never hand-typed** (`cau coverage`), and
+`cau honesty` states what is covered and what was measured, with no overall score.
 
 ## Licensing in one line
 

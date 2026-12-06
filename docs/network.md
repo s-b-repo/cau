@@ -155,6 +155,7 @@ cycle against the daemon's 30-second interval.
 | `netscan.exe.deleted` | 6 | T1620 | a process holds a socket after its executable was unlinked. CAU still scans the running executable and treats both sensors' observations of the unlink as one source of evidence |
 | `netscan.capture.packet-socket` | 8 (4 for a packaged binary) | T1040 | an `AF_PACKET` socket bound to `ETH_P_ALL`: every frame the interface sees, credentials included |
 | `netscan.listen.relay-tool` | 7 | T1059.004 | nc, ncat, socat, telnet or rcat is listening: the bind-shell shape |
+| `netscan.listen.shared-port` | 7 | — | two listeners on one port in one network namespace that are not one program: the port-sharing bind-shell shape. A binary's own `SO_REUSEPORT` workers are excluded by the same-executable rule, systemd socket activation hands one socket to one service, and the grouping is per namespace. mDNS responders on 5353 are excluded as protocol-shared. Corroborates, never acts: an operator can deliberately run two `SO_REUSEPORT` services on one port |
 | `netscan.sweep.pending` | 6–7 | T1046 | one process with connections in flight to 12+ distinct peers |
 | `netscan.arp.gateway-churn` | 7 | T1557.002 | the default gateway's MAC changed between samples |
 | `netscan.egress.watchlist` | 6 | T1071 | a connection to a peer another source already identified (see below) |
@@ -170,8 +171,8 @@ cycle against the daemon's 30-second interval.
 | `netscan.listen.nonsystem` | 3 | T1571 | a binary no package installed listening on every address |
 | `netscan.dns.off-resolver` | 3 | T1071.004 | a program querying a nameserver this host is not configured to use |
 | `netscan.dns.encrypted-escape` | 3 | T1572 | DoT/DoQ from a program whose job is not DNS |
-| `netscan.capture.raw-socket` | 6 (3 for a packaged binary) | T1095 | a raw IP socket: packets the kernel's own protocols do not account for, which is what an ICMP channel needs |
-| `netscan.capture.packet-socket-filtered` | 2 | T1040 | an `AF_PACKET` socket bound to one ethertype, which is how a DHCP client and an ARP tool work |
+| `netscan.capture.raw-socket` | 6 (2 for a packaged binary) | T1095 | a raw IP socket: packets the kernel's own protocols do not account for, which is what an ICMP channel needs |
+| `netscan.capture.packet-socket-filtered` | 1 (3 for a binary no package installed) | T1040 | an `AF_PACKET` socket bound to one ethertype, which is how a DHCP client and an ARP tool work |
 
 `netscan.resolver.unexpected` is deliberately left unmapped: no ATT&CK
 sub-technique covers tampering with a host's resolver configuration, and
@@ -253,9 +254,10 @@ that could be tampered with.
   from `OUTPUT` and `INPUT`. There are no element timeouts, so the expiry is
   written into each rule's own comment and `Expire()` reads it back — the
   kernel is still the record.
-- Chains at the `output`, `input` **and `forward`** hooks, because a host that
-  routes (a container host, a gateway) would otherwise block only its own
-  traffic and let a container keep talking.
+- The nftables table puts chains at the `output`, `input` **and `forward`**
+  hooks, because a host that routes (a container host, a gateway) would
+  otherwise block only its own traffic and let a container keep talking. The
+  iptables fallback jumps only into `OUTPUT` and `INPUT`.
 - `cau net clear` removes exactly what cau created. This package never reads or
   edits a chain it did not make.
 
@@ -364,6 +366,12 @@ An unconfirmed incident permits nothing at all.
 
 ## Running it
 
+`cau net dns` reads the host's resolver configuration and compares it with an
+expected policy; it sends no DNS traffic. The manual `block` / `unblock` /
+`blocks` / `clear` surface is Linux-only: on Windows and macOS the desktop
+filters belong to a running session, so a block made outside one is refused
+rather than left behind after the process exits.
+
 ```sh
 sudo cau net --format json                      # one-shot packet and socket checks
 sudo cau net --interval 30s                     # continuous Linux capture and socket samples
@@ -377,6 +385,7 @@ sudo cau net block 203.0.113.9 --reason "phishing kit C2"
 cau net blocks                                  # what is blocked, why, and when it expires
 sudo cau net unblock 203.0.113.9
 sudo cau net clear                              # remove everything cau created
+cau net dns --expect 192.0.2.1 --expect 2001:db8::53   # resolver policy, no DNS traffic sent
 
 # every layer at once, with the network plane and another sensor's telemetry
 sudo cau defend --respond stop --quarantine --netblock \
