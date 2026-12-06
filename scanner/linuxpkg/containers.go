@@ -497,7 +497,13 @@ func decompressPrefix(data []byte, memo *safefs.DecodedPrefix) ([]byte, string) 
 			return nil, "gzip: " + err.Error()
 		}
 		defer zr.Close()
-		out, _ := io.ReadAll(io.LimitReader(zr, sniffDecompressBytes+1))
+		out, err := io.ReadAll(io.LimitReader(zr, sniffDecompressBytes+1))
+		// A truncated or corrupt gzip stream is still a gzip stream: what it
+		// managed to decode is what the format decision gets, and a nil (rather
+		// than an empty slice) says nothing was decoded at all.
+		if err != nil && len(out) == 0 {
+			return nil, "gzip stream decoded to nothing"
+		}
 		if int64(len(out)) > sniffDecompressBytes {
 			return nil, "gzip stream is larger than the sniff bound"
 		}

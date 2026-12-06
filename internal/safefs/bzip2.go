@@ -32,7 +32,13 @@ func ReadBzip2Prefix(data []byte) []byte {
 	if len(data) < 4 {
 		return nil
 	}
-	out, _ := io.ReadAll(io.LimitReader(bzip2.NewReader(bytes.NewReader(data)), Bzip2MaxPrefix+1))
+	out, err := io.ReadAll(io.LimitReader(bzip2.NewReader(bytes.NewReader(data)), Bzip2MaxPrefix+1))
+	// A corrupt stream fails partway through, and what it managed to decode is
+	// still the answer to "what is this": the caller decides, and a nil here
+	// (rather than an empty slice) says nothing at all was decoded.
+	if err != nil && len(out) == 0 {
+		return nil
+	}
 	if int64(len(out)) > Bzip2MaxPrefix {
 		return out[:Bzip2MaxPrefix]
 	}

@@ -252,7 +252,9 @@ func concatCondition(re *syntax.Regexp, outerLeft, outerRight bool) condition {
 			pieces[0].leftBound = true
 		}
 		if outerRight {
-			pieces[len(pieces)-1].rightBound = true
+			if n := len(pieces); n > 0 {
+				pieces[n-1].rightBound = true
+			}
 		}
 		return concatOf(pieces)
 	}
@@ -330,8 +332,8 @@ func concatPieces(re *syntax.Regexp) []piece {
 			// emitted or collected. `left` for the piece after it is read from
 			// subs[i-1] below, so a marker with nothing before it is not a right
 			// bound of anything: it is the left bound of what follows.
-			if len(out) > 0 {
-				out[len(out)-1].rightBound = true
+			if n := len(out); n > 0 {
+				out[n-1].rightBound = true
 			} else if len(run) > 0 {
 				runRight = true
 			}
@@ -431,11 +433,14 @@ func boundNeedles(c condition, left, right bool) condition {
 		for j := range c[i] {
 			for k := range c[i][j] {
 				n := &c[i][j][k]
-				if left && decidableEdge(n.text[0]) {
-					n.leftBound = true
-				}
-				if right && decidableEdge(n.text[len(n.text)-1]) {
-					n.rightBound = true
+				text := n.text
+				if last := len(text) - 1; last >= 0 {
+					if left && decidableEdge(text[0]) {
+						n.leftBound = true
+					}
+					if right && decidableEdge(text[last]) {
+						n.rightBound = true
+					}
 				}
 			}
 		}
