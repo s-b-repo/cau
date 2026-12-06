@@ -58,6 +58,11 @@ type Options struct {
 	// matched against it; a hit is a high-weight finding. nil disables feed
 	// matching entirely (the common offline case).
 	Intel *intel.Feed
+	// Decoded, when non-nil, is the caller's memo of a bounded bzip2 decode. A
+	// compressed stream this detector already decoded is not decoded again, and
+	// what it decodes is left behind for the next detector of the same file.
+	// The zero value decodes locally, which is what every existing caller does.
+	Decoded *safefs.DecodedPrefix
 }
 
 func (o Options) threshold() int {
@@ -121,11 +126,11 @@ func (r *Result) Detected() bool {
 // bundle-level and script-level findings are summed into Result.Score.
 func Analyze(data []byte, opts Options) *Result {
 	r := &Result{Size: len(data), Threshold: opts.threshold()}
-	format := Detect(data)
+	format, body, _ := detectAndUnwrap(data, opts.Decoded)
 	if format == FormatUnknown {
 		return r
 	}
-	c := parse(data, format)
+	c := parse(data, format, body)
 	r.Findings = append(r.Findings, c.findings...)
 	r.Findings = append(r.Findings, scanScripts(c.scripts)...)
 	r.Findings = append(r.Findings, matchIntel(opts.Intel, c.scripts)...)

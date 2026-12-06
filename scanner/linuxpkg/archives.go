@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"io"
 	"strings"
+
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 // Generic archives (.zip, .tar and the gzip/bzip2 tar variants) are a common
@@ -20,31 +22,26 @@ var magicZip = []byte("PK\x03\x04")
 func isZip(data []byte) bool { return bytes.HasPrefix(data, magicZip) }
 
 // isPlainTar reports whether data is an uncompressed tar that is NOT one of the
-// package tars handled earlier (arch/docker). It confirms by reading one valid
-// header rather than trusting the ustar magic alone.
+// package tars handled earlier (arch/docker). safefs.IsTarHeader answers the
+// magic question for both the compressed and the uncompressed path, and the
+// standard reader then confirms one valid header rather than trusting the
+// magic alone.
 func isPlainTar(data []byte) bool {
-	if len(data) < 512 {
-		return false
-	}
-	// ustar magic sits at offset 257.
-	if !bytes.HasPrefix(data[257:], []byte("ustar")) {
+	if !safefs.IsTarHeader(data) {
 		return false
 	}
 	_, err := tar.NewReader(bytes.NewReader(data)).Next()
 	return err == nil
 }
 
-// isGenericArchive matches .zip and (compressed) tar wrappers that were not
-// already claimed by a more specific package format.
+// isGenericArchive matches .zip and uncompressed tar wrappers that were not
+// already claimed by a more specific package format. The compressed forms are
+// decided in detectAndUnwrap, which decompresses a bounded prefix once and
+// reuses it: compress/bzip2 sizes its tables from the stream's level byte (100
+// KiB per level), so a whole-stream read costs megabytes whether the stream is a
+// package or a KDE help index, and a scan meets far more of the second.
 func isGenericArchive(data []byte) bool {
-	if isZip(data) {
-		return true
-	}
-	if bytes.HasPrefix(data, magicGzip) || bytes.HasPrefix(data, magicBzip2) {
-		body, _ := decompressAny(data)
-		return body != nil && isPlainTar(body)
-	}
-	return isPlainTar(data)
+	return isZip(data) || isPlainTar(data)
 }
 
 // looksLikeInstaller reports whether a member name is a bundled install/setup
@@ -61,13 +58,20 @@ func looksLikeInstaller(name string) bool {
 	return false
 }
 
-func parseArchive(data []byte) *container {
+// have is the body the format was sniffed from, when the sniff already
+// decompressed this stream. Using it instead of decompressing again is the
+// point: the bzip2 tables are allocated on the first Read, so a second reader
+// for the same file is a second copy of them.
+func parseArchive(data []byte, have []byte) *container {
 	c := &container{format: FormatArchive}
 	if isZip(data) {
 		c.scanZip(data)
 		return c
 	}
-	body, warn := decompressAny(data)
+	body, warn := have, ""
+	if body == nil {
+		body, warn = decompressAny(data)
+	}
 	if body == nil {
 		c.warning = warn
 		return c

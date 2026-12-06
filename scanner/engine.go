@@ -460,6 +460,15 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 	// starts clean. A detector that panics is run again, and the panic is recorded
 	// either way: it costs that detector's opinion at worst and never the verdicts
 	// of the others. Fusion is the one real dependency, so it runs after the join.
+	//
+	// decoded is the one thing the detectors write as well as read, because it is
+	// the share that stops a compressed stream from being decoded twice: the
+	// package detector and the peeler both read one, and the stdlib's bzip2
+	// reader allocates its Huffman tables from the stream's level byte on the
+	// first Read, so every reader of a compressed blob pays megabytes whether
+	// the blob is a package or a documentation index. The memo holds one entry,
+	// is guarded by mu, and lives for the length of this file.
+	var decoded = &safefs.DecodedPrefix{}
 	var mu sync.Mutex
 	note := func(w string) {
 		mu.Lock()
@@ -692,7 +701,11 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 	if e.LinuxPkg {
 		run("linuxpkg", func() {
 			if data != nil {
-				res.LinuxPkg = linuxpkg.Analyze(data, linuxpkg.Options{Threshold: e.linuxPkgThreshold(), Intel: e.feed()})
+				res.LinuxPkg = linuxpkg.Analyze(data, linuxpkg.Options{
+					Threshold: e.linuxPkgThreshold(),
+					Intel:     e.feed(),
+					Decoded:   decoded,
+				})
 				res.LinuxPkg.FilePath = path
 			} else {
 				res.LinuxPkg = &linuxpkg.Result{
@@ -710,11 +723,16 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 	if e.Peel {
 		run("peel", func() {
 			if data != nil {
-				p := peeler.New()
+				// The compressed stream the package detector already decoded is
+				// the one this walk would decode first, and the stdlib reader
+				// costs its Huffman tables on every reader, so the memo is
+				// shared: one decode per file, whichever detector gets there
+				// first.
+				p := peeler.New(peeler.WithDecoded(decoded))
 				if e.PeelIndicators {
 					// The leaves are what the rescan below reads; without
 					// them the peel pays nothing for it.
-					p = peeler.New(peeler.WithLeaves(maxLeafRescanBytes))
+					p = peeler.New(peeler.WithDecoded(decoded), peeler.WithLeaves(maxLeafRescanBytes))
 				}
 				// The engine's ScanFile takes no context, so the peel cannot
 				// be cancelled from here; its own budget (nodes, bytes, depth,

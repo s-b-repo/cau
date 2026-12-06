@@ -8,6 +8,8 @@ import (
 	"io"
 	"regexp"
 	"strings"
+
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 // Defensive caps. A hostile package must degrade to a partial result with a
@@ -69,44 +71,86 @@ var (
 )
 
 // Detect reports which package format data is, or FormatUnknown. It is cheap:
-// magic-byte and small-prefix checks only.
+// magic-byte and small-prefix checks only. A compressed-tar format needs one
+// bounded decompression to be told apart, which detectAndUnwrap returns for
+// reuse.
 func Detect(data []byte) Format {
+	format, _, _ := detectAndUnwrap(data, nil)
+	return format
+}
+
+// detectAndUnwrap is Detect plus the decompressed body a compressed-tar format
+// was decided on. The sniff and the parse then share one bounded decompression
+// instead of each paying for their own: compress/bzip2 sizes its Huffman and
+// move-to-front tables from the stream's level byte (100 KiB per level), so any
+// whole-stream read costs megabytes whether the stream is a package or a KDE
+// help index, and a scan meets tens of thousands of those a day.
+//
+// The body is nil for a codec that is not decoded (xz/zstd) and for a stream
+// that is not a container; the format then decides on the compressed bytes
+// alone, exactly as it did before.
+func detectAndUnwrap(data []byte, memo *safefs.DecodedPrefix) (Format, []byte, string) {
 	switch {
 	case bytes.HasPrefix(data, magicDeb) && bytes.Contains(data[:min(len(data), 512)], []byte("debian-binary")):
-		return FormatDeb
+		return FormatDeb, nil, ""
 	case bytes.HasPrefix(data, magicRPM):
-		return FormatRPM
+		return FormatRPM, nil, ""
 	case len(data) >= 11 && bytes.HasPrefix(data, magicELF) && bytes.Equal(data[8:11], magicAppImage):
-		return FormatAppImage
+		return FormatAppImage, nil, ""
 	case isSnap(data):
-		return FormatSnap
+		return FormatSnap, nil, ""
 	case isDockerImage(data):
-		return FormatDocker
+		return FormatDocker, nil, ""
+	case bytes.HasPrefix(data, magicBzip2), bytes.HasPrefix(data, magicGzip):
+		// One bounded decompression answers both compressed-tar formats, and the
+		// same bytes are handed to the parser so it does not pay for them again.
+		body, warn := decompressPrefix(data, memo)
+		if body == nil {
+			return FormatUnknown, nil, warn
+		}
+		if tarHasMember(body, isArchMetaName) {
+			return FormatArch, body, warn
+		}
+		if safefs.IsTarHeader(body) {
+			return FormatArchive, body, warn
+		}
 	case isArchPkg(data):
-		return FormatArch
+		return FormatArch, nil, ""
 	case isFlatpakBundle(data), isFlatpakManifest(data):
-		return FormatFlatpak
+		return FormatFlatpak, nil, ""
 	case isGenericArchive(data):
-		return FormatArchive
+		return FormatArchive, nil, ""
+	case isPlainTar(data):
+		return FormatArchive, nil, ""
 	case isPKGBUILD(data):
-		return FormatPKGBUILD
+		return FormatPKGBUILD, nil, ""
 	case isShellScript(data):
-		return FormatScript
+		return FormatScript, nil, ""
 	case isExecConfig(data):
-		return FormatConfig
+		return FormatConfig, nil, ""
 	}
-	return FormatUnknown
+	return FormatUnknown, nil, ""
+}
+
+// isArchMetaName names the members an Arch package always carries. A tar with
+// one of them is an Arch package however it was compressed.
+func isArchMetaName(name string) bool {
+	return name == ".INSTALL" || name == ".PKGBUILD" || name == ".PKGINFO" || name == ".MTREE"
 }
 
 // parse dispatches to the per-format parser. It never returns nil.
-func parse(data []byte, format Format) *container {
+//
+// body is the decompressed content the format was sniffed from, when the format
+// had one: a compressed tar is handed over whole rather than decompressed a
+// second time. It is nil for every other format.
+func parse(data []byte, format Format, body []byte) *container {
 	switch format {
 	case FormatDeb:
 		return parseDeb(data)
 	case FormatRPM:
 		return parseRPM(data)
 	case FormatArch:
-		return parseArch(data)
+		return parseArch(data, body)
 	case FormatFlatpak:
 		return parseFlatpak(data)
 	case FormatAppImage:
@@ -114,7 +158,7 @@ func parse(data []byte, format Format) *container {
 	case FormatSnap:
 		return parseSnap(data)
 	case FormatArchive:
-		return parseArchive(data)
+		return parseArchive(data, body)
 	case FormatDocker:
 		return parseDocker(data)
 	case FormatPKGBUILD:
@@ -169,22 +213,22 @@ func parseDeb(data []byte) *container {
 
 // ── Arch (.pkg.tar.* → .INSTALL / .PKGBUILD) ─────────────────────────────────────
 
+// isArchPkg matches a tar — compressed or not — whose members carry Arch's
+// metadata. The compressed forms (gzip) are decided in detectAndUnwrap, which
+// decompresses once and hands the body to the parser as well; this entry point
+// is the loose-tar form, so it reads no stream at all. A xz/zstd-compressed tar
+// is never claimed here, because the stdlib cannot open one, and detectAndUnwrap
+// reports it as not inspected rather than guessing.
 func isArchPkg(data []byte) bool {
-	// A compressed tar whose decompressed stream carries Arch's metadata members.
-	// We only cheaply confirm "looks like a (compressed) tar"; parseArch confirms
-	// the members. A plain tar is also accepted so loose extractions still scan.
-	body, _ := decompressAny(data)
-	if body == nil {
-		body = data
-	}
-	return tarHasMember(body, func(n string) bool {
-		return n == ".INSTALL" || n == ".PKGBUILD" || n == ".PKGINFO" || n == ".MTREE"
-	})
+	return tarHasMember(data, isArchMetaName)
 }
 
-func parseArch(data []byte) *container {
+func parseArch(data []byte, have []byte) *container {
 	c := &container{format: FormatArch}
-	body, warn := decompressAny(data)
+	body, warn := have, ""
+	if body == nil {
+		body, warn = decompressAny(data)
+	}
 	if body == nil {
 		body = data
 	}
@@ -430,6 +474,55 @@ func readAr(data []byte) ([]arMember, string) {
 		}
 	}
 	return out, ""
+}
+
+// sniffDecompressBytes is the prefix a compressed tar is read to. It is
+// safefs.Bzip2MaxPrefix, so the gzip and bzip2 paths share one bound and one
+// definition of "far enough into a package to tell what it is".
+const sniffDecompressBytes = safefs.Bzip2MaxPrefix
+
+// decompressPrefix decodes the first sniffDecompressBytes of a gzip or bzip2
+// stream and reports them. It returns (nil, reason) for a codec the stdlib
+// cannot open, and (nil, "") for a stream that is neither.
+//
+// The bzip2 case goes through safefs.ReadBzip2Prefix, which is where the bound
+// and its reason are documented: the stdlib reader's tables are sized by the
+// stream's level byte and allocated on the first Read, so the cost of reading a
+// stream at all is what this bounds, and one read is what a file pays.
+func decompressPrefix(data []byte, memo *safefs.DecodedPrefix) ([]byte, string) {
+	switch {
+	case bytes.HasPrefix(data, magicGzip):
+		zr, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return nil, "gzip: " + err.Error()
+		}
+		defer zr.Close()
+		out, _ := io.ReadAll(io.LimitReader(zr, sniffDecompressBytes+1))
+		if int64(len(out)) > sniffDecompressBytes {
+			return nil, "gzip stream is larger than the sniff bound"
+		}
+		return out, ""
+	case bytes.HasPrefix(data, magicBzip2):
+		// The memo is asked first: compress/bzip2 sizes its Huffman tables from
+		// the stream's level byte and allocates them on the first Read, so a
+		// stream already decoded by another detector of this file is a second
+		// copy of megabytes for no new information.
+		var out []byte
+		if memo != nil {
+			out = memo.Get(data, sniffDecompressBytes)
+		}
+		if out == nil {
+			out = safefs.ReadBzip2Prefix(data)
+			if memo != nil {
+				memo.Remember(data, out, sniffDecompressBytes)
+			}
+		}
+		if int64(len(out)) > sniffDecompressBytes {
+			return nil, "bzip2 stream is larger than the sniff bound"
+		}
+		return out, ""
+	}
+	return nil, ""
 }
 
 // decompressByName decompresses an archive member by the codec its name implies.

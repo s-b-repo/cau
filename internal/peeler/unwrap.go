@@ -2,7 +2,6 @@ package peeler
 
 import (
 	"bytes"
-	"compress/bzip2"
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
@@ -12,6 +11,8 @@ import (
 	"errors"
 	"io"
 	"unsafe"
+
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 // An Unwrapper removes one obfuscation layer. It only ever *decodes* — it never
@@ -126,19 +127,43 @@ func (zlibLayer) Unwrap(b []byte, limit int64) ([]byte, error) {
 	return out, nil
 }
 
-type bzip2Layer struct{}
+// bzip2Layer is the one layer whose decode a scan pays for more than once: the
+// package detector and the peeler both read the same compressed stream, and the
+// stdlib allocates its Huffman tables from the stream's level byte on the first
+// Read, so a second reader is a second copy of megabytes. shared, when set, is
+// the caller's memo of a bounded decode of these bytes, which the scan owns and
+// passes to both readers.
+type bzip2Layer struct {
+	shared *safefs.DecodedPrefix
+}
 
 func (bzip2Layer) Name() string { return "bzip2" }
 func (bzip2Layer) Detect(b []byte) bool {
 	return len(b) >= 4 && b[0] == 'B' && b[1] == 'Z' && b[2] == 'h' && b[3] >= '1' && b[3] <= '9'
 }
-func (bzip2Layer) Unwrap(b []byte, limit int64) ([]byte, error) {
-	out, err := readBounded(bzip2.NewReader(bytes.NewReader(b)), limit)
+func (l bzip2Layer) Unwrap(b []byte, limit int64) ([]byte, error) {
+	// The memo is asked first, and only a decode read at least this far is
+	// accepted: a shorter one would hand this walk a truncated payload.
+	if l.shared != nil {
+		if out := l.shared.Get(b, limit); out != nil {
+			if int64(len(out)) > limit {
+				return nil, errBombCap
+			}
+			if len(out) == 0 {
+				return nil, ErrNotThisLayer
+			}
+			return out, nil
+		}
+	}
+	out, err := readBounded(safefs.Bzip2Reader(b), limit)
 	if err != nil {
 		if errors.Is(err, errBombCap) {
 			return nil, err
 		}
 		return nil, ErrNotThisLayer
+	}
+	if l.shared != nil {
+		l.shared.Remember(b, out, limit)
 	}
 	if len(out) == 0 {
 		return nil, ErrNotThisLayer

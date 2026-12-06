@@ -38,6 +38,7 @@ import (
 	"time"
 
 	"github.com/s-b-repo/cau/internal/parallel"
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 func itoa(n int) string { return strconv.Itoa(n) }
@@ -249,6 +250,25 @@ func WithParallelism(n int) Option { return func(p *Peeler) { p.parallelism = n 
 // so a caller can run its own indicators over what the chain was hiding. Off by
 // default: it costs a copy of every leaf kept.
 func WithLeaves(maxBytes int) Option { return func(p *Peeler) { p.leafBytes = maxBytes } }
+
+// WithDecoded hands the peeler the caller's memo of a bounded bzip2 decode, so a
+// stream the caller already decoded is not decoded again. compress/bzip2 sizes
+// its Huffman and move-to-front tables from the stream's level byte and
+// allocates them on the first Read, so every reader of a compressed blob pays
+// megabytes whether the blob is a package or a documentation index; a scan reads
+// the same blob twice, and this is the share that makes it once.
+//
+// The memo is owned by the caller and lives as long as the file, so the entry
+// from the previous file of a walk is simply replaced.
+func WithDecoded(d *safefs.DecodedPrefix) Option {
+	return func(p *Peeler) {
+		for i, u := range p.unwrappers {
+			if _, ok := u.(bzip2Layer); ok {
+				p.unwrappers[i] = bzip2Layer{shared: d}
+			}
+		}
+	}
+}
 
 // withClock replaces the budget's clock. It is for the tests, which use it to
 // make a deadline strike at a chosen point of the walk.
