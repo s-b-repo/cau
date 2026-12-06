@@ -172,7 +172,7 @@ func TestDecodedPrefixReusesAndRefuses(t *testing.T) {
 	if got := d.Get(a[:len(a)-1], 4<<20); got != nil {
 		t.Errorf("a prefix of the stream is a different stream, got %q", got)
 	}
-		// A reader that wants more than the entry was read with, where the entry was
+	// A reader that wants more than the entry was read with, where the entry was
 	// *cut* at its bound rather than exhausted, is refused: it would be handed a
 	// truncated stream.
 	cut := make([]byte, 4<<20)
