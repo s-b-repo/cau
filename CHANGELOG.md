@@ -3,7 +3,75 @@
 All notable changes to CAU EDR. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-05
+
+### Performance
+
+- **A scan no longer runs its expensive regexes on files they cannot match.**
+  The filter that decides which of the detector's regexes could match a file
+  reduced each expression to a single literal chosen for being long, and for
+  the detection table's alternations that literal was `-e` or `sh` — strings
+  every date, hex dump and English sentence carries. Those regexes ran on
+  nearly every file in the tree.
+
+  A concatenation now contributes the needles of all of its parts rather than
+  the one best part, so `(?:nc|ncat|netcat)[^\n]{0,80}\s-[ec]` needs a tool
+  word *and* a shell word; a part that is itself an alternation contributes one
+  clause per branch instead of one loose set of every needle, so a catalogue
+  of domains stays a catalogue and one host present no longer passes the gate
+  for every other host in the same expression; and the parser's factoring of a
+  common prefix out of an alternation, which scatters `(?:nc|ncat|netcat)` into
+  one-rune literals, is folded back together so the needles stay whole.
+
+  Measured on a 1,120-file documentation corpus: the reverse-shell vector's
+  regex runs on **480 texts where it ran on 827**, and the gate lets **2,362
+  regex executions through where it let 2,887**. Vector regex CPU over that
+  corpus is down by three quarters from where this work started.
+
+- **A scan no longer misses what the regexes say, because it knows what they
+  look like.** The filter could not see a `\b`: `\bnc` was satisfied by
+  "sync" and `sh\b` by "shell", so the gate had to let both through. A needle
+  now records the word bounds beside it and the occurrence is checked against
+  the bytes it actually sits in. Three cases the existing soundness tests
+  caught while this was built are handled: a `\b` beside a needle whose edge
+  byte is not a word byte asks the opposite question and records no bound;
+  `(?i)s` also matches U+017F and `(?i)k` U+212A, neither of which is a word
+  byte, so a bound beside an `s`- or `k`-ended needle is dropped; and the two
+  runes that fold to ASCII change a text's byte lengths, so bounds are not
+  decided on a folded text. Every finding is unchanged — the vector-table
+  soundness test passes 84,899 generated matches with none skipped, and the
+  fuzz target is clean over 1.57M executions.
+
+- **The classification pass no longer runs four regexes over every file's
+  head.** `isExecConfig` asked whether a file is a desktop entry, a systemd
+  unit, an APT source or a shell startup file by running all four
+  `(?m)^`-anchored regexes over the classification head of every file that is
+  not a package — which made it the package detector's second-largest cost.
+  One automaton pass over the literals those expressions need now stands in
+  front of it, the way the install-script vectors already gate themselves, and
+  the regex still decides the files that could have matched. Measured: 2.41s
+  to 1.06s of CPU over the corpus. `ScanBytes` is the bytes entry point that
+  pass needs, so a detector holding a file as bytes does not copy a
+  multi-megabyte head to a string for the automaton to read.
+
+### Fixed
+
+- **A compressed stream is decoded once per file, not once per detector.**
+  `compress/bzip2` allocates its Huffman and move-to-front tables on the first
+  Read, sized by the stream's *level byte* — 100 KiB per level — so a level-9
+  stream costs 3.6 MiB before it produces a byte, and a 4 KiB documentation
+  index costs exactly what a real package costs. That allocation is inherent to
+  the stdlib reader; what was not inherent is how many readers a scan created:
+  the package detector built one to sniff the format, another to parse it, and
+  the peeler built a third for the same bytes. `safefs.DecodedPrefix` is a
+  one-entry memo the engine owns per file and hands to both readers, offering a
+  bounded decode back to the next reader of those exact bytes — identity
+  decided by comparing the bytes, so no hash can hand one file's decode to
+  another. Measured on a 900-file corpus: allocation per file **3,350 KiB to
+  2,272 KiB**, and bzip2's share of allocation **1,993 MB to about 1.1 GB**.
+  Nothing is retained past the file, and every reader still runs: the peeler's
+  outcome, score, depth, signature and every chain's transforms, and the
+  package detector's score, findings and format, are all compared either way.
 
 ### Fixed
 
