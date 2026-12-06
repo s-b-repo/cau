@@ -3,6 +3,31 @@
 All notable changes to CAU EDR. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- **A file that vanishes mid-walk no longer stops the daemon from starting.** The
+  selftest's directory walk listed an entry and then failed hard when it could not
+  be opened, and the engine's own vault is the usual reason one cannot be: it
+  stages a removal in a `.cau-quarantine-` directory inside the tree being
+  baselined and empties it again a moment later. That walk runs as `ExecStartPre`,
+  so a single vanished staging entry took the daemon down with exit 3 and no
+  detection at all, on a host where nothing was wrong — reproduced in a full-suite
+  run and gone when the same test ran alone.
+
+  A vanished file is skipped rather than treated as unreadable, and that is also
+  the stronger answer: a file that cannot be read is not in the digest, so the
+  result no longer matches a manifest that recorded it, which on verify is
+  tamper rather than an infrastructure failure that reports nothing either way.
+  A denied open, a device and too-many-links still fail the walk, because those
+  are things the operator needs to hear about.
+
+  The vanishing itself is not reproducible without a race, so the decision it
+  drives is a named function asserted directly, and the two halves that are
+  reproducible — a staging directory that is present but empty, and a removal that
+  does change the digest — are asserted over real trees.
+
 ## [0.6.0] - 2026-12-05
 
 ### Performance

@@ -169,6 +169,7 @@ failed, 4 usage.
 | [Architecture](docs/architecture.md) | the single-read pipeline, verdict tiers, design rules, layout |
 | [Packaging](docs/packaging.md) | the maintainer guide: what CI builds on push and tag, the release checklist, the signed apt repository |
 | [Pricing](docs/pricing.md) | what stays free (all detection and all on-host prevention, MIT, unmetered) and what the multi-agent console is paid for, rendered from `pricing.toml` |
+| [CAU Console](../cau-console/README.md) | the proprietary multi-agent console: the fleet pane, central policy distribution, cross-host incident timelines, RBAC, the control queue, the model registry and backup/restore of its own state. Shipped as a sibling repository |
 | [Limitations](docs/limitations.md) | what each detector cannot do, documented false-positive classes |
 | [Contributing](docs/contributing.md) | development, tests, the measure-or-don't-ship rule, the regex audit |
 | [PLAN.md](PLAN.md) · [CHANGELOG.md](CHANGELOG.md) | roadmap and design reasoning · release notes |

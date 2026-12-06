@@ -2591,11 +2591,62 @@ cau/                         # MIT — the engine (module github.com/s-b-repo/ca
 cau-kernel/                  # MIT, sibling repo — kernel sensor + BPF-LSM guard
 
 cau-console/               # proprietary
-  cmd/cau-sensor/          # resident agent (licensed, enforcing)
-  cmd/cau-scanner/         # scan node
-  internal/controlplane/     # API, policy engine, detection content, model registry
-  web/                       # dashboard
+  cmd/cau-console/         # the console server + dashboard (shipped, see below)
+  cmd/cau-agent/           # the agent-side relay: runs `cau`, signs, pulls, reports
+  internal/{api,auth,fleet,policy,incidents,content,models,audit,tenants,
+            licence,store,web,config,version}
+  web/                      # one embedded static page — no build step, no framework
+  docs/, packaging/systemd/
 ```
+
+### Console Phase A — shipped
+
+The multi-agent management pane exists and runs. It is the engine's decline
+reversed in exactly one place, on purpose: this repo stays MIT with no listener
+of its own, and `cau-console` is the one authenticated API surface in the product.
+
+- **The API is middleware-shaped.** No handler authorises. `require(permission,
+  capability…)` resolves the principal, scopes the tenant and checks the licence
+  before a handler runs, so "which endpoints forget to check" has an answer of
+  none. A cross-tenant resource answers 404 rather than 403, so the difference
+  cannot be used to enumerate.
+- **The console never dials in.** It has no path to an agent. An operator queues a
+  control, the agent pulls it on its next heartbeat and reports the outcome. A
+  fleet behind NAT is managed exactly as well as one that is not — the same
+  console-relay model the hardening section specifies, applied here.
+- **The console never claims an action happened.** A queued control is `202
+  Accepted` with a body that says `queued`, and it moves to `done` only when the
+  agent says so.
+- **Liveness is measured, not assumed.** An agent's state is derived from two
+  facts against two numbers the console names. An agent that cannot see a plane
+  is `degraded`, never silently `online`; an enrolled agent that has never been
+  heard from stays `enrolled`, because "I issued a key and nothing came back" is
+  what the operator needs to see.
+- **Incidents carry the agent's own severity.** Acknowledging a malicious finding
+  does not make it suspicious. Two hosts' findings are *linked*, never collapsed,
+  and a link names the value that matched; an analyst who wants a link the console
+  would not propose draws one by hand.
+- **The audit log is provable.** `Record` assigns the chain position, so no caller
+  can choose its own; `Verify` recomputes from the entries on disk and names the
+  first break.
+- **The dashboard is one embedded static page.** No build step, no framework, no
+  runtime asset, and a `Content-Security-Policy` of `default-src 'none'`. A
+  console's own interface has no supply chain of its own to defend.
+- **The licence gate refuses, it does not degrade.** One `Gate` answers, it never
+  phones home, and an unlicensed capability is a `402` with a readable reason.
+  No licence file is a time-boxed trial, not a refusal.
+
+What it deliberately does **not** do: detect, prevent, or hold content. Every
+policy setting, every control in its queue and every model artifact it manages is
+something a lone `cau` host already does for itself. The console adds no
+capability the free agent lacks, which is the licensing boundary expressed as a
+routing table.
+
+**Still open in Console Phase A:** OIDC/SAML for `auth.sso` (the capability
+exists in the licence matrix and the user row carries `external_id`; the IdP
+exchange is not implemented), cross-tenant pivoting for the platform operator,
+and the sensor/scan-node binaries this plan originally sketched — the relay
+covers their function without a licensed enforcing agent on each host.
 
 ---
 
