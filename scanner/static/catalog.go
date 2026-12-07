@@ -122,6 +122,8 @@ var classCatalog = []Class{
 	{"content.ssh-authorized-key", CatPersist, 3, techSSHKeys, fmtELF, "an authorized_keys path together with a complete embedded OpenSSH public key"},
 	{"content.sshd-config-edit", CatPersist, 3, techSSHKeys, fmtELF, "the sshd_config path together with a login-widening directive written with its value (PermitRootLogin yes, ...)"},
 	{"content.cron-job", CatPersist, 3, techCron, fmtELF, "a crontab location or crontab invocation together with a crontab line (five schedule fields or @reboot, then a command)"},
+	{"content.browser-credential-store", CatPersist, 3, techBrowserCreds, fmtELF, "a browser credential store's own file name (Login Data, key4.db, logins.json, cookies.sqlite): the profile list a stealer reads"},
+	{"content.cloud-metadata-client", CatPersist, 3, techIMDS, fmtELF, "the instance metadata address together with a credentials path: a role token is fetched"},
 	{"content.systemd-unit", CatPersist, 2, techSystemdUnit, fmtELF, "a persistent systemd unit directory together with a whole unit-file body"},
 	{"content.autostart-multi", CatPersist, 3, techAutostart, fmtELF, "three or more autostart mechanisms named (systemd, cron, init scripts, XDG autostart, shell start-up files, ld.so.preload), at least one with the body to install"},
 

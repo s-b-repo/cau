@@ -88,6 +88,7 @@ const (
 	techPtrace     = "T1055.008" // Process Injection: Ptrace System Call
 	techProcInject = "T1055"     // Process Injection (generic)
 	techSetuid     = "T1548.001" // Abuse Elevation Control: Setuid and Setgid
+	techLineage    = "T1134.004" // Access Token Manipulation: Parent PID Spoofing
 )
 
 // Finding is one signal raised against a process.
@@ -170,28 +171,29 @@ func (o Options) procRoot() string {
 // rawProc is the set of /proc fields detect() scores. Kept separate from the
 // reading so detection is a pure, testable function.
 type rawProc struct {
-	pid        int
-	startTicks uint64 // field 22 of /proc/<pid>/stat
-	ppid       int
-	comm       string
-	exeTarget  string // raw readlink of /proc/<pid>/exe ("" if unreadable)
-	exeErr     bool
-	cmdline    string // argv joined with spaces
-	argv0      string
-	libs       []string // file-backed pathnames from maps
-	preload    string   // LD_PRELOAD from environ
-	libpath    string   // LD_LIBRARY_PATH from environ
-	tracerPID  int
-	anonRWX    int    // anonymous rwx mappings
-	stdioPeer  string // the one TCP peer both descriptors are wired to, "" when they are not
-	stdioSplit string // the two different peers of stdin and stdout, "" when they agree
-	stdin      string // /proc/<pid>/fd/0 target
-	stdout     string // /proc/<pid>/fd/1 target
-	stdinFIFO  bool   // stdin is a pipe or a named pipe
-	pipeRelay  string // the network tool this interpreter's stdout feeds
-	hasUID     bool
-	ruid       int
-	euid       int
+	pid         int
+	startTicks  uint64 // field 22 of /proc/<pid>/stat
+	ppid        int
+	comm        string
+	exeTarget   string // raw readlink of /proc/<pid>/exe ("" if unreadable)
+	exeErr      bool
+	cmdline     string // argv joined with spaces
+	argv0       string
+	libs        []string // file-backed pathnames from maps
+	preload     string   // LD_PRELOAD from environ
+	libpath     string   // LD_LIBRARY_PATH from environ
+	tracerPID   int
+	anonRWX     int    // anonymous rwx mappings
+	stdioPeer   string // the one TCP peer both descriptors are wired to, "" when they are not
+	parentStart uint64 // the kernel start time of the process this one names as its parent, 0 when it is not in the table
+	stdioSplit  string // the two different peers of stdin and stdout, "" when they agree
+	stdin       string // /proc/<pid>/fd/0 target
+	stdout      string // /proc/<pid>/fd/1 target
+	stdinFIFO   bool   // stdin is a pipe or a named pipe
+	pipeRelay   string // the network tool this interpreter's stdout feeds
+	hasUID      bool
+	ruid        int
+	euid        int
 	// partial names the fields this process's reads hit a cap on, so the scan
 	// can report what was left unread instead of presenting the rest as whole.
 	partial map[string]bool
@@ -267,6 +269,7 @@ func Scan(opts Options) *Result {
 			"partial scan: "+partial[field]+" hit its read cap, so the rest of its "+field+" was not inspected")
 	}
 	markPipeRelays(root, procs)
+	fillParentStarts(procs)
 	kernel := indexKernelEvents(opts.KernelEvents, res)
 
 	scored := make([]Process, len(procs))
@@ -293,6 +296,26 @@ func Scan(opts Options) *Result {
 	}
 	sortFlagged(res.Flagged)
 	return res
+}
+
+// fillParentStarts records, for every process, the kernel start time of the
+// process its PPID names. A parent outside the table (it exited, or it is in
+// another namespace) leaves the field zero, which detect reads as "nothing to
+// compare": an absent parent is not an anomaly, and a reparented child's real
+// parent is the reaper, which is in the table and older.
+func fillParentStarts(procs []rawProc) {
+	starts := make(map[int]uint64, len(procs))
+	for _, rp := range procs {
+		starts[rp.pid] = rp.startTicks
+	}
+	for i := range procs {
+		if procs[i].ppid <= 0 || procs[i].ppid == procs[i].pid {
+			continue
+		}
+		if start, ok := starts[procs[i].ppid]; ok {
+			procs[i].parentStart = start
+		}
+	}
 }
 
 func sortFlagged(flagged []Process) {
@@ -497,6 +520,22 @@ func detect(rp rawProc, th int) Process {
 		out = append(out, Finding{Class: "procscan.privesc.setuid-shell", Score: 9, Technique: techSetuid,
 			Detail:   "an interpreter runs with an effective uid other than its real uid: nothing legitimate runs a set-uid shell",
 			Evidence: "ruid=" + strconv.Itoa(rp.ruid) + " euid=" + strconv.Itoa(rp.euid)})
+	}
+
+	// 5b) The parent's start time says it cannot be the parent. A process the
+	// kernel started always has a parent that existed before it: when a parent
+	// exits the child is reparented to the reaper, which started earlier still,
+	// and a PID is never handed to a new process while its child still names
+	// it. So a parent that started *after* its child means the lineage was
+	// forged — a rootkit that rewrites PPID, or a mount namespace trick — and
+	// it is the one process-table fact a normal program cannot arrange. Score
+	// six: the kernel cannot produce it, and it corroborates the fileless and
+	// masquerade findings it arrives with.
+	if rp.parentStart > rp.startTicks {
+		out = append(out, Finding{Class: "procscan.lineage.parent-younger-than-child", Score: 6,
+			Technique: techLineage,
+			Detail:    "the process this one names as its parent started after it did: the kernel cannot start a child in a parent that does not exist yet, so the lineage was forged",
+			Evidence:  "ppid=" + strconv.Itoa(rp.ppid) + " parent_start=" + strconv.FormatUint(rp.parentStart, 10) + " own_start=" + strconv.FormatUint(rp.startTicks, 10)})
 	}
 
 	// 6) Anonymous executable memory. Context only: node, KDE and other JIT

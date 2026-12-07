@@ -28,11 +28,13 @@ const CatPersist = "Persistence"
 
 // ATT&CK techniques used only by the content rules.
 const (
-	techNativeAPI   = "T1106"     // Native API
-	techSSHKeys     = "T1098.004" // Account Manipulation: SSH Authorized Keys
-	techCron        = "T1053.003" // Scheduled Task/Job: Cron
-	techSystemdUnit = "T1543.002" // Create or Modify System Process: Systemd Service
-	techAutostart   = "T1547"     // Boot or Logon Autostart Execution
+	techNativeAPI    = "T1106"     // Native API
+	techSSHKeys      = "T1098.004" // Account Manipulation: SSH Authorized Keys
+	techCron         = "T1053.003" // Scheduled Task/Job: Cron
+	techSystemdUnit  = "T1543.002" // Create or Modify System Process: Systemd Service
+	techAutostart    = "T1547"     // Boot or Logon Autostart Execution
+	techBrowserCreds = "T1555.003" // Credentials from Password Stores: Web Browsers
+	techIMDS         = "T1552.005" // Unsecured Credentials: Cloud Instance Metadata API
 )
 
 // Bounds of the content pass.
@@ -118,6 +120,10 @@ const (
 	mkDesktopEntry         // "[Desktop Entry]"
 	mkShellRC              // a shell start-up file
 	mkPreload              // /etc/ld.so.preload
+	mkChromiumStore        // a Chromium-family profile's credential database
+	mkGeckoStore           // a Firefox profile's credential or login database
+	mkIMDS                 // the link-local instance metadata address
+	mkIMDSPath             // a metadata credentials path
 	mkCount
 )
 
@@ -127,6 +133,8 @@ var markerNames = [mkCount]string{
 	mkSystemdLoc: "systemd.location", mkUnitService: "systemd.unit-service", mkUnitExec: "systemd.unit-exec",
 	mkUnitInstall: "systemd.unit-install", mkSysVLoc: "sysv.location", mkSysVBody: "sysv.init-info",
 	mkXDGLoc: "xdg.location", mkDesktopEntry: "xdg.desktop-entry", mkShellRC: "shell.rc", mkPreload: "preload.location",
+	mkChromiumStore: "chromium.credential-store", mkGeckoStore: "gecko.credential-store",
+	mkIMDS: "cloud.metadata-address", mkIMDSPath: "cloud.metadata-credentials-path",
 }
 
 // How a token is validated once its bytes match.
@@ -169,6 +177,14 @@ var contentTokens = []contentToken{
 	{tok: "ecdsa-sha2-nistp256 AAAA", marker: mkSSHKey, check: ckKeyBlob},
 	{tok: "ecdsa-sha2-nistp384 AAAA", marker: mkSSHKey, check: ckKeyBlob},
 	{tok: "ecdsa-sha2-nistp521 AAAA", marker: mkSSHKey, check: ckKeyBlob},
+	{tok: "Login Data", marker: mkChromiumStore},
+	{tok: "key4.db", marker: mkGeckoStore},
+	{tok: "logins.json", marker: mkGeckoStore},
+	{tok: "cookies.sqlite", marker: mkGeckoStore},
+	{tok: "169.254.169.254", marker: mkIMDS},
+	{tok: "iam/security-credentials", marker: mkIMDSPath},
+	{tok: "latest/meta-data", marker: mkIMDSPath},
+	{tok: "computeMetadata", marker: mkIMDSPath},
 	{tok: "sshd_config", marker: mkSSHDConfig},
 	{tok: "PermitRootLogin", marker: mkSSHDDirective, check: ckYes},
 	{tok: "PermitEmptyPasswords", marker: mkSSHDDirective, check: ckYes},
@@ -717,6 +733,24 @@ func elfContentAnomalies(e *ELF) []Anomaly {
 	if c.has(mkSSHDConfig) && c.has(mkSSHDDirective) {
 		add("content.sshd-config-edit", CatPersist, 3, techSSHKeys,
 			"carries the sshd_config path together with the directive line %q: the server configuration is rewritten to admit a login", c.first[mkSSHDDirective])
+	}
+	// A browser credential store's own file name, with no browser directory
+	// beside it: a compiled program that names Login Data or key4.db is a
+	// credential thief's profile list, not a browser. Weight 3 under a cap of
+	// six: the pattern alone corroborates, it does not convict.
+	if c.has(mkChromiumStore) || c.has(mkGeckoStore) {
+		store, where := mkChromiumStore, "Chromium profile"
+		if !c.has(mkChromiumStore) {
+			store, where = mkGeckoStore, "Firefox profile"
+		}
+		add("content.browser-credential-store", CatPersist, 3, techBrowserCreds,
+			"carries a browser credential store's own file name (%s, a %s): the profile list a stealer reads", c.first[store], where)
+	}
+	// The link-local metadata address beside a credentials path: the pair a
+	// client calls to obtain a role token.
+	if c.has(mkIMDS) && c.has(mkIMDSPath) {
+		add("content.cloud-metadata-client", CatPersist, 3, techIMDS,
+			"carries the instance metadata address (%s) together with a credentials path (%s): a role token is fetched", c.first[mkIMDS], c.first[mkIMDSPath])
 	}
 	// A crontab location next to a crontab line.
 	if c.has(mkCronLoc) && c.has(mkCronJob) {

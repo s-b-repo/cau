@@ -1,11 +1,11 @@
 {
   "schema_version": "1",
   "run": {
-    "tool": "CAU EDR 0.1.0-dev",
-    "generated_at": "2026-11-06T02:08:37.311817786Z",
+    "tool": "CAU EDR v0.6.0-2-gb0f6416-dirty",
+    "generated_at": "2026-12-06T22:46:03.462778941Z",
     "corpus": "corpus/smoke/manifest.json",
     "corpus_name": "smoke",
-    "corpus_root": "/home/kali/cau/corpus/smoke",
+    "corpus_root": "/home/jesusisgod/Downloads/cau/corpus/smoke",
     "detectors": [
       "archive",
       "chm",
@@ -31,7 +31,7 @@
     {
       "id": "benign-README.txt",
       "path": "benign/README.txt",
-      "full_path": "/home/kali/cau/corpus/smoke/benign/README.txt",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/benign/README.txt",
       "expected": "clean",
       "family": "clean",
       "size": 213,
@@ -105,12 +105,91 @@
         }
       ],
       "scored": true,
-      "duration_ns": 68548066
+      "duration_ns": 145883098
+    },
+    {
+      "id": "benign-asyncio_notes",
+      "path": "benign/asyncio_notes.md",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/benign/asyncio_notes.md",
+      "expected": "clean",
+      "family": "clean",
+      "size": 265,
+      "detected": false,
+      "verdict": "CLEAN",
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 9754394
     },
     {
       "id": "benign-bom_script",
       "path": "benign/bom_script.ps1",
-      "full_path": "/home/kali/cau/corpus/smoke/benign/bom_script.ps1",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/benign/bom_script.ps1",
       "expected": "clean",
       "family": "clean",
       "size": 22,
@@ -184,12 +263,12 @@
         }
       ],
       "scored": true,
-      "duration_ns": 16062666
+      "duration_ns": 123972727
     },
     {
       "id": "benign-config.ini",
       "path": "benign/config.ini",
-      "full_path": "/home/kali/cau/corpus/smoke/benign/config.ini",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/benign/config.ini",
       "expected": "clean",
       "family": "clean",
       "size": 68,
@@ -263,12 +342,12 @@
         }
       ],
       "scored": true,
-      "duration_ns": 46794922
+      "duration_ns": 133346027
     },
     {
       "id": "benign-emoji_notes",
       "path": "benign/emoji_notes.md",
-      "full_path": "/home/kali/cau/corpus/smoke/benign/emoji_notes.md",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/benign/emoji_notes.md",
       "expected": "clean",
       "family": "clean",
       "size": 77,
@@ -342,12 +421,12 @@
         }
       ],
       "scored": true,
-      "duration_ns": 18536670
+      "duration_ns": 125031362
     },
     {
       "id": "benign-empty.bin",
       "path": "benign/empty.bin",
-      "full_path": "/home/kali/cau/corpus/smoke/benign/empty.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/benign/empty.bin",
       "expected": "clean",
       "family": "clean",
       "detected": false,
@@ -415,12 +494,12 @@
         }
       ],
       "scored": true,
-      "duration_ns": 35695428
+      "duration_ns": 1009858
     },
     {
       "id": "benign-fetch.sh",
       "path": "benign/fetch.sh",
-      "full_path": "/home/kali/cau/corpus/smoke/benign/fetch.sh",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/benign/fetch.sh",
       "expected": "clean",
       "family": "clean",
       "size": 152,
@@ -494,12 +573,12 @@
         }
       ],
       "scored": true,
-      "duration_ns": 53726524
+      "duration_ns": 130931278
     },
     {
       "id": "benign-hello_elf",
       "path": "benign/hello_elf.bin",
-      "full_path": "/home/kali/cau/corpus/smoke/benign/hello_elf.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/benign/hello_elf.bin",
       "expected": "clean",
       "family": "clean",
       "size": 7600,
@@ -568,12 +647,91 @@
         }
       ],
       "scored": true,
-      "duration_ns": 30746999
+      "duration_ns": 9805241
+    },
+    {
+      "id": "benign-helpdesk_readme",
+      "path": "benign/helpdesk_readme.txt",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/benign/helpdesk_readme.txt",
+      "expected": "clean",
+      "family": "clean",
+      "size": 337,
+      "detected": false,
+      "verdict": "CLEAN",
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 3636864
     },
     {
       "id": "benign-hindi_notes",
       "path": "benign/hindi_notes.txt",
-      "full_path": "/home/kali/cau/corpus/smoke/benign/hindi_notes.txt",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/benign/hindi_notes.txt",
       "expected": "clean",
       "family": "clean",
       "size": 72,
@@ -647,12 +805,91 @@
         }
       ],
       "scored": true,
-      "duration_ns": 65119930
+      "duration_ns": 125678451
+    },
+    {
+      "id": "benign-mail_notes",
+      "path": "benign/mail_notes.txt",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/benign/mail_notes.txt",
+      "expected": "clean",
+      "family": "clean",
+      "size": 285,
+      "detected": false,
+      "verdict": "CLEAN",
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 2803422
     },
     {
       "id": "benign-persian_readme",
       "path": "benign/persian_readme.md",
-      "full_path": "/home/kali/cau/corpus/smoke/benign/persian_readme.md",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/benign/persian_readme.md",
       "expected": "clean",
       "family": "clean",
       "size": 74,
@@ -726,12 +963,12 @@
         }
       ],
       "scored": true,
-      "duration_ns": 8845865
+      "duration_ns": 138873597
     },
     {
       "id": "benign-utf16_notes",
       "path": "benign/utf16_notes.txt",
-      "full_path": "/home/kali/cau/corpus/smoke/benign/utf16_notes.txt",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/benign/utf16_notes.txt",
       "expected": "clean",
       "family": "clean",
       "size": 48,
@@ -805,12 +1042,198 @@
         }
       ],
       "scored": true,
-      "duration_ns": 1734909
+      "duration_ns": 6151444
+    },
+    {
+      "id": "mal-agenttesla_strings",
+      "path": "malicious/agenttesla_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/agenttesla_strings.bin",
+      "expected": "agenttesla",
+      "family": "agenttesla",
+      "size": 178,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "lokibot_stealer",
+          "family": "lokibot",
+          "detail": "threat_level=4 strings=3"
+        },
+        {
+          "detector": "yara",
+          "rule": "agenttesla_stealer",
+          "family": "agenttesla",
+          "detail": "threat_level=5 strings=5"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 7306097
+    },
+    {
+      "id": "mal-asyncrat_strings",
+      "path": "malicious/asyncrat_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/asyncrat_strings.bin",
+      "expected": "asyncrat",
+      "family": "asyncrat",
+      "size": 153,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "asyncrat_client",
+          "family": "asyncrat",
+          "detail": "threat_level=4 strings=7"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 2,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 4,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 1438633
     },
     {
       "id": "mal-elf_dropper_profile",
       "path": "malicious/elf_dropper_profile.bin",
-      "full_path": "/home/kali/cau/corpus/smoke/malicious/elf_dropper_profile.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/elf_dropper_profile.bin",
       "expected": "elf_dropper_profile",
       "family": "elf_dropper_profile",
       "size": 7312,
@@ -909,12 +1332,12 @@
         }
       ],
       "scored": true,
-      "duration_ns": 37891007
+      "duration_ns": 17091983
     },
     {
       "id": "mal-encoded_elf",
       "path": "malicious/encoded_elf.txt",
-      "full_path": "/home/kali/cau/corpus/smoke/malicious/encoded_elf.txt",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/encoded_elf.txt",
       "expected": "encoded_exe",
       "family": "encoded_exe",
       "size": 729,
@@ -1003,12 +1426,12 @@
         }
       ],
       "scored": true,
-      "duration_ns": 40859106
+      "duration_ns": 6572661
     },
     {
       "id": "mal-hash_only",
       "path": "malicious/hash_only.bin",
-      "full_path": "/home/kali/cau/corpus/smoke/malicious/hash_only.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/hash_only.bin",
       "expected": "smoke_hash",
       "family": "smoke_hash",
       "size": 98,
@@ -1093,12 +1516,12 @@
         }
       ],
       "scored": true,
-      "duration_ns": 72289049
+      "duration_ns": 146038690
     },
     {
       "id": "mal-lokibot_strings",
       "path": "malicious/lokibot_strings.bin",
-      "full_path": "/home/kali/cau/corpus/smoke/malicious/lokibot_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/lokibot_strings.bin",
       "expected": "lokibot",
       "family": "lokibot",
       "size": 85,
@@ -1183,12 +1606,12 @@
         }
       ],
       "scored": true,
-      "duration_ns": 47601233
+      "duration_ns": 142563451
     },
     {
       "id": "mal-mimikatz_strings",
       "path": "malicious/mimikatz_strings.bin",
-      "full_path": "/home/kali/cau/corpus/smoke/malicious/mimikatz_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/mimikatz_strings.bin",
       "expected": "mimikatz",
       "family": "mimikatz",
       "size": 110,
@@ -1284,12 +1707,122 @@
         }
       ],
       "scored": true,
-      "duration_ns": 60354002
+      "duration_ns": 134585803
+    },
+    {
+      "id": "mal-miner_pool_script",
+      "path": "malicious/miner_pool_script.sh",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/miner_pool_script.sh",
+      "expected": "cryptominer",
+      "family": "cryptominer",
+      "size": 259,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "linuxpkg",
+          "rule": "linuxpkg/score",
+          "detail": "score 8/threshold 8"
+        },
+        {
+          "detector": "linuxpkg",
+          "rule": "linuxpkg/linuxpkg-script-cryptominer",
+          "detail": "references a cryptocurrency miner (xmrig / stratum pool / donate-level)"
+        },
+        {
+          "detector": "tradecraft",
+          "rule": "tradecraft/score",
+          "detail": "score 14/threshold 8"
+        },
+        {
+          "detector": "tradecraft",
+          "rule": "tradecraft/tradecraft-script-mining-pool",
+          "detail": "a mining pool URL is carried in a script: nothing that is not a miner speaks stratum"
+        },
+        {
+          "detector": "tradecraft",
+          "rule": "tradecraft/tradecraft-script-miner-binary",
+          "detail": "a miner binary or its hashing algorithm is named: the tooling that removes miners names them too, so it corroborates"
+        }
+      ],
+      "detectors": [
+        "linuxpkg",
+        "tradecraft"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 1,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 8,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 14,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 3443292
     },
     {
       "id": "mal-ransom_extensions",
       "path": "malicious/ransom_extensions.bin",
-      "full_path": "/home/kali/cau/corpus/smoke/malicious/ransom_extensions.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/ransom_extensions.bin",
       "expected": "generic_ransomware",
       "family": "generic_ransomware",
       "size": 135,
@@ -1374,12 +1907,102 @@
         }
       ],
       "scored": true,
-      "duration_ns": 68620353
+      "duration_ns": 145095698
+    },
+    {
+      "id": "mal-remcos_strings",
+      "path": "malicious/remcos_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/remcos_strings.bin",
+      "expected": "remcos",
+      "family": "remcos",
+      "size": 137,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "remcos_rat",
+          "family": "remcos",
+          "detail": "threat_level=4 strings=8"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 1045303
     },
     {
       "id": "mal-wannacry_strings",
       "path": "malicious/wannacry_strings.bin",
-      "full_path": "/home/kali/cau/corpus/smoke/malicious/wannacry_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/wannacry_strings.bin",
       "expected": "wannacry",
       "family": "wannacry",
       "size": 74,
@@ -1459,12 +2082,12 @@
         }
       ],
       "scored": true,
-      "duration_ns": 6144902
+      "duration_ns": 13503839
     },
     {
       "id": "mal-zero_width_prose",
       "path": "malicious/zero_width_prose.md",
-      "full_path": "/home/kali/cau/corpus/smoke/malicious/zero_width_prose.md",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/zero_width_prose.md",
       "expected": "zero_width_stego",
       "family": "zero_width_stego",
       "size": 137,
@@ -1558,13 +2181,13 @@
         }
       ],
       "scored": true,
-      "duration_ns": 66268342
+      "duration_ns": 118743166
     }
   ],
   "totals": {
-    "tp": 8,
+    "tp": 12,
     "fp": 0,
-    "tn": 10,
+    "tn": 13,
     "fn": 0
   },
   "metrics": {
@@ -1581,8 +2204,8 @@
       "counts": {
         "tp": 0,
         "fp": 0,
-        "tn": 10,
-        "fn": 8
+        "tn": 13,
+        "fn": 12
       },
       "metrics": {
         "precision": null,
@@ -1590,7 +2213,7 @@
         "f1": null,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.5555555555555556
+        "accuracy": 0.52
       },
       "fires": 0,
       "exclusive_hits": 0
@@ -1600,8 +2223,8 @@
       "counts": {
         "tp": 0,
         "fp": 0,
-        "tn": 10,
-        "fn": 8
+        "tn": 13,
+        "fn": 12
       },
       "metrics": {
         "precision": null,
@@ -1609,7 +2232,7 @@
         "f1": null,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.5555555555555556
+        "accuracy": 0.52
       },
       "fires": 0,
       "exclusive_hits": 0
@@ -1619,16 +2242,16 @@
       "counts": {
         "tp": 1,
         "fp": 0,
-        "tn": 10,
-        "fn": 7
+        "tn": 13,
+        "fn": 11
       },
       "metrics": {
         "precision": 1,
-        "recall": 0.125,
-        "f1": 0.2222222222222222,
+        "recall": 0.08333333333333333,
+        "f1": 0.15384615384615385,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.6111111111111112
+        "accuracy": 0.56
       },
       "fires": 1,
       "exclusive_hits": 1
@@ -1638,8 +2261,8 @@
       "counts": {
         "tp": 0,
         "fp": 0,
-        "tn": 10,
-        "fn": 8
+        "tn": 13,
+        "fn": 12
       },
       "metrics": {
         "precision": null,
@@ -1647,7 +2270,7 @@
         "f1": null,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.5555555555555556
+        "accuracy": 0.52
       },
       "fires": 0,
       "exclusive_hits": 0
@@ -1657,16 +2280,16 @@
       "counts": {
         "tp": 1,
         "fp": 0,
-        "tn": 10,
-        "fn": 7
+        "tn": 13,
+        "fn": 11
       },
       "metrics": {
         "precision": 1,
-        "recall": 0.125,
-        "f1": 0.2222222222222222,
+        "recall": 0.08333333333333333,
+        "f1": 0.15384615384615385,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.6111111111111112
+        "accuracy": 0.56
       },
       "fires": 1,
       "exclusive_hits": 1
@@ -1676,16 +2299,16 @@
       "counts": {
         "tp": 1,
         "fp": 0,
-        "tn": 10,
-        "fn": 7
+        "tn": 13,
+        "fn": 11
       },
       "metrics": {
         "precision": 1,
-        "recall": 0.125,
-        "f1": 0.2222222222222222,
+        "recall": 0.08333333333333333,
+        "f1": 0.15384615384615385,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.6111111111111112
+        "accuracy": 0.56
       },
       "fires": 1,
       "exclusive_hits": 0
@@ -1695,8 +2318,8 @@
       "counts": {
         "tp": 0,
         "fp": 0,
-        "tn": 10,
-        "fn": 8
+        "tn": 13,
+        "fn": 12
       },
       "metrics": {
         "precision": null,
@@ -1704,7 +2327,7 @@
         "f1": null,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.5555555555555556
+        "accuracy": 0.52
       },
       "fires": 0,
       "exclusive_hits": 0
@@ -1712,20 +2335,20 @@
     {
       "detector": "linuxpkg",
       "counts": {
-        "tp": 0,
+        "tp": 1,
         "fp": 0,
-        "tn": 10,
-        "fn": 8
+        "tn": 13,
+        "fn": 11
       },
       "metrics": {
-        "precision": null,
-        "recall": 0,
-        "f1": null,
+        "precision": 1,
+        "recall": 0.08333333333333333,
+        "f1": 0.15384615384615385,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.5555555555555556
+        "accuracy": 0.56
       },
-      "fires": 0,
+      "fires": 1,
       "exclusive_hits": 0
     },
     {
@@ -1733,8 +2356,8 @@
       "counts": {
         "tp": 0,
         "fp": 0,
-        "tn": 10,
-        "fn": 8
+        "tn": 13,
+        "fn": 12
       },
       "metrics": {
         "precision": null,
@@ -1742,7 +2365,7 @@
         "f1": null,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.5555555555555556
+        "accuracy": 0.52
       },
       "fires": 0,
       "exclusive_hits": 0
@@ -1752,8 +2375,8 @@
       "counts": {
         "tp": 0,
         "fp": 0,
-        "tn": 10,
-        "fn": 8
+        "tn": 13,
+        "fn": 12
       },
       "metrics": {
         "precision": null,
@@ -1761,7 +2384,7 @@
         "f1": null,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.5555555555555556
+        "accuracy": 0.52
       },
       "fires": 0,
       "exclusive_hits": 0
@@ -1771,8 +2394,8 @@
       "counts": {
         "tp": 0,
         "fp": 0,
-        "tn": 10,
-        "fn": 8
+        "tn": 13,
+        "fn": 12
       },
       "metrics": {
         "precision": null,
@@ -1780,7 +2403,7 @@
         "f1": null,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.5555555555555556
+        "accuracy": 0.52
       },
       "fires": 0,
       "exclusive_hits": 0
@@ -1790,8 +2413,8 @@
       "counts": {
         "tp": 0,
         "fp": 0,
-        "tn": 10,
-        "fn": 8
+        "tn": 13,
+        "fn": 12
       },
       "metrics": {
         "precision": null,
@@ -1799,7 +2422,7 @@
         "f1": null,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.5555555555555556
+        "accuracy": 0.52
       },
       "fires": 0,
       "exclusive_hits": 0
@@ -1809,16 +2432,16 @@
       "counts": {
         "tp": 1,
         "fp": 0,
-        "tn": 10,
-        "fn": 7
+        "tn": 13,
+        "fn": 11
       },
       "metrics": {
         "precision": 1,
-        "recall": 0.125,
-        "f1": 0.2222222222222222,
+        "recall": 0.08333333333333333,
+        "f1": 0.15384615384615385,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.6111111111111112
+        "accuracy": 0.56
       },
       "fires": 1,
       "exclusive_hits": 1
@@ -1828,16 +2451,16 @@
       "counts": {
         "tp": 1,
         "fp": 0,
-        "tn": 10,
-        "fn": 7
+        "tn": 13,
+        "fn": 11
       },
       "metrics": {
         "precision": 1,
-        "recall": 0.125,
-        "f1": 0.2222222222222222,
+        "recall": 0.08333333333333333,
+        "f1": 0.15384615384615385,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.6111111111111112
+        "accuracy": 0.56
       },
       "fires": 1,
       "exclusive_hits": 1
@@ -1845,43 +2468,67 @@
     {
       "detector": "tradecraft",
       "counts": {
-        "tp": 0,
+        "tp": 1,
         "fp": 0,
-        "tn": 10,
-        "fn": 8
+        "tn": 13,
+        "fn": 11
       },
       "metrics": {
-        "precision": null,
-        "recall": 0,
-        "f1": null,
+        "precision": 1,
+        "recall": 0.08333333333333333,
+        "f1": 0.15384615384615385,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.5555555555555556
+        "accuracy": 0.56
       },
-      "fires": 0,
+      "fires": 1,
       "exclusive_hits": 0
     },
     {
       "detector": "yara",
       "counts": {
-        "tp": 4,
+        "tp": 7,
         "fp": 0,
-        "tn": 10,
-        "fn": 4
+        "tn": 13,
+        "fn": 5
       },
       "metrics": {
         "precision": 1,
-        "recall": 0.5,
-        "f1": 0.6666666666666666,
+        "recall": 0.5833333333333334,
+        "f1": 0.7368421052631579,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.7777777777777778
+        "accuracy": 0.8
       },
-      "fires": 4,
-      "exclusive_hits": 3
+      "fires": 7,
+      "exclusive_hits": 6
     }
   ],
   "by_family": [
+    {
+      "family": "agenttesla",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "asyncrat",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "cryptominer",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
     {
       "family": "elf_dropper_profile",
       "samples": 1,
@@ -1923,6 +2570,14 @@
       "false_positives": 0
     },
     {
+      "family": "remcos",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
       "family": "smoke_hash",
       "samples": 1,
       "detected": 1,
@@ -1955,6 +2610,30 @@
       ],
       "families": [
         "smoke_hash"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "agenttesla_stealer",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "agenttesla"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "asyncrat_client",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "asyncrat"
       ],
       "fires": 1,
       "true_positives": 1,
@@ -2009,6 +2688,24 @@
       "false_positives": 0
     },
     {
+      "rule": "linuxpkg/linuxpkg-script-cryptominer",
+      "detectors": [
+        "linuxpkg"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "linuxpkg/score",
+      "detectors": [
+        "linuxpkg"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
       "rule": "lokibot_stealer",
       "detectors": [
         "yara"
@@ -2016,8 +2713,8 @@
       "families": [
         "lokibot"
       ],
-      "fires": 1,
-      "true_positives": 1,
+      "fires": 2,
+      "true_positives": 2,
       "false_positives": 0
     },
     {
@@ -2027,6 +2724,18 @@
       ],
       "families": [
         "mimikatz"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "remcos_rat",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "remcos"
       ],
       "fires": 1,
       "true_positives": 1,
@@ -2099,6 +2808,33 @@
       "rule": "stego/zero-width",
       "detectors": [
         "stego"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "tradecraft/score",
+      "detectors": [
+        "tradecraft"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "tradecraft/tradecraft-script-miner-binary",
+      "detectors": [
+        "tradecraft"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "tradecraft/tradecraft-script-mining-pool",
+      "detectors": [
+        "tradecraft"
       ],
       "fires": 1,
       "true_positives": 1,
@@ -2234,39 +2970,39 @@
   "errors": [],
   "skipped": [],
   "perf": {
-    "samples": 18,
-    "total_duration_ns": 745839973,
-    "mean_duration_ns": 41435554,
-    "p50_ns": 40859106,
-    "p95_ns": 72289049,
-    "max_duration_ns": 72289049,
-    "bytes_scanned": 17006,
-    "throughput_bytes_per_s": 22801.13779849662,
+    "samples": 25,
+    "total_duration_ns": 1694306379,
+    "mean_duration_ns": 67772255,
+    "p50_ns": 17091983,
+    "p95_ns": 145883098,
+    "max_duration_ns": 146038690,
+    "bytes_scanned": 18620,
+    "throughput_bytes_per_s": 10989.747917368846,
     "slowest": [
       {
         "key": "mal-hash_only",
         "path": "malicious/hash_only.bin",
-        "duration_ns": 72289049
-      },
-      {
-        "key": "mal-ransom_extensions",
-        "path": "malicious/ransom_extensions.bin",
-        "duration_ns": 68620353
+        "duration_ns": 146038690
       },
       {
         "key": "benign-README.txt",
         "path": "benign/README.txt",
-        "duration_ns": 68548066
+        "duration_ns": 145883098
       },
       {
-        "key": "mal-zero_width_prose",
-        "path": "malicious/zero_width_prose.md",
-        "duration_ns": 66268342
+        "key": "mal-ransom_extensions",
+        "path": "malicious/ransom_extensions.bin",
+        "duration_ns": 145095698
       },
       {
-        "key": "benign-hindi_notes",
-        "path": "benign/hindi_notes.txt",
-        "duration_ns": 65119930
+        "key": "mal-lokibot_strings",
+        "path": "malicious/lokibot_strings.bin",
+        "duration_ns": 142563451
+      },
+      {
+        "key": "benign-persian_readme",
+        "path": "benign/persian_readme.md",
+        "duration_ns": 138873597
       }
     ]
   }

@@ -1,0 +1,7 @@
+synthetic sample: infostealer runtime strings
+<AgentTesla>
+AgentTesla Logger
+keylogger is now active
+exfil over smtp
+Tesla.Properties
+targets: pass.txt wallet.dat cookies.sqlite
