@@ -38,6 +38,13 @@ catalogue and fires only on pairings (`memfd_create` + `execveat`,
 added to a PAM stack, `systemctl edit --full` on a real unit, `/proc/self/exe`
 unlink, raw `IPPROTO_ICMP` socket + payload decode, `dns.resolver` TXT +
 base64). Classes at 8 or above are a verdict alone; below that, two must agree.
+The implant pass (`implant_vectors.go`) carries the split in one file: a mining
+pool URL convicts at 8 because nothing that is not a miner speaks
+`stratum+tcp://`, while the miner binary's name, the metadata address beside a
+credentials path, a write toward `authorized_keys` and a browser credential
+store's file name sit at 6 — anti-miner tooling, cloud applications, deploy
+tooling and password managers each produce those shapes innocently, and the
+score says so.
 
 ## Technical Context
 `scanner/tradecraft`: `script.go` (vectors and the PHP taint walk),

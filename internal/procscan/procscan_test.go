@@ -540,3 +540,40 @@ func TestLoadKernelEventsSurvivesALongLine(t *testing.T) {
 		t.Fatalf("the events after a long line were lost: %+v", got)
 	}
 }
+
+// A parent that started after its child cannot have started it: the kernel
+// reparents to the reaper (older still) and never hands a live child's PID to a
+// new process, so the only way the table shows this is a forged PPID.
+func TestDetectParentYoungerThanChild(t *testing.T) {
+	p := detect(rawProc{pid: 200, ppid: 201, startTicks: 500, parentStart: 900, comm: "worker", exeTarget: "/usr/bin/worker"}, DefaultThreshold)
+	if !scoreHas(p, "procscan.lineage.parent-younger-than-child") {
+		t.Fatalf("no lineage finding on a younger parent: %+v", p)
+	}
+	// The ordinary parent, the absent parent (it exited, or it is in another
+	// namespace) and the reaper all stay quiet.
+	for name, rp := range map[string]rawProc{
+		"older parent":     {pid: 200, ppid: 201, startTicks: 500, parentStart: 100, comm: "worker"},
+		"absent parent":    {pid: 200, ppid: 201, startTicks: 500, parentStart: 0, comm: "worker"},
+		"equal start":      {pid: 200, ppid: 201, startTicks: 500, parentStart: 500, comm: "worker"},
+		"no parent at all": {pid: 200, ppid: 1, startTicks: 500, parentStart: 0, comm: "worker"},
+	} {
+		if scoreHas(detect(rp, DefaultThreshold), "procscan.lineage.parent-younger-than-child") {
+			t.Errorf("%s: false lineage finding", name)
+		}
+	}
+}
+
+// The pass that fills the parent's start time: in-table parents get theirs,
+// absent ones leave the field zero.
+func TestFillParentStarts(t *testing.T) {
+	procs := []rawProc{
+		{pid: 1, startTicks: 1},
+		{pid: 100, ppid: 1, startTicks: 400},
+		{pid: 200, ppid: 100, startTicks: 900},
+		{pid: 300, ppid: 999, startTicks: 950}, // the parent is not in the table
+	}
+	fillParentStarts(procs)
+	if procs[1].parentStart != 1 || procs[2].parentStart != 400 || procs[3].parentStart != 0 {
+		t.Fatalf("parent starts: %+v", procs)
+	}
+}

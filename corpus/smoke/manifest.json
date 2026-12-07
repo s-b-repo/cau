@@ -154,6 +154,66 @@
       "sha256": "6adda1ca0cac2f5a2d552a5b0e45eb84ee79cc2dfa711cdae64422cb76e586b1",
       "notes": "base64-encoded ELF header; trips scanner/encchain (encchain.elf)",
       "period": "2026-10-30"
+    },
+    {
+      "id": "mal-agenttesla_strings",
+      "path": "malicious/agenttesla_strings.bin",
+      "label": "agenttesla",
+      "family": "agenttesla",
+      "sha256": "dd51af190c5fa6742cd10b486dde85335d80a7276300ed1b488db47a86a491a7",
+      "notes": "trips rules/rule_list.yar: agenttesla_stealer (runtime banner plus exfil strings)",
+      "period": "2026-11-20"
+    },
+    {
+      "id": "mal-remcos_strings",
+      "path": "malicious/remcos_strings.bin",
+      "label": "remcos",
+      "family": "remcos",
+      "sha256": "1e4bf2741cc8e44ad2c344aac5f590f2aa0d9143e13c2f699be72070bef1c225",
+      "notes": "trips rules/rule_list.yar: remcos_rat (Mutex_Remcos plus agent strings)",
+      "period": "2026-11-20"
+    },
+    {
+      "id": "mal-asyncrat_strings",
+      "path": "malicious/asyncrat_strings.bin",
+      "label": "asyncrat",
+      "family": "asyncrat",
+      "sha256": "189333af9b5ecaac1850dc61e8a9d87246f680265341fa134efd21544ce66081",
+      "notes": "trips rules/rule_list.yar: asyncrat_client (client and panel strings)",
+      "period": "2026-11-20"
+    },
+    {
+      "id": "benign-helpdesk_readme",
+      "path": "benign/helpdesk_readme.txt",
+      "label": "clean",
+      "sha256": "48a237e85668336d5af9cc05c95193468b29ea76347abc2820d20f2ae44227fd",
+      "notes": "consent-based remote support readme: names remote control and screen sharing without a RAT family's strings",
+      "period": "2026-10-25"
+    },
+    {
+      "id": "benign-asyncio_notes",
+      "path": "benign/asyncio_notes.md",
+      "label": "clean",
+      "sha256": "b2f9c5c9be254113bb8238070c78ee4ddad42fa3a1d1b7416d71c503e37f7964",
+      "notes": "async client wrapper notes: the spaced prose must not match the contiguous AsyncClient string",
+      "period": "2026-10-25"
+    },
+    {
+      "id": "benign-mail_notes",
+      "path": "benign/mail_notes.txt",
+      "label": "clean",
+      "sha256": "453e8ce3eaaf070e3c9ea0da0a8aa0115bec8d5dd1d97e7598da5d75947b53d0",
+      "notes": "SMTP relay settings: the exfil word must not be an infostealer flag on its own",
+      "period": "2026-10-25"
+    },
+    {
+      "id": "mal-miner_pool_script",
+      "path": "malicious/miner_pool_script.sh",
+      "label": "cryptominer",
+      "family": "cryptominer",
+      "sha256": "c67aafcb2ba093cff77265f48eddb8c60efa33cdfa0cb7e568863af64eddf19c",
+      "notes": "install script carrying a mining pool URL: trips tradecraft.script.mining-pool (score 8, convicts alone) corroborated by tradecraft.script.miner-binary and linuxpkg.script.cryptominer",
+      "period": "2026-11-25"
     }
   ]
 }

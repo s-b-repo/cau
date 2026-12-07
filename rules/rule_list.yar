@@ -210,3 +210,74 @@ rule linpeas_script_in_binary
     condition:
         $w
 }
+
+// AgentTesla and its derivatives are .NET infostealers: the runtime banner
+// "<AgentTesla>" is emitted by the loader itself, and the keylogger/SMTP
+// exfil strings ride beside it in the same binary.
+rule agenttesla_stealer
+{
+    meta:
+        author = "CAU"
+        description = "AgentTesla .NET infostealer/logger: runtime banner and exfil strings"
+        family = "agenttesla"
+        mitre_attack = "T1555,T1056.001"
+        threat_level = 5
+        in_the_wild = true
+
+    strings:
+        $a = "<AgentTesla>" ascii wide nocase
+        $b = "AgentTesla Logger" ascii wide nocase
+        $c = "keylogger is now active" ascii wide nocase
+        $d = "exfil over smtp" ascii wide nocase
+        $e = "Tesla.Properties" ascii wide nocase
+
+    condition:
+        2 of them
+}
+
+// Remcos is a commercial remote-access tool abused as a RAT. The mutex it
+// registers ("Mutex_Remcos") and the settings-file suffix ("remcos.genie")
+// are how it names itself in memory and on disk.
+rule remcos_rat
+{
+    meta:
+        author = "CAU"
+        description = "Remcos RAT: client mutex and settings-file strings"
+        family = "remcos"
+        mitre_attack = "T1219"
+        threat_level = 4
+        in_the_wild = true
+
+    strings:
+        $r1 = "Remcos" ascii wide nocase
+        $r2 = "Mutex_Remcos" ascii wide nocase
+        $r3 = "remcos.genie" ascii wide nocase
+        $r4 = "Remcos Agent" ascii wide nocase
+        $r5 = "remcos_installer" ascii wide nocase
+
+    condition:
+        2 of them
+}
+
+// AsyncRAT is an open-source remote-access trojan whose .NET client carries
+// its own name in the binary and the log strings it writes to the panel.
+rule asyncrat_client
+{
+    meta:
+        author = "CAU"
+        description = "AsyncRAT .NET client strings and panel log lines"
+        family = "asyncrat"
+        mitre_attack = "T1219"
+        threat_level = 4
+        in_the_wild = true
+
+    strings:
+        $a1 = "AsyncRAT" ascii wide nocase
+        $a2 = "AsyncClient" ascii wide nocase
+        $a3 = "AsyncRAT Server" ascii wide nocase
+        $a4 = "AsyncRAT#" ascii wide nocase
+        $a5 = "asyncrat server settings" ascii wide nocase
+
+    condition:
+        2 of them
+}

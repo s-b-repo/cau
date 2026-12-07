@@ -64,6 +64,7 @@ var catalog = map[string]Technique{
 	"T1505.003": {"T1505.003", "Server Software Component: Web Shell", []string{Persistence}},
 	"T1550":     {"T1550", "Use Alternate Authentication Material", []string{DefenseEvasion, LateralMovement}},
 	"T1552":     {"T1552", "Unsecured Credentials", []string{CredAccess}},
+	"T1552.005": {"T1552.005", "Unsecured Credentials: Cloud Instance Metadata API", []string{CredAccess}},
 	"T1021":     {"T1021", "Remote Services", []string{LateralMovement}},
 	"T1021.003": {"T1021.003", "Remote Services: Distributed Component Object Model", []string{LateralMovement}},
 	"T1552.006": {"T1552.006", "Unsecured Credentials: Group Policy Preferences", []string{CredAccess}},

@@ -3,6 +3,74 @@
 All notable changes to CAU EDR. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+### Added
+
+- **Four detection families that were missing, measured through the eval gate.**
+  The corpus grew from 18 samples and 8 malware families to 25 samples and 12,
+  recall 100% and false positives 0% against the re-recorded baseline, with the
+  temporal gate still passing:
+  - **Three YARA rules** — AgentTesla (`<AgentTesla>` runtime banner plus
+    exfil strings, T1555/T1056.001), Remcos (`Mutex_Remcos` plus settings-file
+    strings, T1219) and AsyncRAT (`AsyncRAT`/`AsyncClient` plus panel strings,
+    T1219) — each with a labeled synthetic sample in the smoke corpus.
+  - **Four tradecraft vector families** (`scanner/tradecraft/implant_vectors.go`):
+    a mining pool URL convicts a script by itself (score 8 — nothing that is not
+    a miner speaks `stratum+tcp://`), while naming a miner binary only
+    corroborates (6, because the tooling that removes miners names them too);
+    the link-local instance-metadata address beside a credentials path, a write
+    toward `authorized_keys`, and a browser credential store's own file name
+    corroborate for the same reason (6 each). The miner installer is the
+    corpus's first tradecraft-detected sample.
+  - **Two ELF content classes** (`static/content.browser-credential-store`,
+    `static/content.cloud-metadata-client`) so the same three shapes are caught
+    in a compiled binary — an infostealer's profile list and a role-token
+    client — under the persistence cap, where they corroborate as they should.
+  - **One process-plane check** (`procscan.lineage.parent-younger-than-child`):
+    the parent this process names started *after* it did, which the kernel
+    cannot produce — a parent that exits gets its child reparented to the
+    reaper, which started earlier still. A forged PPID is the one process-table
+    fact no ordinary program can arrange, so it is worth 6 and corroborates the
+    fileless and masquerade findings it arrives with.
+  The two new ATT&CK techniques (T1552.005, T1555.003) are recorded in
+  `baselines/attack-coverage.txt`, which the coverage gate enforces.
+- **The kernel guard is baselined, so tampering with it is tamper like any
+  other resource.** `cau-kernel`'s loader and its eBPF objects were the one
+  components whose replacement this engine could not notice: a swapped
+  `cau-kernel` or `lsm_killguard.bpf.o` still attaches and still logs, and
+  every kernel-level response (`cau ps --block-exe`, the exec freeze, the kill
+  guard) then answers to whoever wrote the replacement. `cau selftest --record`
+  now digests the guard binary and the objects directory (auto-discovered at the
+  standard install locations, skipped on a host with no guard, overridable with
+  `--kernel-guard-bin` / `--kernel-guard-dir`), the objects reduce to one
+  canonical digest so any add / remove / edit / rename changes it, and
+  `cau defend`'s selftest layer verifies the recorded entries on its cadence
+  with a drift raising `defend.selftest.drift.kernel-guard-*`.
+
+
+### Fixed
+
+- **A file that vanishes mid-walk no longer stops the daemon from starting.** The
+  selftest's directory walk listed an entry and then failed hard when it could not
+  be opened, and the engine's own vault is the usual reason one cannot be: it
+  stages a removal in a `.cau-quarantine-` directory inside the tree being
+  baselined and empties it again a moment later. That walk runs as `ExecStartPre`,
+  so a single vanished staging entry took the daemon down with exit 3 and no
+  detection at all, on a host where nothing was wrong — reproduced in a full-suite
+  run and gone when the same test ran alone.
+
+  A vanished file is skipped rather than treated as unreadable, and that is also
+  the stronger answer: a file that cannot be read is not in the digest, so the
+  result no longer matches a manifest that recorded it, which on verify is
+  tamper rather than an infrastructure failure that reports nothing either way.
+  A denied open, a device and too-many-links still fail the walk, because those
+  are things the operator needs to hear about.
+
+  The vanishing itself is not reproducible without a race, so the decision it
+  drives is a named function asserted directly, and the two halves that are
+  reproducible — a staging directory that is present but empty, and a removal that
+  does change the digest — are asserted over real trees.
+
 ## [0.6.0] - 2026-12-05
 
 ### Performance
@@ -117,18 +185,6 @@ All notable changes to CAU EDR. The format follows
 
 ### Added
 
-- **The kernel guard is baselined, so tampering with it is tamper like any
-  other resource.** `cau-kernel`'s loader and its eBPF objects were the one
-  components whose replacement this engine could not notice: a swapped
-  `cau-kernel` or `lsm_killguard.bpf.o` still attaches and still logs, and
-  every kernel-level response (`cau ps --block-exe`, the exec freeze, the kill
-  guard) then answers to whoever wrote the replacement. `cau selftest --record`
-  now digests the guard binary and the objects directory (auto-discovered at the
-  standard install locations, skipped on a host with no guard, overridable with
-  `--kernel-guard-bin` / `--kernel-guard-dir`), the objects reduce to one
-  canonical digest so any add / remove / edit / rename changes it, and
-  `cau defend`'s selftest layer verifies the recorded entries on its cadence
-  with a drift raising `defend.selftest.drift.kernel-guard-*`.
 
 ### Fixed
 

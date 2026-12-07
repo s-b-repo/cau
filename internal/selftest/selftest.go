@@ -219,6 +219,29 @@ func digestFile(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// vanished reports whether an error from opening a listed entry means the file
+// is gone rather than unreadable.
+//
+// This decision is a named function, not an inline test, because it is the one
+// judgement in the walk that changes what the agent reports — and because it is
+// impossible to reproduce deterministically otherwise. A file the directory
+// listing named can be gone by the time it is opened: the engine's own vault
+// stages a removal in a `.cau-quarantine-` directory inside the tree being
+// baselined and empties it a moment later, and a log or spool file does the
+// same on its own schedule.
+//
+// Treating that as an error is the expensive mistake. The walk runs as
+// ExecStartPre, so one vanished staging entry took the daemon down with exit 3
+// and no detection on a host where nothing was wrong.
+//
+// Skipping it is also the stronger answer. A file that cannot be read is not in
+// the digest, so the result no longer matches a manifest that recorded it — on
+// verify that is tamper, which is what a removal is, rather than an
+// infrastructure failure that reports nothing either way.
+func vanished(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, os.ErrNotExist)
+}
+
 // digestTree reduces a directory to one canonical digest over its regular files
 // in sorted relative-path order, binding each file's path and content, so any
 // add / remove / edit / rename changes the result. A symlink is bound by its
@@ -250,6 +273,9 @@ func digestTree(root string) (string, int, error) {
 		}
 		sum, rerr := digestFile(p)
 		if rerr != nil {
+			if vanished(rerr) {
+				return nil
+			}
 			return rerr
 		}
 		rel, rerr := filepath.Rel(root, p)

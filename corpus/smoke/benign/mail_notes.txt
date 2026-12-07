@@ -1,0 +1,9 @@
+smtp.google.com
+port 587
+STARTTLS
+username: releases-bot
+password: read from the environment variable
+
+Benign: mail-relay settings for the release notifier. No keylogger, no
+credential harvesting: the relay sends the weekly changelog to a mailing
+list of subscribers who asked for it.

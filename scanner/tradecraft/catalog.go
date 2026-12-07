@@ -86,6 +86,14 @@ const (
 	classBypassOpenRedirect   = "tradecraft.bypass.open-redirect-channel"
 	classBypassDomainFront    = "tradecraft.bypass.domain-fronting"
 	classBypassProcHide       = "tradecraft.bypass.proc-self-exe-unlink"
+
+	// Implant families. The pool URL convicts; naming a miner binary
+	// corroborates because the tooling that removes miners names them too.
+	classMinerPool    = "tradecraft.script.mining-pool"
+	classMinerBinary  = "tradecraft.script.miner-binary"
+	classIMDS         = "tradecraft.script.cloud-metadata-credentials"
+	classSSHImplant   = "tradecraft.script.ssh-key-implant"
+	classBrowserCreds = "tradecraft.script.browser-credential-store"
 )
 
 type catalogEntry struct {
@@ -176,6 +184,12 @@ var catalog = map[string]catalogEntry{
 	classBypassOpenRedirect:   {3, "T1001.003", "code embeds a search-engine or trusted-site open-redirect URL that carries a non-ASCII or encoded payload: a redirect-shaped heartbeat"},
 	classBypassDomainFront:    {4, "T1090.004", "a TLS client is told to send one SNI while the HTTP Host header targets a different backend: domain fronting"},
 	classBypassProcHide:       {4, "T1070.004", "code unlinks /proc/self/exe or renames its own binary while still running: leaves the (deleted) suffix behind on purpose"},
+
+	classMinerPool:    {8, "T1496", "a mining pool URL is carried in a script: nothing that is not a miner speaks stratum"},
+	classMinerBinary:  {6, "T1496", "a miner binary or its hashing algorithm is named: the tooling that removes miners names them too, so it corroborates"},
+	classIMDS:         {6, "T1552.005", "the link-local instance metadata service is called for role credentials: ordinary inside a cloud application, implant-shaped in a dropped script"},
+	classSSHImplant:   {6, "T1098.004", "a script writes toward authorized_keys: deploy tooling installs keys too, so it corroborates"},
+	classBrowserCreds: {6, "T1555.003", "a browser credential store is named beside its browser directory: password managers read these, and so do infostealers"},
 }
 
 // Class describes one finding class for the ATT&CK coverage matrix. Field names

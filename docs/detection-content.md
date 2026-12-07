@@ -53,8 +53,10 @@ and compiled in sorted order into one ruleset. Conventions the bundled
 
 The bundled rules cover WannaCry, Mimikatz, LokiBot, shellcode (a PEB module walk
 beside an export-name hash), PowerShell download cradles, ransomware notes, the
-Windows netcat lineage with its shell relay compiled in, and PEASS scripts wrapped
-into an ELF. Behaviour that names no family belongs to the
+Windows netcat lineage with its shell relay compiled in, PEASS scripts wrapped
+into an ELF, the AgentTesla .NET infostealer (its `<AgentTesla>` runtime banner),
+and the Remcos and AsyncRAT remote-access trojans (their own mutex, settings and
+panel strings). Behaviour that names no family belongs to the
 [tradecraft pass](detectors.md#tradecraft), not to a YARA rule: a YARA hit is
 MALICIOUS, which `--quarantine` acts on. `ophcrack`, which embeds mimikatz command
 strings, is a known false positive.
@@ -120,6 +122,20 @@ The source projects it draws on are stable public datasets:
 | [LOTWebhooks](https://lotwebhooks.github.io) | `c2_cloud_vectors.go` + `script.go` | 41 webhook destinations (chat, incident, push, messaging) |
 | [LOTTunnels](https://lottunnels.github.io) | `c2_cloud_vectors.go` + `script.go` | 92 reverse-tunnel and ingress-broker domains |
 | [ArcticFox bypasses](https://github.com/s-b-repo/arcticfox-c3/blob/main/docs/Detection-Bypasses.md) | `bypass_vectors.go` | the twelve detection-bypass primitives catalogued there, each detected on a pairing: `memfd_create` + `execveat`, `prctl(PR_SET_NAME)` + a socket/exec, `/etc/ld.so.preload` written, `pam_exec.so` added to a PAM stack, `systemctl edit --full` on a real unit, `/proc/self/exe` unlink, raw `IPPROTO_ICMP` socket + payload decode, `dns.resolver.resolve(..., 'TXT')` + base64 |
+
+`implant_vectors.go` carries four families the earlier catalogues had no class
+for, each split by whether the shape has an ordinary use: a mining **pool URL**
+(`tradecraft.script.mining-pool`, score 8) convicts a script by itself, because
+nothing that is not a miner speaks `stratum+tcp://`; naming a miner binary
+(`tradecraft.script.miner-binary`, 6) only corroborates, because the tooling
+that *removes* miners names them too. The link-local instance-metadata address
+beside a credentials path (6), a write toward `authorized_keys` (6) and a
+browser credential store's own file name (6) corroborate for the same reason:
+cloud applications read their own role credentials, deploy tooling installs
+keys, and password managers read browser stores. The same three shapes are
+pinned in the ELF content pass (`static/content.browser-credential-store`,
+`static/content.cloud-metadata-client`), so a compiled binary that carries them
+is caught there.
 
 Finding classes and their scores are in `scanner/tradecraft/catalog.go`; the
 ATT&CK technique each one maps to is validated against `internal/attack`'s

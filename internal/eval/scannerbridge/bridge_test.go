@@ -35,7 +35,14 @@ func loadEngine(t *testing.T) ([]eval.Detector, *eval.Manifest) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ys.Close() })
-	return append(Engine(db, ys, 0), StaticDetector(0, nil), StegoDetector(0), EncChainDetector(0)), m
+	// The format passes are part of the measured set: `cau eval run` enables
+	// them (cmd_eval_detectors.go), and the smoke corpus's behavioural samples
+	// — the miner installer the tradecraft pass convicts — are only caught by
+	// them. Without this line the bridge and the CLI disagree about what the
+	// corpus's recall means.
+	dets := append(Engine(db, ys, 0), StaticDetector(0, nil), StegoDetector(0), EncChainDetector(0))
+	dets = append(dets, PassDetectors()...)
+	return dets, m
 }
 
 func TestEngineOnSmokeCorpus(t *testing.T) {
@@ -58,7 +65,9 @@ func TestEngineOnSmokeCorpus(t *testing.T) {
 	if len(rep.Errors) != 0 {
 		t.Errorf("errors: %+v", rep.Errors)
 	}
-	if rep.Totals != (eval.Counts{TP: 8, TN: 10}) {
+	// 12/13 since the detection-coverage expansion: three YARA families, the
+	// miner installer the tradecraft pass convicts, and three benign controls.
+	if rep.Totals != (eval.Counts{TP: 12, TN: 13}) {
 		t.Errorf("totals = %s", rep.Totals)
 	}
 
@@ -82,7 +91,9 @@ func TestEngineOnSmokeCorpus(t *testing.T) {
 				t.Errorf("hash detector: %+v", d)
 			}
 		case eval.DetectorYara:
-			if d.Counts.TP != 4 || d.Exclusive < 3 { // heuristics also catch the mimikatz sample
+			// 7 since the three added family rules (AgentTesla, Remcos,
+			// AsyncRAT); the older four are unchanged.
+			if d.Counts.TP != 7 || d.Exclusive < 3 { // heuristics also catch the mimikatz sample
 				t.Errorf("yara detector: %+v", d)
 			}
 		case eval.DetectorHeuristic:
@@ -104,7 +115,8 @@ func TestEngineOnSmokeCorpus(t *testing.T) {
 		}
 	}
 	// Per-family breakdown is populated from the manifest families.
-	if len(rep.ByFamily) != 8 {
+	// 12 families since the detection-coverage expansion.
+	if len(rep.ByFamily) != 12 {
 		t.Errorf("families = %+v", rep.ByFamily)
 	}
 }

@@ -4,8 +4,10 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -103,6 +105,93 @@ func TestDigestTreeIsOrderIndependentButContentSensitive(t *testing.T) {
 	d3, _, _ := digestTree(r2)
 	if d3 == d1 {
 		t.Error("digest did not change after an edit")
+	}
+}
+
+// A file the directory listing named and that is gone before it can be opened
+// must not abort the walk.
+//
+// The engine's own vault produced exactly this in a full-suite run: it stages a
+// removal in a `.cau-quarantine-` directory inside the tree being baselined and
+// empties it a moment later, so `digestTree` listed an entry it could no longer
+// open. That walk is ExecStartPre, so the daemon came down with exit 3 and no
+// detection on a host where nothing was wrong.
+//
+// The vanishing itself is not reproducible without a race, so the decision it
+// drives is asserted directly, and the two halves that are reproducible — a
+// staging directory that is present but empty, and a removal that does change
+// the digest — are asserted over real trees.
+func TestVanishedDecidesWhatAWalkReports(t *testing.T) {
+	// The shape safefs.Open returns for a file that is gone.
+	if err := vanished(&fs.PathError{Op: "open", Path: "rules/y.yar", Err: fs.ErrNotExist}); !err {
+		t.Error("a vanished entry was treated as unreadable, which aborts the walk")
+	}
+	// Everything else must still be an error: an unreadable file, a denied
+	// open and a device are all things the operator needs to hear about.
+	for name, err := range map[string]error{
+		"permission denied": &fs.PathError{Op: "open", Err: fs.ErrPermission},
+		"is a directory":    &fs.PathError{Op: "open", Err: syscall.EISDIR},
+		"too many links":    &fs.PathError{Op: "open", Err: syscall.EMLINK},
+	} {
+		if vanished(err) {
+			t.Errorf("%s was treated as a vanished file, so a real fault was skipped", name)
+		}
+	}
+}
+
+func TestDigestTreeIgnoresAnEmptyStagingDirectory(t *testing.T) {
+	// The vault's staging directory is created inside the tree being baselined
+	// and removed again when the removal is done. Present-but-empty, it must
+	// not change the digest, or the engine flags its own vault.
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "keep.yar"), "KEEP")
+	before, _, err := digestTree(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := filepath.Join(root, ".cau-quarantine-0-deadbeef")
+	if err := os.Mkdir(stage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	during, _, err := digestTree(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before != during {
+		t.Errorf("an empty staging directory changed the digest: %s != %s", before, during)
+	}
+	if err := os.RemoveAll(stage); err != nil {
+		t.Fatal(err)
+	}
+	after, _, err := digestTree(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before != after {
+		t.Errorf("removing the staging directory changed the digest: %s != %s", before, after)
+	}
+}
+
+func TestDigestTreeReportsARemovalAsAChange(t *testing.T) {
+	// The other half of the fix: because a vanished entry is absent from the
+	// digest, a manifest that recorded it no longer matches. A removal is
+	// tamper, not an unreadable-tree failure.
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a.yar"), "A")
+	writeFile(t, filepath.Join(root, "b.yar"), "B")
+	with, _, err := digestTree(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "b.yar")); err != nil {
+		t.Fatal(err)
+	}
+	without, _, err := digestTree(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if with == without {
+		t.Error("removing a file did not change the digest, so a removal is invisible to the selftest")
 	}
 }
 

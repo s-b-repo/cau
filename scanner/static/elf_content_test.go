@@ -521,3 +521,32 @@ func BenchmarkScanMarkers(b *testing.B) {
 		}
 	})
 }
+
+func TestContentBrowserCredentialStore(t *testing.T) {
+	// Red: a stealer's profile list, by either family's own file names.
+	got := contentClasses(t, contentSpec(nil, "Chrome/User Data/Default/Login Data", "leveldb", "Local State"))
+	wantOnly(t, "Chromium Login Data", got, "content.browser-credential-store")
+	got = contentClasses(t, contentSpec(nil, "%s/.mozilla/firefox/abc.default/key4.db", "logins.json"))
+	wantOnly(t, "Firefox key4.db", got, "content.browser-credential-store")
+	got = contentClasses(t, contentSpec(nil, "cookies.sqlite", "wallet.dat"))
+	wantOnly(t, "cookies beside a wallet", got, "content.browser-credential-store")
+
+	// Blue: the profile directory without the store's own file name. A
+	// browser's own binary carries the directory; the stealer carries the
+	// names, and that difference is the signal. The class is weight 3 under a
+	// cap of six on purpose: privacy tools read the same files.
+	wantOnly(t, "profile directory only", contentClasses(t, contentSpec(nil, "~/.config/google-chrome/Default", "~/.mozilla/firefox/abc.default")))
+}
+
+func TestContentCloudMetadataClient(t *testing.T) {
+	// Red: the address and a credentials path together.
+	got := contentClasses(t, contentSpec(nil, "http://169.254.169.254/latest/meta-data/iam/security-credentials/", "role"))
+	wantOnly(t, "AWS role credentials", got, "content.cloud-metadata-client")
+	got = contentClasses(t, contentSpec(nil, "169.254.169.254", "computeMetadata/v1/instance/service-accounts/default/token"))
+	wantOnly(t, "GCP metadata google", got, "content.cloud-metadata-client")
+
+	// Blue: the address alone (a firewall rule, a troubleshooting note).
+	wantOnly(t, "address alone", contentClasses(t, contentSpec(nil, "169.254.169.254", "allow link-local metadata on lo")))
+	// Blue: the path shape without the address.
+	wantOnly(t, "path alone", contentClasses(t, contentSpec(nil, "/latest/meta-data/hostname", "/latest/meta-data/local-ipv4")))
+}
