@@ -88,6 +88,16 @@ All notable changes to CAU EDR. The format follows
   watch that overflowed or stopped, where lost events mean nothing can be ruled
   out.
 
+- **ATT&CK v15's `Resource Development` tactic maps to a UKC phase.** ATT&CK v15
+  promotes capability-building to a tactic of its own, and the catalog now carries
+  the technique ids that use it (T1583 and its children). The Unified Kill Chain
+  phase list had no name for it, so every technique carrying it silently reported
+  no phase and dropped out of the sequencing view — a coverage hole that looked
+  like a missing row rather than a missing mapping. It is now its own phase,
+  staged as part of the initial foothold, because mapping it to Weaponization
+  would fold two distinct questions — what an attacker can do, and what they
+  packaged for a target — into one phase.
+
 - **A file that vanishes mid-walk no longer stops the daemon from starting.** The
   selftest's directory walk listed an entry and then failed hard when it could not
   be opened, and the engine's own vault is the usual reason one cannot be: it

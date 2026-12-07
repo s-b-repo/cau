@@ -50,6 +50,24 @@ func TestEveryCatalogTacticMaps(t *testing.T) {
 			}
 		}
 	}
+
+	// ATT&CK v15 promotes capability-building to a tactic of its own, and a
+	// catalog that carries those ids (T1583 and its children) needs a name for
+	// it in the v2 phase list. Mapping it to Weaponization would fold two
+	// distinct questions — what an attacker can do, and what they packaged for
+	// a target — into one phase, so it has to be its own.
+	for _, id := range []string{"T1583", "T1583.003"} {
+		tac := attack.Tactics(id)
+		if len(tac) == 0 {
+			t.Fatalf("%s is not in the catalog, so this mapping is unproven", id)
+		}
+		if got := PhaseForTactic(tac[0]); got != ResourceDevelopment {
+			t.Errorf("%s maps to phase %q, want %q", id, got, ResourceDevelopment)
+		}
+		if StageForPhase(ResourceDevelopment) == "" {
+			t.Errorf("the %q phase has no stage, so it drops out of the arc view", ResourceDevelopment)
+		}
+	}
 }
 
 func TestEveryPhaseHasAStage(t *testing.T) {

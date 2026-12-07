@@ -1,8 +1,8 @@
 {
   "schema_version": "1",
   "run": {
-    "tool": "CAU EDR v0.6.0-2-gb0f6416-dirty",
-    "generated_at": "2026-12-06T22:46:03.462778941Z",
+    "tool": "CAU EDR v0.6.0-1-g0a0b91d-dirty",
+    "generated_at": "2026-12-07T10:41:14.171133338Z",
     "corpus": "corpus/smoke/manifest.json",
     "corpus_name": "smoke",
     "corpus_root": "/home/jesusisgod/Downloads/cau/corpus/smoke",
@@ -105,7 +105,7 @@
         }
       ],
       "scored": true,
-      "duration_ns": 145883098
+      "duration_ns": 40406771
     },
     {
       "id": "benign-asyncio_notes",
@@ -184,7 +184,7 @@
         }
       ],
       "scored": true,
-      "duration_ns": 9754394
+      "duration_ns": 9418735
     },
     {
       "id": "benign-bom_script",
@@ -263,7 +263,7 @@
         }
       ],
       "scored": true,
-      "duration_ns": 123972727
+      "duration_ns": 42578656
     },
     {
       "id": "benign-config.ini",
@@ -342,7 +342,7 @@
         }
       ],
       "scored": true,
-      "duration_ns": 133346027
+      "duration_ns": 53385990
     },
     {
       "id": "benign-emoji_notes",
@@ -421,7 +421,7 @@
         }
       ],
       "scored": true,
-      "duration_ns": 125031362
+      "duration_ns": 34384709
     },
     {
       "id": "benign-empty.bin",
@@ -494,7 +494,7 @@
         }
       ],
       "scored": true,
-      "duration_ns": 1009858
+      "duration_ns": 10560809
     },
     {
       "id": "benign-fetch.sh",
@@ -573,7 +573,7 @@
         }
       ],
       "scored": true,
-      "duration_ns": 130931278
+      "duration_ns": 54263641
     },
     {
       "id": "benign-hello_elf",
@@ -647,7 +647,7 @@
         }
       ],
       "scored": true,
-      "duration_ns": 9805241
+      "duration_ns": 11942205
     },
     {
       "id": "benign-helpdesk_readme",
@@ -726,7 +726,7 @@
         }
       ],
       "scored": true,
-      "duration_ns": 3636864
+      "duration_ns": 9351373
     },
     {
       "id": "benign-hindi_notes",
@@ -805,7 +805,7 @@
         }
       ],
       "scored": true,
-      "duration_ns": 125678451
+      "duration_ns": 36534287
     },
     {
       "id": "benign-mail_notes",
@@ -884,7 +884,7 @@
         }
       ],
       "scored": true,
-      "duration_ns": 2803422
+      "duration_ns": 9736096
     },
     {
       "id": "benign-persian_readme",
@@ -963,7 +963,7 @@
         }
       ],
       "scored": true,
-      "duration_ns": 138873597
+      "duration_ns": 39637887
     },
     {
       "id": "benign-utf16_notes",
@@ -1042,7 +1042,7 @@
         }
       ],
       "scored": true,
-      "duration_ns": 6151444
+      "duration_ns": 8384502
     },
     {
       "id": "mal-agenttesla_strings",
@@ -1138,7 +1138,7 @@
         }
       ],
       "scored": true,
-      "duration_ns": 7306097
+      "duration_ns": 14583429
     },
     {
       "id": "mal-asyncrat_strings",
@@ -1228,7 +1228,997 @@
         }
       ],
       "scored": true,
-      "duration_ns": 1438633
+      "duration_ns": 11424669
+    },
+    {
+      "id": "mal-aurora_stealer",
+      "path": "malicious/aurora_stealer_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/aurora_stealer_strings.bin",
+      "expected": "aurora_stealer",
+      "family": "aurora_stealer",
+      "size": 77,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "aurora_stealer",
+          "family": "aurora_stealer",
+          "detail": "threat_level=5 strings=3"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 1141381
+    },
+    {
+      "id": "mal-billgates_botnet",
+      "path": "malicious/billgates_botnet_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/billgates_botnet_strings.bin",
+      "expected": "billgates_botnet",
+      "family": "billgates_botnet",
+      "size": 77,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "billgates_botnet",
+          "family": "billgates_botnet",
+          "detail": "threat_level=4 strings=7"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 1130972
+    },
+    {
+      "id": "mal-blackbasta",
+      "path": "malicious/blackbasta_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/blackbasta_strings.bin",
+      "expected": "blackbasta",
+      "family": "blackbasta",
+      "size": 67,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "blackbasta",
+          "family": "blackbasta",
+          "detail": "threat_level=5 strings=4"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 7131349
+    },
+    {
+      "id": "mal-blackcat_ransomware",
+      "path": "malicious/blackcat_ransomware_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/blackcat_ransomware_strings.bin",
+      "expected": "blackcat_ransomware",
+      "family": "blackcat_ransomware",
+      "size": 68,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "blackcat_ransomware",
+          "family": "blackcat_ransomware",
+          "detail": "threat_level=5 strings=5"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 5325278
+    },
+    {
+      "id": "mal-buer_loader",
+      "path": "malicious/buer_loader_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/buer_loader_strings.bin",
+      "expected": "buer_loader",
+      "family": "buer_loader",
+      "size": 62,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "buer_loader",
+          "family": "buer_loader",
+          "detail": "threat_level=4 strings=7"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 10379628
+    },
+    {
+      "id": "mal-bumblebee",
+      "path": "malicious/bumblebee_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/bumblebee_strings.bin",
+      "expected": "bumblebee",
+      "family": "bumblebee",
+      "size": 70,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "bumblebee",
+          "family": "bumblebee",
+          "detail": "threat_level=4 strings=7"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 12467872
+    },
+    {
+      "id": "mal-conti_ransomware",
+      "path": "malicious/conti_ransomware_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/conti_ransomware_strings.bin",
+      "expected": "conti_ransomware",
+      "family": "conti_ransomware",
+      "size": 69,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "conti_ransomware",
+          "family": "conti_ransomware",
+          "detail": "threat_level=5 strings=7"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 7649939
+    },
+    {
+      "id": "mal-darkcomet",
+      "path": "malicious/darkcomet_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/darkcomet_strings.bin",
+      "expected": "darkcomet",
+      "family": "darkcomet",
+      "size": 64,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "darkcomet",
+          "family": "darkcomet",
+          "detail": "threat_level=4 strings=5"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 2336876
+    },
+    {
+      "id": "mal-darkside",
+      "path": "malicious/darkside_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/darkside_strings.bin",
+      "expected": "darkside",
+      "family": "darkside",
+      "size": 60,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "darkside",
+          "family": "darkside",
+          "detail": "threat_level=5 strings=6"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 3217907
+    },
+    {
+      "id": "mal-drcobalt",
+      "path": "malicious/drcobalt_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/drcobalt_strings.bin",
+      "expected": "drcobalt",
+      "family": "drcobalt",
+      "size": 70,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "drcobalt",
+          "family": "drcobalt",
+          "detail": "threat_level=5 strings=2"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 5114603
+    },
+    {
+      "id": "mal-earthworm_tunnel",
+      "path": "malicious/earthworm_tunnel_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/earthworm_tunnel_strings.bin",
+      "expected": "earthworm_tunnel",
+      "family": "earthworm_tunnel",
+      "size": 70,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "earthworm_tunnel",
+          "family": "earthworm_tunnel",
+          "detail": "threat_level=3 strings=3"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 4175099
     },
     {
       "id": "mal-elf_dropper_profile",
@@ -1332,7 +2322,97 @@
         }
       ],
       "scored": true,
-      "duration_ns": 17091983
+      "duration_ns": 17074842
+    },
+    {
+      "id": "mal-emotet",
+      "path": "malicious/emotet_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/emotet_strings.bin",
+      "expected": "emotet",
+      "family": "emotet",
+      "size": 61,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "emotet",
+          "family": "emotet",
+          "detail": "threat_level=5 strings=7"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 8599983
     },
     {
       "id": "mal-encoded_elf",
@@ -1426,7 +2506,457 @@
         }
       ],
       "scored": true,
-      "duration_ns": 6572661
+      "duration_ns": 11317758
+    },
+    {
+      "id": "mal-formbook",
+      "path": "malicious/formbook_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/formbook_strings.bin",
+      "expected": "formbook",
+      "family": "formbook",
+      "size": 63,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "formbook",
+          "family": "formbook",
+          "detail": "threat_level=5 strings=3"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 11851356
+    },
+    {
+      "id": "mal-frp_tunnel",
+      "path": "malicious/frp_tunnel_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/frp_tunnel_strings.bin",
+      "expected": "frp_tunnel",
+      "family": "frp_tunnel",
+      "size": 61,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "frp_tunnel",
+          "family": "frp_tunnel",
+          "detail": "threat_level=3 strings=2"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 7160808
+    },
+    {
+      "id": "mal-gafgyt_botnet",
+      "path": "malicious/gafgyt_botnet_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/gafgyt_botnet_strings.bin",
+      "expected": "gafgyt_botnet",
+      "family": "gafgyt_botnet",
+      "size": 63,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "gafgyt_botnet",
+          "family": "gafgyt_botnet",
+          "detail": "threat_level=4 strings=4"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 1910432
+    },
+    {
+      "id": "mal-gh0st_rat",
+      "path": "malicious/gh0st_rat_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/gh0st_rat_strings.bin",
+      "expected": "gh0st_rat",
+      "family": "gh0st_rat",
+      "size": 59,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "gh0st_rat",
+          "family": "gh0st_rat",
+          "detail": "threat_level=4 strings=5"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 7904920
+    },
+    {
+      "id": "mal-hajime_botnet",
+      "path": "malicious/hajime_botnet_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/hajime_botnet_strings.bin",
+      "expected": "hajime_botnet",
+      "family": "hajime_botnet",
+      "size": 68,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "hajime_botnet",
+          "family": "hajime_botnet",
+          "detail": "threat_level=4 strings=7"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 3915211
     },
     {
       "id": "mal-hash_only",
@@ -1516,7 +3046,637 @@
         }
       ],
       "scored": true,
-      "duration_ns": 146038690
+      "duration_ns": 42184767
+    },
+    {
+      "id": "mal-hive_ransomware",
+      "path": "malicious/hive_ransomware_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/hive_ransomware_strings.bin",
+      "expected": "hive_ransomware",
+      "family": "hive_ransomware",
+      "size": 77,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "hive_ransomware",
+          "family": "hive_ransomware",
+          "detail": "threat_level=5 strings=3"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 4010188
+    },
+    {
+      "id": "mal-kaiji_botnet",
+      "path": "malicious/kaiji_botnet_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/kaiji_botnet_strings.bin",
+      "expected": "kaiji_botnet",
+      "family": "kaiji_botnet",
+      "size": 65,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "kaiji_botnet",
+          "family": "kaiji_botnet",
+          "detail": "threat_level=4 strings=7"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 1453376
+    },
+    {
+      "id": "mal-kinsing",
+      "path": "malicious/kinsing_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/kinsing_strings.bin",
+      "expected": "kinsing",
+      "family": "kinsing",
+      "size": 60,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "kinsing",
+          "family": "kinsing",
+          "detail": "threat_level=4 strings=3"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 6958220
+    },
+    {
+      "id": "mal-lazagne",
+      "path": "malicious/lazagne_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/lazagne_strings.bin",
+      "expected": "lazagne",
+      "family": "lazagne",
+      "size": 57,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "lazagne",
+          "family": "lazagne",
+          "detail": "threat_level=4 strings=6"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 1102832
+    },
+    {
+      "id": "mal-ligolo_tunnel",
+      "path": "malicious/ligolo_tunnel_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/ligolo_tunnel_strings.bin",
+      "expected": "ligolo_tunnel",
+      "family": "ligolo_tunnel",
+      "size": 70,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "ligolo_tunnel",
+          "family": "ligolo_tunnel",
+          "detail": "threat_level=3 strings=5"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 4788666
+    },
+    {
+      "id": "mal-limerat",
+      "path": "malicious/limerat_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/limerat_strings.bin",
+      "expected": "limerat",
+      "family": "limerat",
+      "size": 65,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "limerat",
+          "family": "limerat",
+          "detail": "threat_level=4 strings=3"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 4389610
+    },
+    {
+      "id": "mal-lockbit",
+      "path": "malicious/lockbit_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/lockbit_strings.bin",
+      "expected": "lockbit",
+      "family": "lockbit",
+      "size": 82,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "lockbit",
+          "family": "lockbit",
+          "detail": "threat_level=5 strings=5"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 5239665
     },
     {
       "id": "mal-lokibot_strings",
@@ -1606,7 +3766,277 @@
         }
       ],
       "scored": true,
-      "duration_ns": 142563451
+      "duration_ns": 42375341
+    },
+    {
+      "id": "mal-magniber",
+      "path": "malicious/magniber_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/magniber_strings.bin",
+      "expected": "magniber",
+      "family": "magniber",
+      "size": 67,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "magniber",
+          "family": "magniber",
+          "detail": "threat_level=5 strings=7"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 6729756
+    },
+    {
+      "id": "mal-mars_stealer",
+      "path": "malicious/mars_stealer_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/mars_stealer_strings.bin",
+      "expected": "mars_stealer",
+      "family": "mars_stealer",
+      "size": 71,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "mars_stealer",
+          "family": "mars_stealer",
+          "detail": "threat_level=5 strings=3"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 5582760
+    },
+    {
+      "id": "mal-meterpreter",
+      "path": "malicious/meterpreter_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/meterpreter_strings.bin",
+      "expected": "meterpreter",
+      "family": "meterpreter",
+      "size": 68,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "meterpreter",
+          "family": "meterpreter",
+          "detail": "threat_level=5 strings=3"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 2776791
     },
     {
       "id": "mal-mimikatz_strings",
@@ -1707,7 +4137,7 @@
         }
       ],
       "scored": true,
-      "duration_ns": 134585803
+      "duration_ns": 38497936
     },
     {
       "id": "mal-miner_pool_script",
@@ -1817,7 +4247,997 @@
         }
       ],
       "scored": true,
-      "duration_ns": 3443292
+      "duration_ns": 4989662
+    },
+    {
+      "id": "mal-mirai_botnet",
+      "path": "malicious/mirai_botnet_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/mirai_botnet_strings.bin",
+      "expected": "mirai_botnet",
+      "family": "mirai_botnet",
+      "size": 65,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "mirai_botnet",
+          "family": "mirai_botnet",
+          "detail": "threat_level=4 strings=8"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 6713082
+    },
+    {
+      "id": "mal-mozi_botnet",
+      "path": "malicious/mozi_botnet_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/mozi_botnet_strings.bin",
+      "expected": "mozi_botnet",
+      "family": "mozi_botnet",
+      "size": 62,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "mozi_botnet",
+          "family": "mozi_botnet",
+          "detail": "threat_level=4 strings=7"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 1074410
+    },
+    {
+      "id": "mal-nanocore",
+      "path": "malicious/nanocore_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/nanocore_strings.bin",
+      "expected": "nanocore",
+      "family": "nanocore",
+      "size": 68,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "nanocore",
+          "family": "nanocore",
+          "detail": "threat_level=4 strings=4"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 11494365
+    },
+    {
+      "id": "mal-njrat",
+      "path": "malicious/njrat_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/njrat_strings.bin",
+      "expected": "njrat",
+      "family": "njrat",
+      "size": 52,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "njrat",
+          "family": "njrat",
+          "detail": "threat_level=4 strings=5"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 12708259
+    },
+    {
+      "id": "mal-oski_stealer",
+      "path": "malicious/oski_stealer_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/oski_stealer_strings.bin",
+      "expected": "oski_stealer",
+      "family": "oski_stealer",
+      "size": 71,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "oski_stealer",
+          "family": "oski_stealer",
+          "detail": "threat_level=5 strings=3"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 2607015
+    },
+    {
+      "id": "mal-phobos_ransomware",
+      "path": "malicious/phobos_ransomware_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/phobos_ransomware_strings.bin",
+      "expected": "phobos_ransomware",
+      "family": "phobos_ransomware",
+      "size": 65,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "phobos_ransomware",
+          "family": "phobos_ransomware",
+          "detail": "threat_level=5 strings=6"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 2331687
+    },
+    {
+      "id": "mal-plugx",
+      "path": "malicious/plugx_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/plugx_strings.bin",
+      "expected": "plugx",
+      "family": "plugx",
+      "size": 59,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "plugx",
+          "family": "plugx",
+          "detail": "threat_level=4 strings=7"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 11369031
+    },
+    {
+      "id": "mal-poisonivy",
+      "path": "malicious/poisonivy_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/poisonivy_strings.bin",
+      "expected": "poisonivy",
+      "family": "poisonivy",
+      "size": 69,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "poisonivy",
+          "family": "poisonivy",
+          "detail": "threat_level=4 strings=4"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 8479383
+    },
+    {
+      "id": "mal-powerview",
+      "path": "malicious/powerview_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/powerview_strings.bin",
+      "expected": "powerview",
+      "family": "powerview",
+      "size": 70,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "powerview",
+          "family": "powerview",
+          "detail": "threat_level=4 strings=7"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 2818201
+    },
+    {
+      "id": "mal-quasar_rat",
+      "path": "malicious/quasar_rat_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/quasar_rat_strings.bin",
+      "expected": "quasar_rat",
+      "family": "quasar_rat",
+      "size": 69,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "quasar_rat",
+          "family": "quasar_rat",
+          "detail": "threat_level=4 strings=3"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 6938691
+    },
+    {
+      "id": "mal-raccoon_stealer",
+      "path": "malicious/raccoon_stealer_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/raccoon_stealer_strings.bin",
+      "expected": "raccoon_stealer",
+      "family": "raccoon_stealer",
+      "size": 81,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "raccoon_stealer",
+          "family": "raccoon_stealer",
+          "detail": "threat_level=5 strings=3"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 13479411
     },
     {
       "id": "mal-ransom_extensions",
@@ -1907,7 +5327,97 @@
         }
       ],
       "scored": true,
-      "duration_ns": 145095698
+      "duration_ns": 53145525
+    },
+    {
+      "id": "mal-redline_stealer",
+      "path": "malicious/redline_stealer_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/redline_stealer_strings.bin",
+      "expected": "redline_stealer",
+      "family": "redline_stealer",
+      "size": 80,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "redline_stealer",
+          "family": "redline_stealer",
+          "detail": "threat_level=5 strings=6"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 1303474
     },
     {
       "id": "mal-remcos_strings",
@@ -1997,7 +5507,817 @@
         }
       ],
       "scored": true,
-      "duration_ns": 1045303
+      "duration_ns": 3920302
+    },
+    {
+      "id": "mal-revil_ransomware",
+      "path": "malicious/revil_ransomware_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/revil_ransomware_strings.bin",
+      "expected": "revil_ransomware",
+      "family": "revil_ransomware",
+      "size": 67,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "revil_ransomware",
+          "family": "revil_ransomware",
+          "detail": "threat_level=5 strings=3"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 6819288
+    },
+    {
+      "id": "mal-rubeus",
+      "path": "malicious/rubeus_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/rubeus_strings.bin",
+      "expected": "rubeus",
+      "family": "rubeus",
+      "size": 63,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "rubeus",
+          "family": "rubeus",
+          "detail": "threat_level=4 strings=7"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 3058381
+    },
+    {
+      "id": "mal-ryuk_ransomware",
+      "path": "malicious/ryuk_ransomware_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/ryuk_ransomware_strings.bin",
+      "expected": "ryuk_ransomware",
+      "family": "ryuk_ransomware",
+      "size": 65,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "ryuk_ransomware",
+          "family": "ryuk_ransomware",
+          "detail": "threat_level=5 strings=4"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 1162144
+    },
+    {
+      "id": "mal-sharphound",
+      "path": "malicious/sharphound_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/sharphound_strings.bin",
+      "expected": "sharphound",
+      "family": "sharphound",
+      "size": 66,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "sharphound",
+          "family": "sharphound",
+          "detail": "threat_level=4 strings=3"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 1142163
+    },
+    {
+      "id": "mal-sliver_implant",
+      "path": "malicious/sliver_implant_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/sliver_implant_strings.bin",
+      "expected": "sliver_implant",
+      "family": "sliver_implant",
+      "size": 73,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "sliver_implant",
+          "family": "sliver_implant",
+          "detail": "threat_level=4 strings=3"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 7507468
+    },
+    {
+      "id": "mal-smokeloader",
+      "path": "malicious/smokeloader_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/smokeloader_strings.bin",
+      "expected": "smokeloader",
+      "family": "smokeloader",
+      "size": 67,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "smokeloader",
+          "family": "smokeloader",
+          "detail": "threat_level=4 strings=3"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 10237303
+    },
+    {
+      "id": "mal-stop_djvu",
+      "path": "malicious/stop_djvu_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/stop_djvu_strings.bin",
+      "expected": "stop_djvu",
+      "family": "stop_djvu",
+      "size": 70,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "stop_djvu",
+          "family": "stop_djvu",
+          "detail": "threat_level=5 strings=6"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 5924408
+    },
+    {
+      "id": "mal-trickbot",
+      "path": "malicious/trickbot_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/trickbot_strings.bin",
+      "expected": "trickbot",
+      "family": "trickbot",
+      "size": 63,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "trickbot",
+          "family": "trickbot",
+          "detail": "threat_level=5 strings=5"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 5373041
+    },
+    {
+      "id": "mal-vidar_stealer",
+      "path": "malicious/vidar_stealer_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/vidar_stealer_strings.bin",
+      "expected": "vidar_stealer",
+      "family": "vidar_stealer",
+      "size": 74,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "vidar_stealer",
+          "family": "vidar_stealer",
+          "detail": "threat_level=5 strings=6"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 14441918
     },
     {
       "id": "mal-wannacry_strings",
@@ -2082,7 +6402,187 @@
         }
       ],
       "scored": true,
-      "duration_ns": 13503839
+      "duration_ns": 11669336
+    },
+    {
+      "id": "mal-warzone_rat",
+      "path": "malicious/warzone_rat_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/warzone_rat_strings.bin",
+      "expected": "warzone_rat",
+      "family": "warzone_rat",
+      "size": 72,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "warzone_rat",
+          "family": "warzone_rat",
+          "detail": "threat_level=4 strings=6"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 10641844
+    },
+    {
+      "id": "mal-xorddos",
+      "path": "malicious/xorddos_strings.bin",
+      "full_path": "/home/jesusisgod/Downloads/cau/corpus/smoke/malicious/xorddos_strings.bin",
+      "expected": "xorddos",
+      "family": "xorddos",
+      "size": 61,
+      "detected": true,
+      "verdict": "MALICIOUS",
+      "signals": [
+        {
+          "detector": "yara",
+          "rule": "xorddos",
+          "family": "xorddos",
+          "detail": "threat_level=4 strings=7"
+        }
+      ],
+      "detectors": [
+        "yara"
+      ],
+      "scores": [
+        {
+          "detector": "heuristic",
+          "score": 0,
+          "threshold": 7
+        },
+        {
+          "detector": "static",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "stego",
+          "score": 0,
+          "threshold": 4
+        },
+        {
+          "detector": "encchain",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "lnk",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "ole",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "pdf",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "iso",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "linuxpkg",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "peeler",
+          "score": 0,
+          "threshold": 50
+        },
+        {
+          "detector": "archive",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "chm",
+          "score": 0,
+          "threshold": 8
+        },
+        {
+          "detector": "tradecraft",
+          "score": 0,
+          "threshold": 8
+        }
+      ],
+      "scored": true,
+      "duration_ns": 5369207
     },
     {
       "id": "mal-zero_width_prose",
@@ -2181,11 +6681,11 @@
         }
       ],
       "scored": true,
-      "duration_ns": 118743166
+      "duration_ns": 41204743
     }
   ],
   "totals": {
-    "tp": 12,
+    "tp": 62,
     "fp": 0,
     "tn": 13,
     "fn": 0
@@ -2205,7 +6705,7 @@
         "tp": 0,
         "fp": 0,
         "tn": 13,
-        "fn": 12
+        "fn": 62
       },
       "metrics": {
         "precision": null,
@@ -2213,7 +6713,7 @@
         "f1": null,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.52
+        "accuracy": 0.17333333333333334
       },
       "fires": 0,
       "exclusive_hits": 0
@@ -2224,7 +6724,7 @@
         "tp": 0,
         "fp": 0,
         "tn": 13,
-        "fn": 12
+        "fn": 62
       },
       "metrics": {
         "precision": null,
@@ -2232,7 +6732,7 @@
         "f1": null,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.52
+        "accuracy": 0.17333333333333334
       },
       "fires": 0,
       "exclusive_hits": 0
@@ -2243,15 +6743,15 @@
         "tp": 1,
         "fp": 0,
         "tn": 13,
-        "fn": 11
+        "fn": 61
       },
       "metrics": {
         "precision": 1,
-        "recall": 0.08333333333333333,
-        "f1": 0.15384615384615385,
+        "recall": 0.016129032258064516,
+        "f1": 0.031746031746031744,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.56
+        "accuracy": 0.18666666666666668
       },
       "fires": 1,
       "exclusive_hits": 1
@@ -2262,7 +6762,7 @@
         "tp": 0,
         "fp": 0,
         "tn": 13,
-        "fn": 12
+        "fn": 62
       },
       "metrics": {
         "precision": null,
@@ -2270,7 +6770,7 @@
         "f1": null,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.52
+        "accuracy": 0.17333333333333334
       },
       "fires": 0,
       "exclusive_hits": 0
@@ -2281,15 +6781,15 @@
         "tp": 1,
         "fp": 0,
         "tn": 13,
-        "fn": 11
+        "fn": 61
       },
       "metrics": {
         "precision": 1,
-        "recall": 0.08333333333333333,
-        "f1": 0.15384615384615385,
+        "recall": 0.016129032258064516,
+        "f1": 0.031746031746031744,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.56
+        "accuracy": 0.18666666666666668
       },
       "fires": 1,
       "exclusive_hits": 1
@@ -2300,15 +6800,15 @@
         "tp": 1,
         "fp": 0,
         "tn": 13,
-        "fn": 11
+        "fn": 61
       },
       "metrics": {
         "precision": 1,
-        "recall": 0.08333333333333333,
-        "f1": 0.15384615384615385,
+        "recall": 0.016129032258064516,
+        "f1": 0.031746031746031744,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.56
+        "accuracy": 0.18666666666666668
       },
       "fires": 1,
       "exclusive_hits": 0
@@ -2319,7 +6819,7 @@
         "tp": 0,
         "fp": 0,
         "tn": 13,
-        "fn": 12
+        "fn": 62
       },
       "metrics": {
         "precision": null,
@@ -2327,7 +6827,7 @@
         "f1": null,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.52
+        "accuracy": 0.17333333333333334
       },
       "fires": 0,
       "exclusive_hits": 0
@@ -2338,15 +6838,15 @@
         "tp": 1,
         "fp": 0,
         "tn": 13,
-        "fn": 11
+        "fn": 61
       },
       "metrics": {
         "precision": 1,
-        "recall": 0.08333333333333333,
-        "f1": 0.15384615384615385,
+        "recall": 0.016129032258064516,
+        "f1": 0.031746031746031744,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.56
+        "accuracy": 0.18666666666666668
       },
       "fires": 1,
       "exclusive_hits": 0
@@ -2357,7 +6857,7 @@
         "tp": 0,
         "fp": 0,
         "tn": 13,
-        "fn": 12
+        "fn": 62
       },
       "metrics": {
         "precision": null,
@@ -2365,7 +6865,7 @@
         "f1": null,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.52
+        "accuracy": 0.17333333333333334
       },
       "fires": 0,
       "exclusive_hits": 0
@@ -2376,7 +6876,7 @@
         "tp": 0,
         "fp": 0,
         "tn": 13,
-        "fn": 12
+        "fn": 62
       },
       "metrics": {
         "precision": null,
@@ -2384,7 +6884,7 @@
         "f1": null,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.52
+        "accuracy": 0.17333333333333334
       },
       "fires": 0,
       "exclusive_hits": 0
@@ -2395,7 +6895,7 @@
         "tp": 0,
         "fp": 0,
         "tn": 13,
-        "fn": 12
+        "fn": 62
       },
       "metrics": {
         "precision": null,
@@ -2403,7 +6903,7 @@
         "f1": null,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.52
+        "accuracy": 0.17333333333333334
       },
       "fires": 0,
       "exclusive_hits": 0
@@ -2414,7 +6914,7 @@
         "tp": 0,
         "fp": 0,
         "tn": 13,
-        "fn": 12
+        "fn": 62
       },
       "metrics": {
         "precision": null,
@@ -2422,7 +6922,7 @@
         "f1": null,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.52
+        "accuracy": 0.17333333333333334
       },
       "fires": 0,
       "exclusive_hits": 0
@@ -2433,15 +6933,15 @@
         "tp": 1,
         "fp": 0,
         "tn": 13,
-        "fn": 11
+        "fn": 61
       },
       "metrics": {
         "precision": 1,
-        "recall": 0.08333333333333333,
-        "f1": 0.15384615384615385,
+        "recall": 0.016129032258064516,
+        "f1": 0.031746031746031744,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.56
+        "accuracy": 0.18666666666666668
       },
       "fires": 1,
       "exclusive_hits": 1
@@ -2452,15 +6952,15 @@
         "tp": 1,
         "fp": 0,
         "tn": 13,
-        "fn": 11
+        "fn": 61
       },
       "metrics": {
         "precision": 1,
-        "recall": 0.08333333333333333,
-        "f1": 0.15384615384615385,
+        "recall": 0.016129032258064516,
+        "f1": 0.031746031746031744,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.56
+        "accuracy": 0.18666666666666668
       },
       "fires": 1,
       "exclusive_hits": 1
@@ -2471,15 +6971,15 @@
         "tp": 1,
         "fp": 0,
         "tn": 13,
-        "fn": 11
+        "fn": 61
       },
       "metrics": {
         "precision": 1,
-        "recall": 0.08333333333333333,
-        "f1": 0.15384615384615385,
+        "recall": 0.016129032258064516,
+        "f1": 0.031746031746031744,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.56
+        "accuracy": 0.18666666666666668
       },
       "fires": 1,
       "exclusive_hits": 0
@@ -2487,21 +6987,21 @@
     {
       "detector": "yara",
       "counts": {
-        "tp": 7,
+        "tp": 57,
         "fp": 0,
         "tn": 13,
         "fn": 5
       },
       "metrics": {
         "precision": 1,
-        "recall": 0.5833333333333334,
-        "f1": 0.7368421052631579,
+        "recall": 0.9193548387096774,
+        "f1": 0.9579831932773109,
         "specificity": 1,
         "fpr": 0,
-        "accuracy": 0.8
+        "accuracy": 0.9333333333333333
       },
-      "fires": 7,
-      "exclusive_hits": 6
+      "fires": 57,
+      "exclusive_hits": 56
     }
   ],
   "by_family": [
@@ -2522,7 +7022,95 @@
       "false_positives": 0
     },
     {
+      "family": "aurora_stealer",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "billgates_botnet",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "blackbasta",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "blackcat_ransomware",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "buer_loader",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "bumblebee",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "conti_ransomware",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
       "family": "cryptominer",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "darkcomet",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "darkside",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "drcobalt",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "earthworm_tunnel",
       "samples": 1,
       "detected": 1,
       "missed": 0,
@@ -2538,7 +7126,39 @@
       "false_positives": 0
     },
     {
+      "family": "emotet",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
       "family": "encoded_exe",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "formbook",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "frp_tunnel",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "gafgyt_botnet",
       "samples": 1,
       "detected": 1,
       "missed": 0,
@@ -2554,7 +7174,103 @@
       "false_positives": 0
     },
     {
+      "family": "gh0st_rat",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "hajime_botnet",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "hive_ransomware",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "kaiji_botnet",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "kinsing",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "lazagne",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "ligolo_tunnel",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "limerat",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "lockbit",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
       "family": "lokibot",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "magniber",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "mars_stealer",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "meterpreter",
       "samples": 1,
       "detected": 1,
       "missed": 0,
@@ -2570,7 +7286,143 @@
       "false_positives": 0
     },
     {
+      "family": "mirai_botnet",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "mozi_botnet",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "nanocore",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "njrat",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "oski_stealer",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "phobos_ransomware",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "plugx",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "poisonivy",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "powerview",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "quasar_rat",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "raccoon_stealer",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "redline_stealer",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
       "family": "remcos",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "revil_ransomware",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "rubeus",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "ryuk_ransomware",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "sharphound",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "sliver_implant",
       "samples": 1,
       "detected": 1,
       "missed": 0,
@@ -2586,7 +7438,55 @@
       "false_positives": 0
     },
     {
+      "family": "smokeloader",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "stop_djvu",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "trickbot",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "vidar_stealer",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
       "family": "wannacry",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "warzone_rat",
+      "samples": 1,
+      "detected": 1,
+      "missed": 0,
+      "recall": 1,
+      "false_positives": 0
+    },
+    {
+      "family": "xorddos",
       "samples": 1,
       "detected": 1,
       "missed": 0,
@@ -2640,6 +7540,150 @@
       "false_positives": 0
     },
     {
+      "rule": "aurora_stealer",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "aurora_stealer"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "billgates_botnet",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "billgates_botnet"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "blackbasta",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "blackbasta"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "blackcat_ransomware",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "blackcat_ransomware"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "buer_loader",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "buer_loader"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "bumblebee",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "bumblebee"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "conti_ransomware",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "conti_ransomware"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "darkcomet",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "darkcomet"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "darkside",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "darkside"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "drcobalt",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "drcobalt"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "earthworm_tunnel",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "earthworm_tunnel"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "emotet",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "emotet"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
       "rule": "encchain/elf",
       "detectors": [
         "encchain"
@@ -2658,12 +7702,72 @@
       "false_positives": 0
     },
     {
+      "rule": "formbook",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "formbook"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "frp_tunnel",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "frp_tunnel"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "gafgyt_botnet",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "gafgyt_botnet"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
       "rule": "generic_ransomware_extensions",
       "detectors": [
         "yara"
       ],
       "families": [
         "ransomware"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "gh0st_rat",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "gh0st_rat"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "hajime_botnet",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "hajime_botnet"
       ],
       "fires": 1,
       "true_positives": 1,
@@ -2688,6 +7792,78 @@
       "false_positives": 0
     },
     {
+      "rule": "hive_ransomware",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "hive_ransomware"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "kaiji_botnet",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "kaiji_botnet"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "kinsing",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "kinsing"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "lazagne",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "lazagne"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "ligolo_tunnel",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "ligolo_tunnel"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "limerat",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "limerat"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
       "rule": "linuxpkg/linuxpkg-script-cryptominer",
       "detectors": [
         "linuxpkg"
@@ -2706,6 +7882,18 @@
       "false_positives": 0
     },
     {
+      "rule": "lockbit",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "lockbit"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
       "rule": "lokibot_stealer",
       "detectors": [
         "yara"
@@ -2715,6 +7903,42 @@
       ],
       "fires": 2,
       "true_positives": 2,
+      "false_positives": 0
+    },
+    {
+      "rule": "magniber",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "magniber"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "mars_stealer",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "mars_stealer"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "meterpreter",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "meterpreter"
+      ],
+      "fires": 1,
+      "true_positives": 1,
       "false_positives": 0
     },
     {
@@ -2730,12 +7954,228 @@
       "false_positives": 0
     },
     {
+      "rule": "mirai_botnet",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "mirai_botnet"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "mozi_botnet",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "mozi_botnet"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "nanocore",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "nanocore"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "njrat",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "njrat"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "oski_stealer",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "oski_stealer"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "phobos_ransomware",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "phobos_ransomware"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "plugx",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "plugx"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "poisonivy",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "poisonivy"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "powerview",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "powerview"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "quasar_rat",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "quasar_rat"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "raccoon_stealer",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "raccoon_stealer"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "redline_stealer",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "redline_stealer"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
       "rule": "remcos_rat",
       "detectors": [
         "yara"
       ],
       "families": [
         "remcos"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "revil_ransomware",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "revil_ransomware"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "rubeus",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "rubeus"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "ryuk_ransomware",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "ryuk_ransomware"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "sharphound",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "sharphound"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "sliver_implant",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "sliver_implant"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "smokeloader",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "smokeloader"
       ],
       "fires": 1,
       "true_positives": 1,
@@ -2814,6 +8254,18 @@
       "false_positives": 0
     },
     {
+      "rule": "stop_djvu",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "stop_djvu"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
       "rule": "tradecraft/score",
       "detectors": [
         "tradecraft"
@@ -2841,12 +8293,60 @@
       "false_positives": 0
     },
     {
+      "rule": "trickbot",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "trickbot"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "vidar_stealer",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "vidar_stealer"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
       "rule": "wannacry_ransomware",
       "detectors": [
         "yara"
       ],
       "families": [
         "wannacry"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "warzone_rat",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "warzone_rat"
+      ],
+      "fires": 1,
+      "true_positives": 1,
+      "false_positives": 0
+    },
+    {
+      "rule": "xorddos",
+      "detectors": [
+        "yara"
+      ],
+      "families": [
+        "xorddos"
       ],
       "fires": 1,
       "true_positives": 1,
@@ -2970,39 +8470,39 @@
   "errors": [],
   "skipped": [],
   "perf": {
-    "samples": 25,
-    "total_duration_ns": 1694306379,
-    "mean_duration_ns": 67772255,
-    "p50_ns": 17091983,
-    "p95_ns": 145883098,
-    "max_duration_ns": 146038690,
-    "bytes_scanned": 18620,
-    "throughput_bytes_per_s": 10989.747917368846,
+    "samples": 75,
+    "total_duration_ns": 950413623,
+    "mean_duration_ns": 12672181,
+    "p50_ns": 7507468,
+    "p95_ns": 42578656,
+    "max_duration_ns": 54263641,
+    "bytes_scanned": 21983,
+    "throughput_bytes_per_s": 23129.92939917066,
     "slowest": [
       {
-        "key": "mal-hash_only",
-        "path": "malicious/hash_only.bin",
-        "duration_ns": 146038690
+        "key": "benign-fetch.sh",
+        "path": "benign/fetch.sh",
+        "duration_ns": 54263641
       },
       {
-        "key": "benign-README.txt",
-        "path": "benign/README.txt",
-        "duration_ns": 145883098
+        "key": "benign-config.ini",
+        "path": "benign/config.ini",
+        "duration_ns": 53385990
       },
       {
         "key": "mal-ransom_extensions",
         "path": "malicious/ransom_extensions.bin",
-        "duration_ns": 145095698
+        "duration_ns": 53145525
+      },
+      {
+        "key": "benign-bom_script",
+        "path": "benign/bom_script.ps1",
+        "duration_ns": 42578656
       },
       {
         "key": "mal-lokibot_strings",
         "path": "malicious/lokibot_strings.bin",
-        "duration_ns": 142563451
-      },
-      {
-        "key": "benign-persian_readme",
-        "path": "benign/persian_readme.md",
-        "duration_ns": 138873597
+        "duration_ns": 42375341
       }
     ]
   }

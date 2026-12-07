@@ -22,24 +22,31 @@ import (
 
 // UKC phase names (canonical Unified Kill Chain v2 ordering).
 const (
-	Reconnaissance    = "Reconnaissance"
-	Weaponization     = "Weaponization"
-	Delivery          = "Delivery"
-	SocialEngineering = "Social Engineering"
-	Exploitation      = "Exploitation"
-	Persistence       = "Persistence"
-	DefenseEvasion    = "Defense Evasion"
-	CommandAndControl = "Command & Control"
-	Pivoting          = "Pivoting"
-	Discovery         = "Discovery"
-	PrivilegeEsc      = "Privilege Escalation"
-	Execution         = "Execution"
-	CredentialAccess  = "Credential Access"
-	LateralMovement   = "Lateral Movement"
-	Collection        = "Collection"
-	Exfiltration      = "Exfiltration"
-	Impact            = "Impact"
-	Objectives        = "Objectives"
+	Reconnaissance = "Reconnaissance"
+	Weaponization  = "Weaponization"
+	// ResourceDevelopment is where the attacker builds or buys the capability,
+	// before anything is weaponised against a target. ATT&CK v15 promotes it from
+	// a pre-attack reference to a tactic of its own, so a catalog carrying those
+	// technique ids has a tactic the v2 phase list has no name for. Mapping it to
+	// Weaponization would fold two distinct questions — "what can they do" and
+	// "what did they package it as" — into one phase, so it is a phase of its own.
+	ResourceDevelopment = "Resource Development"
+	Delivery            = "Delivery"
+	SocialEngineering   = "Social Engineering"
+	Exploitation        = "Exploitation"
+	Persistence         = "Persistence"
+	DefenseEvasion      = "Defense Evasion"
+	CommandAndControl   = "Command & Control"
+	Pivoting            = "Pivoting"
+	Discovery           = "Discovery"
+	PrivilegeEsc        = "Privilege Escalation"
+	Execution           = "Execution"
+	CredentialAccess    = "Credential Access"
+	LateralMovement     = "Lateral Movement"
+	Collection          = "Collection"
+	Exfiltration        = "Exfiltration"
+	Impact              = "Impact"
+	Objectives          = "Objectives"
 )
 
 // UKC stages group the phases into the three arcs of an intrusion.
@@ -67,8 +74,9 @@ var phaseIndex = func() map[string]int {
 }()
 
 var phaseStage = map[string]string{
-	Reconnaissance: StageInitialFoothold, Weaponization: StageInitialFoothold,
-	Delivery: StageInitialFoothold, SocialEngineering: StageInitialFoothold,
+	Reconnaissance: StageInitialFoothold, ResourceDevelopment: StageInitialFoothold,
+	Weaponization: StageInitialFoothold,
+	Delivery:      StageInitialFoothold, SocialEngineering: StageInitialFoothold,
 	Exploitation: StageInitialFoothold, Persistence: StageInitialFoothold,
 	DefenseEvasion: StageInitialFoothold, CommandAndControl: StageInitialFoothold,
 	Pivoting: StageNetworkPropagation, Discovery: StageNetworkPropagation,
@@ -80,18 +88,19 @@ var phaseStage = map[string]string{
 
 // tacticToPhase maps each ATT&CK tactic the catalog uses onto a UKC phase.
 var tacticToPhase = map[string]string{
-	attack.InitialAccess:   Delivery,
-	attack.Execution:       Execution,
-	attack.Persistence:     Persistence,
-	attack.PrivEsc:         PrivilegeEsc,
-	attack.DefenseEvasion:  DefenseEvasion,
-	attack.CredAccess:      CredentialAccess,
-	attack.Discovery:       Discovery,
-	attack.LateralMovement: LateralMovement,
-	attack.Collection:      Collection,
-	attack.Exfiltration:    Exfiltration,
-	attack.C2:              CommandAndControl,
-	attack.Impact:          Impact,
+	attack.InitialAccess:       Delivery,
+	attack.ResourceDevelopment: ResourceDevelopment,
+	attack.Execution:           Execution,
+	attack.Persistence:         Persistence,
+	attack.PrivEsc:             PrivilegeEsc,
+	attack.DefenseEvasion:      DefenseEvasion,
+	attack.CredAccess:          CredentialAccess,
+	attack.Discovery:           Discovery,
+	attack.LateralMovement:     LateralMovement,
+	attack.Collection:          Collection,
+	attack.Exfiltration:        Exfiltration,
+	attack.C2:                  CommandAndControl,
+	attack.Impact:              Impact,
 }
 
 // Binding is the multi-framework view of one technique.

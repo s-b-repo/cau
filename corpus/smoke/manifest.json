@@ -214,6 +214,456 @@
       "sha256": "c67aafcb2ba093cff77265f48eddb8c60efa33cdfa0cb7e568863af64eddf19c",
       "notes": "install script carrying a mining pool URL: trips tradecraft.script.mining-pool (score 8, convicts alone) corroborated by tradecraft.script.miner-binary and linuxpkg.script.cryptominer",
       "period": "2026-11-25"
+    },
+    {
+      "id": "mal-redline_stealer",
+      "path": "malicious/redline_stealer_strings.bin",
+      "label": "redline_stealer",
+      "family": "redline_stealer",
+      "sha256": "926aee973f958f7f4823db8e84fdd8ab7f875f219a1bd7a317e372a2d222c713",
+      "notes": "trips rules/rule_list.yar: redline_stealer",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-formbook",
+      "path": "malicious/formbook_strings.bin",
+      "label": "formbook",
+      "family": "formbook",
+      "sha256": "a44992b96421715e61c2835304c78ed78ac9e4c6a111446288818f0620a7997d",
+      "notes": "trips rules/rule_list.yar: formbook",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-vidar_stealer",
+      "path": "malicious/vidar_stealer_strings.bin",
+      "label": "vidar_stealer",
+      "family": "vidar_stealer",
+      "sha256": "f9b8ac388f06fb46cd22efce08037dee7d9d7685895b06bebadc41a300dc0818",
+      "notes": "trips rules/rule_list.yar: vidar_stealer",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-mars_stealer",
+      "path": "malicious/mars_stealer_strings.bin",
+      "label": "mars_stealer",
+      "family": "mars_stealer",
+      "sha256": "c215292011c0f09595fa0f7b5c981b848f8504cfbb4f530e938e334bf3628f4e",
+      "notes": "trips rules/rule_list.yar: mars_stealer",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-raccoon_stealer",
+      "path": "malicious/raccoon_stealer_strings.bin",
+      "label": "raccoon_stealer",
+      "family": "raccoon_stealer",
+      "sha256": "cf878433b2fd3e355555d062b4999b571282898c6ccc66b1c2e30c51fb40f7c2",
+      "notes": "trips rules/rule_list.yar: raccoon_stealer",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-aurora_stealer",
+      "path": "malicious/aurora_stealer_strings.bin",
+      "label": "aurora_stealer",
+      "family": "aurora_stealer",
+      "sha256": "f7274dbe301bd7a13e7b7e98af7225b88b8e6426d4027db709e6292c9ddf8252",
+      "notes": "trips rules/rule_list.yar: aurora_stealer",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-oski_stealer",
+      "path": "malicious/oski_stealer_strings.bin",
+      "label": "oski_stealer",
+      "family": "oski_stealer",
+      "sha256": "407c5df71254d1176301437d44c1de5808fddff485984919458d9cfc7424e290",
+      "notes": "trips rules/rule_list.yar: oski_stealer",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-smokeloader",
+      "path": "malicious/smokeloader_strings.bin",
+      "label": "smokeloader",
+      "family": "smokeloader",
+      "sha256": "8a95d4a2708273f99b78734cf07abbecf0f0b7418962c05f2b817ec1b7c91d52",
+      "notes": "trips rules/rule_list.yar: smokeloader",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-nanocore",
+      "path": "malicious/nanocore_strings.bin",
+      "label": "nanocore",
+      "family": "nanocore",
+      "sha256": "50808b01148c3e8c85188b8a7b01a5c4ccbf464525ae762d5a35df40fa3cb7db",
+      "notes": "trips rules/rule_list.yar: nanocore",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-njrat",
+      "path": "malicious/njrat_strings.bin",
+      "label": "njrat",
+      "family": "njrat",
+      "sha256": "ffafe630573ebcffba75f4a0d0278462278d41cf7045ae3d18240cb1f09f9d0f",
+      "notes": "trips rules/rule_list.yar: njrat",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-darkcomet",
+      "path": "malicious/darkcomet_strings.bin",
+      "label": "darkcomet",
+      "family": "darkcomet",
+      "sha256": "a608527bb2a10f8d66023ebd60043cb5a6b4042dba2b06ecb0dd1055566009f8",
+      "notes": "trips rules/rule_list.yar: darkcomet",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-poisonivy",
+      "path": "malicious/poisonivy_strings.bin",
+      "label": "poisonivy",
+      "family": "poisonivy",
+      "sha256": "7624085699fcf433e3a4df721ebf812033f889de622e7c544cf7bf9f01288f82",
+      "notes": "trips rules/rule_list.yar: poisonivy",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-gh0st_rat",
+      "path": "malicious/gh0st_rat_strings.bin",
+      "label": "gh0st_rat",
+      "family": "gh0st_rat",
+      "sha256": "d787900cfd8a9c38e8e61f62fe6432dbbc92bfcb054d20315bf2a4b6a32accf1",
+      "notes": "trips rules/rule_list.yar: gh0st_rat",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-plugx",
+      "path": "malicious/plugx_strings.bin",
+      "label": "plugx",
+      "family": "plugx",
+      "sha256": "4fb75cdeb379bec677d3e0f02c1880344ed3887ab224d7d8fe2d64fbd6417ff7",
+      "notes": "trips rules/rule_list.yar: plugx",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-quasar_rat",
+      "path": "malicious/quasar_rat_strings.bin",
+      "label": "quasar_rat",
+      "family": "quasar_rat",
+      "sha256": "a034c887f07f253bfb2cabde01742a19c42501e88cd1a852b77c3a895d7673ba",
+      "notes": "trips rules/rule_list.yar: quasar_rat",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-warzone_rat",
+      "path": "malicious/warzone_rat_strings.bin",
+      "label": "warzone_rat",
+      "family": "warzone_rat",
+      "sha256": "6a4cf10dbe0a8f93bd1ff848df519ec04e0f1491b4f1c03f75260d82a6ac8653",
+      "notes": "trips rules/rule_list.yar: warzone_rat",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-limerat",
+      "path": "malicious/limerat_strings.bin",
+      "label": "limerat",
+      "family": "limerat",
+      "sha256": "c80f2febffe5ea09d1e198a9018a786cf6f43c20ad66d485b4c33f0beec88721",
+      "notes": "trips rules/rule_list.yar: limerat",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-lockbit",
+      "path": "malicious/lockbit_strings.bin",
+      "label": "lockbit",
+      "family": "lockbit",
+      "sha256": "3894441e890fd789e11343313e06be8862c1c6d4ee3a16cf7e2c34befb67544d",
+      "notes": "trips rules/rule_list.yar: lockbit",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-blackcat_ransomware",
+      "path": "malicious/blackcat_ransomware_strings.bin",
+      "label": "blackcat_ransomware",
+      "family": "blackcat_ransomware",
+      "sha256": "ef5eb7d9881b748a0b08195c6757be4ae5cb302f69e02bc44d2764916c5379f8",
+      "notes": "trips rules/rule_list.yar: blackcat_ransomware",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-conti_ransomware",
+      "path": "malicious/conti_ransomware_strings.bin",
+      "label": "conti_ransomware",
+      "family": "conti_ransomware",
+      "sha256": "d51221c46e718d34c42d293200baf0f9b5f2a41edd6c4850194e7e103d87ccf8",
+      "notes": "trips rules/rule_list.yar: conti_ransomware",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-revil_ransomware",
+      "path": "malicious/revil_ransomware_strings.bin",
+      "label": "revil_ransomware",
+      "family": "revil_ransomware",
+      "sha256": "bcc8b30fa688e4e213c81da9e63dc60b32c4b4ab5f3c5874753f21c8dcc77a05",
+      "notes": "trips rules/rule_list.yar: revil_ransomware",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-ryuk_ransomware",
+      "path": "malicious/ryuk_ransomware_strings.bin",
+      "label": "ryuk_ransomware",
+      "family": "ryuk_ransomware",
+      "sha256": "1ec8e10c1b00bbdc803da3228d019525b2fc8299192ac7f93015c459f6312a9b",
+      "notes": "trips rules/rule_list.yar: ryuk_ransomware",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-hive_ransomware",
+      "path": "malicious/hive_ransomware_strings.bin",
+      "label": "hive_ransomware",
+      "family": "hive_ransomware",
+      "sha256": "10f6d8c471f4131f037d95d0a8e21fde886861b6828629e53a2376c853c56dec",
+      "notes": "trips rules/rule_list.yar: hive_ransomware",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-blackbasta",
+      "path": "malicious/blackbasta_strings.bin",
+      "label": "blackbasta",
+      "family": "blackbasta",
+      "sha256": "7a5a75e3b8aa4a5fc240a4996740a961096ee7f03931e416606b11fbea5cc1ca",
+      "notes": "trips rules/rule_list.yar: blackbasta",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-darkside",
+      "path": "malicious/darkside_strings.bin",
+      "label": "darkside",
+      "family": "darkside",
+      "sha256": "0a83cb06c6eeba2a88482e3272b2d296df38532bc47eea930bf851c6cf24e3b1",
+      "notes": "trips rules/rule_list.yar: darkside",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-phobos_ransomware",
+      "path": "malicious/phobos_ransomware_strings.bin",
+      "label": "phobos_ransomware",
+      "family": "phobos_ransomware",
+      "sha256": "aed3aeb7166b1795cc173b5be6efad1cfdebb58155d2f561c915bd2e7c82ef3f",
+      "notes": "trips rules/rule_list.yar: phobos_ransomware",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-stop_djvu",
+      "path": "malicious/stop_djvu_strings.bin",
+      "label": "stop_djvu",
+      "family": "stop_djvu",
+      "sha256": "18ed52c891319f129ebbf092b68e707cb38c241b857e08dbe0fe49a95114c1e2",
+      "notes": "trips rules/rule_list.yar: stop_djvu",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-magniber",
+      "path": "malicious/magniber_strings.bin",
+      "label": "magniber",
+      "family": "magniber",
+      "sha256": "34622714366a00e9e618e9069cccea152cf0a718e65390102023a5f5555585ba",
+      "notes": "trips rules/rule_list.yar: magniber",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-emotet",
+      "path": "malicious/emotet_strings.bin",
+      "label": "emotet",
+      "family": "emotet",
+      "sha256": "8e4ac5910d8357762b199fbd8a90e0f6fa4023a0758e87f01d103cfa5bd0d2d4",
+      "notes": "trips rules/rule_list.yar: emotet",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-trickbot",
+      "path": "malicious/trickbot_strings.bin",
+      "label": "trickbot",
+      "family": "trickbot",
+      "sha256": "5a52094727241744a9983c7f1f7080e15869a9606693abf49e2b9df712064e95",
+      "notes": "trips rules/rule_list.yar: trickbot",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-buer_loader",
+      "path": "malicious/buer_loader_strings.bin",
+      "label": "buer_loader",
+      "family": "buer_loader",
+      "sha256": "7940f62850bb3a154d962ffa5c1b583ad302280edb163f5e8a647fe8a3a2fca5",
+      "notes": "trips rules/rule_list.yar: buer_loader",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-bumblebee",
+      "path": "malicious/bumblebee_strings.bin",
+      "label": "bumblebee",
+      "family": "bumblebee",
+      "sha256": "914bb3618b94d6c072dffb5eacdc2a0ba0c3703f172f4cf9f3e2e78b405ffcb1",
+      "notes": "trips rules/rule_list.yar: bumblebee",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-drcobalt",
+      "path": "malicious/drcobalt_strings.bin",
+      "label": "drcobalt",
+      "family": "drcobalt",
+      "sha256": "5b91f684cb79549678e2bde30790f0998bfa1ff58f1b897f76463791387a225e",
+      "notes": "trips rules/rule_list.yar: drcobalt",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-meterpreter",
+      "path": "malicious/meterpreter_strings.bin",
+      "label": "meterpreter",
+      "family": "meterpreter",
+      "sha256": "29e003626f4fc67990687adabe31cb87a84266e2f25722df98c623841342dff1",
+      "notes": "trips rules/rule_list.yar: meterpreter",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-sliver_implant",
+      "path": "malicious/sliver_implant_strings.bin",
+      "label": "sliver_implant",
+      "family": "sliver_implant",
+      "sha256": "e007f758b51e477ba62e61decf951ba2222ff9a5eadb85fe768a2eb1908de7fe",
+      "notes": "trips rules/rule_list.yar: sliver_implant",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-rubeus",
+      "path": "malicious/rubeus_strings.bin",
+      "label": "rubeus",
+      "family": "rubeus",
+      "sha256": "a0492d178b1fd27788048fcb098eefa700f7f08437810ab24bcb3e292bb44786",
+      "notes": "trips rules/rule_list.yar: rubeus",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-sharphound",
+      "path": "malicious/sharphound_strings.bin",
+      "label": "sharphound",
+      "family": "sharphound",
+      "sha256": "bfa1626e528962ec01a4095898407fe4e927a6231c2f8da8b20f866efa991779",
+      "notes": "trips rules/rule_list.yar: sharphound",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-lazagne",
+      "path": "malicious/lazagne_strings.bin",
+      "label": "lazagne",
+      "family": "lazagne",
+      "sha256": "f0b51305d98edebc3f7063d810ab1e695eb1c75267a44ecaa1deba96d17e8b6d",
+      "notes": "trips rules/rule_list.yar: lazagne",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-powerview",
+      "path": "malicious/powerview_strings.bin",
+      "label": "powerview",
+      "family": "powerview",
+      "sha256": "bae581d54195f7e611f4c121aed2f71b204034b0ccc8c01f44a68f7a5671c2b9",
+      "notes": "trips rules/rule_list.yar: powerview",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-mirai_botnet",
+      "path": "malicious/mirai_botnet_strings.bin",
+      "label": "mirai_botnet",
+      "family": "mirai_botnet",
+      "sha256": "f2da8cf0536b5af1be1497414eb9de887fe941e3aa603ec4f126a58a0ed17aa6",
+      "notes": "trips rules/rule_list.yar: mirai_botnet",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-gafgyt_botnet",
+      "path": "malicious/gafgyt_botnet_strings.bin",
+      "label": "gafgyt_botnet",
+      "family": "gafgyt_botnet",
+      "sha256": "727791a1bfadec1910c0f0575bcef7d3a1517587de16be529c8b6379a3fd5a01",
+      "notes": "trips rules/rule_list.yar: gafgyt_botnet",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-xorddos",
+      "path": "malicious/xorddos_strings.bin",
+      "label": "xorddos",
+      "family": "xorddos",
+      "sha256": "2e208b60ee58c5f69e200646b1c2be4f0cb724e79d2731b77d559ac8bc7bc5ff",
+      "notes": "trips rules/rule_list.yar: xorddos",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-billgates_botnet",
+      "path": "malicious/billgates_botnet_strings.bin",
+      "label": "billgates_botnet",
+      "family": "billgates_botnet",
+      "sha256": "6f626295ed797ff8dd097e39acf47107c539fc3a863869b063a44a3245e05a67",
+      "notes": "trips rules/rule_list.yar: billgates_botnet",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-mozi_botnet",
+      "path": "malicious/mozi_botnet_strings.bin",
+      "label": "mozi_botnet",
+      "family": "mozi_botnet",
+      "sha256": "65ed0c4965fc2d7246c75f444aedb3f74426548dc1a164ab17b234f7b412619e",
+      "notes": "trips rules/rule_list.yar: mozi_botnet",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-kinsing",
+      "path": "malicious/kinsing_strings.bin",
+      "label": "kinsing",
+      "family": "kinsing",
+      "sha256": "e34c728151c93f4cd596d061e93aa4852c6e3e59439736a5cf40b61552436dea",
+      "notes": "trips rules/rule_list.yar: kinsing",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-kaiji_botnet",
+      "path": "malicious/kaiji_botnet_strings.bin",
+      "label": "kaiji_botnet",
+      "family": "kaiji_botnet",
+      "sha256": "878cd91501c1c551f4b5fca56bbc9b0a84ba359b202ecdeda40d08b6d34703de",
+      "notes": "trips rules/rule_list.yar: kaiji_botnet",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-hajime_botnet",
+      "path": "malicious/hajime_botnet_strings.bin",
+      "label": "hajime_botnet",
+      "family": "hajime_botnet",
+      "sha256": "45ae337bf6ddfbcede7642da366d3625b5a72d699bbe4034ea2f730d651ed90c",
+      "notes": "trips rules/rule_list.yar: hajime_botnet",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-frp_tunnel",
+      "path": "malicious/frp_tunnel_strings.bin",
+      "label": "frp_tunnel",
+      "family": "frp_tunnel",
+      "sha256": "f3c3cfdcb7701a305389a591f0583b976cf9c49298830c92d6d34f869c4f73cd",
+      "notes": "trips rules/rule_list.yar: frp_tunnel",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-earthworm_tunnel",
+      "path": "malicious/earthworm_tunnel_strings.bin",
+      "label": "earthworm_tunnel",
+      "family": "earthworm_tunnel",
+      "sha256": "c8445358b580bdf6e41a1caa69571a22d647625f2e916e4c8bc18ba7cdd18c43",
+      "notes": "trips rules/rule_list.yar: earthworm_tunnel",
+      "period": "2026-12-07"
+    },
+    {
+      "id": "mal-ligolo_tunnel",
+      "path": "malicious/ligolo_tunnel_strings.bin",
+      "label": "ligolo_tunnel",
+      "family": "ligolo_tunnel",
+      "sha256": "70c99bcef689a6e8f893e8ff8223dc9d30c7c25298656987cfacd31223e835f6",
+      "notes": "trips rules/rule_list.yar: ligolo_tunnel",
+      "period": "2026-12-07"
     }
   ]
 }
