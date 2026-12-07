@@ -77,8 +77,11 @@ func findString(t *testing.T, m YaraMatch, name string) YaraMatchString {
 func TestYaraLoadCompilesRepoRules(t *testing.T) {
 	ys := loadRepoYara(t)
 
-	if got := ys.RuleCount(); got != 8 {
-		t.Errorf("RuleCount() = %d, want 8", got)
+	// 11 rules since the detection-coverage expansion (AgentTesla, Remcos,
+	// AsyncRAT); the pin exists so the ruleset grows on purpose, and it was
+	// updated with the rules.
+	if got := ys.RuleCount(); got != 11 {
+		t.Errorf("RuleCount() = %d, want 11", got)
 	}
 	if got := len(ys.RuleFiles()); got != 1 {
 		t.Errorf("RuleFiles() = %d entries, want 1", got)

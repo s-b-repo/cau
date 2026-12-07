@@ -78,8 +78,11 @@ func TestSmokeCorpusManifestValidates(t *testing.T) {
 	if !v.OK() {
 		t.Fatalf("smoke corpus has errors:\n%s", v)
 	}
-	if v.Malware != 8 || v.Benign != 10 {
-		t.Errorf("smoke corpus: %d malware, %d benign, want 8/10\n%s", v.Malware, v.Benign, v)
+	// 12/13 since the detection-coverage expansion (three YARA families, the
+	// miner installer and three benign controls); the pin exists so a corpus
+	// change is deliberate, and it was updated with the change.
+	if v.Malware != 12 || v.Benign != 13 {
+		t.Errorf("smoke corpus: %d malware, %d benign, want 12/13\n%s", v.Malware, v.Benign, v)
 	}
 	// The empty benign file is a warning, by design.
 	var sawEmpty bool
