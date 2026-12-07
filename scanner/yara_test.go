@@ -80,8 +80,10 @@ func TestYaraLoadCompilesRepoRules(t *testing.T) {
 	// 11 rules since the detection-coverage expansion (AgentTesla, Remcos,
 	// AsyncRAT); the pin exists so the ruleset grows on purpose, and it was
 	// updated with the rules.
-	if got := ys.RuleCount(); got != 11 {
-		t.Errorf("RuleCount() = %d, want 11", got)
+	// 61 rules since the full-family batch (50 more, one per family); the pin
+	// exists so the ruleset grows on purpose, and it moved with them.
+	if got := ys.RuleCount(); got != 61 {
+		t.Errorf("RuleCount() = %d, want 61", got)
 	}
 	if got := len(ys.RuleFiles()); got != 1 {
 		t.Errorf("RuleFiles() = %d entries, want 1", got)

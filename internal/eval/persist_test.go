@@ -81,8 +81,10 @@ func TestSmokeCorpusManifestValidates(t *testing.T) {
 	// 12/13 since the detection-coverage expansion (three YARA families, the
 	// miner installer and three benign controls); the pin exists so a corpus
 	// change is deliberate, and it was updated with the change.
-	if v.Malware != 12 || v.Benign != 13 {
-		t.Errorf("smoke corpus: %d malware, %d benign, want 12/13\n%s", v.Malware, v.Benign, v)
+	// 62/13 after the full-family YARA batch: fifty-one samples were added,
+	// one per new rule, and the pin moves with them.
+	if v.Malware != 62 || v.Benign != 13 {
+		t.Errorf("smoke corpus: %d malware, %d benign, want 62/13\n%s", v.Malware, v.Benign, v)
 	}
 	// The empty benign file is a warning, by design.
 	var sawEmpty bool

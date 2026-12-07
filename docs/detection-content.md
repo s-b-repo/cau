@@ -51,12 +51,25 @@ and compiled in sorted order into one ruleset. Conventions the bundled
 | `meta.mitre_attack` | the ATT&CK technique id (comma-separated for several); the fusion lattice carries it into fused verdicts, `cau coverage` builds the matrix from it, OCSF output names it |
 | `meta.description`, `meta.author`, `meta.in_the_wild` | rendered in the text report and the SARIF rule |
 
-The bundled rules cover WannaCry, Mimikatz, LokiBot, shellcode (a PEB module walk
-beside an export-name hash), PowerShell download cradles, ransomware notes, the
-Windows netcat lineage with its shell relay compiled in, PEASS scripts wrapped
-into an ELF, the AgentTesla .NET infostealer (its `<AgentTesla>` runtime banner),
-and the Remcos and AsyncRAT remote-access trojans (their own mutex, settings and
-panel strings). Behaviour that names no family belongs to the
+The bundled rules cover sixty-one families, all of them the same shape: two or
+more strings that only that family carries, so a single incidental word never
+convicts. The groups:
+
+| Group | Families |
+|---|---|
+| Ransomware | WannaCry, generic encrypted-extension/ransom-note shapes, LockBit, BlackCat/ALPHV, Conti, REvil/Sodinokibi, Ryuk, Hive, Black Basta, DarkSide, Phobos, Stop/Djvu, Magniber |
+| Credential stealers and spyware | Mimikatz, LokiBot, RedLine, FormBook, Vidar, Mars, Raccoon, Aurora, Oski, LaZagne, Rubeus |
+| Remote-access trojans | Remcos, AsyncRAT, NanoCore, njRAT, DarkComet, Poison Ivy, Gh0st, PlugX, Quasar, Warzone, LimeRAT, Poison Ivy |
+| Loaders and post-exploitation | SmokeLoader, Emotet, TrickBot, Buer, Bumblebee, CobaltStrike, Meterpreter/Metasploit, Sliver, PowerView, SharpHound/BloodHound |
+| Shellcode, cradles and relays | a PEB module walk beside an export-name hash, PowerShell download cradles, the Windows netcat lineage with its shell relay compiled in, PEASS scripts wrapped into an ELF |
+| Linux botnets | Mirai, Gafgyt/Bashlite, XorDDoS, BillGates, Mozi, Kinsing, Kaiji, Hajime |
+| Network proxies | frp, EarthWorm, ligolo-ng (each corroborating-grade tooling, its own config strings) |
+
+Each rule carries a labeled synthetic sample in the smoke corpus, so the
+per-family recall is measured rather than asserted, and the repo's own tree and
+the benign controls stay clean. Behaviour that names no family belongs to the
+[tradecraft pass](detectors.md#tradecraft), not to a YARA rule: a YARA hit is
+MALICIOUS, which `--quarantine` acts on. Behaviour that names no family belongs to the
 [tradecraft pass](detectors.md#tradecraft), not to a YARA rule: a YARA hit is
 MALICIOUS, which `--quarantine` acts on. `ophcrack`, which embeds mimikatz command
 strings, is a known false positive.

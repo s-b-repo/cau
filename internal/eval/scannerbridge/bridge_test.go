@@ -67,7 +67,8 @@ func TestEngineOnSmokeCorpus(t *testing.T) {
 	}
 	// 12/13 since the detection-coverage expansion: three YARA families, the
 	// miner installer the tradecraft pass convicts, and three benign controls.
-	if rep.Totals != (eval.Counts{TP: 12, TN: 13}) {
+	// 62/13 after the full-family YARA batch.
+	if rep.Totals != (eval.Counts{TP: 62, TN: 13}) {
 		t.Errorf("totals = %s", rep.Totals)
 	}
 
@@ -93,7 +94,7 @@ func TestEngineOnSmokeCorpus(t *testing.T) {
 		case eval.DetectorYara:
 			// 7 since the three added family rules (AgentTesla, Remcos,
 			// AsyncRAT); the older four are unchanged.
-			if d.Counts.TP != 7 || d.Exclusive < 3 { // heuristics also catch the mimikatz sample
+			if d.Counts.TP != 57 || d.Exclusive < 3 { // heuristics also catch the mimikatz sample
 				t.Errorf("yara detector: %+v", d)
 			}
 		case eval.DetectorHeuristic:
@@ -115,8 +116,8 @@ func TestEngineOnSmokeCorpus(t *testing.T) {
 		}
 	}
 	// Per-family breakdown is populated from the manifest families.
-	// 12 families since the detection-coverage expansion.
-	if len(rep.ByFamily) != 12 {
+	// 62 families since the full-family YARA batch.
+	if len(rep.ByFamily) != 62 {
 		t.Errorf("families = %+v", rep.ByFamily)
 	}
 }

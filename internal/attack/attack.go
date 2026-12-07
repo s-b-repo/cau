@@ -39,6 +39,9 @@ const (
 	Exfiltration    = "Exfiltration"
 	C2              = "Command and Control"
 	Impact          = "Impact"
+	// ResourceDevelopment is ATT&CK v15's tactic for developing capabilities
+	// before the operation (T1583). The catalog's T1583.* rows need it.
+	ResourceDevelopment = "Resource Development"
 )
 
 var catalog = map[string]Technique{
@@ -65,6 +68,7 @@ var catalog = map[string]Technique{
 	"T1550":     {"T1550", "Use Alternate Authentication Material", []string{DefenseEvasion, LateralMovement}},
 	"T1552":     {"T1552", "Unsecured Credentials", []string{CredAccess}},
 	"T1552.005": {"T1552.005", "Unsecured Credentials: Cloud Instance Metadata API", []string{CredAccess}},
+	"T1018":     {"T1018", "Remote System Discovery", []string{Discovery}},
 	"T1021":     {"T1021", "Remote Services", []string{LateralMovement}},
 	"T1021.003": {"T1021.003", "Remote Services: Distributed Component Object Model", []string{LateralMovement}},
 	"T1552.006": {"T1552.006", "Unsecured Credentials: Group Policy Preferences", []string{CredAccess}},
@@ -86,6 +90,7 @@ var catalog = map[string]Technique{
 	"T1071":     {"T1071", "Application Layer Protocol", []string{C2}},
 	"T1082":     {"T1082", "System Information Discovery", []string{Discovery}},
 	"T1087":     {"T1087", "Account Discovery", []string{Discovery}},
+	"T1087.002": {"T1087.002", "Account Discovery: Domain Account", []string{Discovery}},
 	"T1091":     {"T1091", "Replication Through Removable Media", []string{InitialAccess, LateralMovement}},
 	"T1105":     {"T1105", "Ingress Tool Transfer", []string{C2}},
 	"T1137":     {"T1137", "Office Application Startup", []string{Persistence}},
@@ -123,6 +128,8 @@ var catalog = map[string]Technique{
 	"T1564":     {"T1564", "Hide Artifacts", []string{DefenseEvasion}},
 	"T1561":     {"T1561", "Disk Wipe", []string{Impact}},
 	"T1561.002": {"T1561.002", "Disk Wipe: Disk Structure Wipe", []string{Impact}},
+	"T1583":     {"T1583", "Develop Capabilities", []string{ResourceDevelopment}},
+	"T1583.003": {"T1583.003", "Develop Capabilities: Botnet", []string{ResourceDevelopment}},
 	"T1620":     {"T1620", "Reflective Code Loading", []string{DefenseEvasion}},
 	"T1622":     {"T1622", "Debugger Evasion", []string{DefenseEvasion, Discovery}},
 

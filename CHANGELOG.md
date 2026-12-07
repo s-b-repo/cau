@@ -4,8 +4,26 @@ All notable changes to CAU EDR. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
+
 ### Added
 
+- **The bundled YARA ruleset covers sixty-one families, every one measured.**
+  Fifty new rules, each carrying a labeled synthetic sample in the smoke corpus
+  so per-family recall is measured rather than asserted, and each rule still
+  needs two of its own strings so an incidental mention never convicts: the
+  ransomware set (LockBit, BlackCat/ALPHV, Conti, REvil/Sodinokibi, Ryuk, Hive,
+  Black Basta, DarkSide, Phobos, Stop/Djvu, Magniber), the credential theft set
+  (RedLine, FormBook, Vidar, Mars, Raccoon, Aurora, Oski, LaZagne, Rubeus), the
+  remote-access set (NanoCore, njRAT, DarkComet, Poison Ivy, Gh0st, PlugX,
+  Quasar, Warzone, LimeRAT), the loader and post-exploitation set (SmokeLoader,
+  Emotet, TrickBot, Buer, Bumblebee, CobaltStrike, Meterpreter, Sliver,
+  PowerView, SharpHound), the Linux botnet set (Mirai, Gafgyt, XorDDoS,
+  BillGates, Mozi, Kinsing, Kaiji, Hajime), and the tunnelling tooling (frp,
+  EarthWorm, ligolo-ng). The corpus grows to 75 samples / 62 malware families,
+  recall stays 100%, false positives stay 0%, and the temporal gate still
+  passes — the new families share the later period and generalize forward.
+  T1018, T1087.002 and T1583.003 join the ATT&CK table and the coverage
+  expectation.
 - **Four detection families that were missing, measured through the eval gate.**
   The corpus grew from 18 samples and 8 malware families to 25 samples and 12,
   recall 100% and false positives 0% against the re-recorded baseline, with the
@@ -49,6 +67,26 @@ All notable changes to CAU EDR. The format follows
 
 
 ### Fixed
+
+- **`--respond none` is accepted.** The flag's own help text has always offered
+  three spellings — `stop`, `kill` and `none` — but the validation compared the
+  parsed value against only `""`, `stop` and `kill`, so the one spelling an
+  operator reads from `--help` and types was rejected as a usage error while the
+  two that work (`--respond ''` and `--respond=`) are the two nobody reaches for.
+  A switch that turns confirmation off is one an operator reaches for under
+  pressure, so a hidden alias there is the worst place for one. All four spellings
+  now parse, an invalid action is still rejected, and the help text names the
+  aliases.
+
+- **A file event wakes only the layers a file can affect.** `enqueue` fired
+  `wakeHostLayers` — all four — for any event outside the five drop zones, which
+  includes every startup directory the daemon watches by default. So one file
+  landing in `/etc/cron.d` paid for a full network scan and a canary check a file
+  cannot affect, on top of the process re-read and persistence audit it does. It
+  now wakes process and persistence only. The three callers that keep the broad
+  wake are the ones that mean it: a genuinely new hit joining the evidence, and a
+  watch that overflowed or stopped, where lost events mean nothing can be ruled
+  out.
 
 - **A file that vanishes mid-walk no longer stops the daemon from starting.** The
   selftest's directory walk listed an entry and then failed hard when it could not
