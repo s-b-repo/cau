@@ -1,13 +1,20 @@
 # CAU EDR documentation
 
-CAU EDR ("Certs Are Useless") is an open-source malware detection engine
-written in Go. These pages are the reference; the repository
-[README](../README.md) is the overview.
+CAU EDR ("Certs Are Useless") is an open-source malware detection and endpoint
+response engine written in Go. Start with the **[Complete Public Guide](GUIDE.md)**
+for a single unified handbook covering installation, configuration, setup,
+services, protocols, licensing, and operations — or jump directly to any
+specialized reference below (and the repository [README](../README.md) or
+[GitHub Wiki](../wiki/Home.md)).
 
 | Page | What it covers |
 |---|---|
-| [Installation](installation.md) | requirements, building, installing, release tarballs, where resources are found |
-| [Command-line reference](cli.md) | every command and flag (`scan`, `coverage`, `rules`, `eval`, ...), exit codes, CI recipes |
+| **[Complete Public Guide](GUIDE.md)** | **unified all-in-one handbook**: installation (Linux/macOS/Windows/Android), `/etc/cau/cau.conf`, systemd/launchd/Windows services, anti-tamper baselines, SIEM, PQ-ICMP dashboard/agents, commercial console, MCP, protocols, licensing, troubleshooting |
+| **[Communication protocols](protocols.md)** | **public wire-level protocol specifications**: `PQIC` v1 hybrid PQ envelope, `CAUQ` v1 4-packet QUIC-FEC, raw ICMP/UDP/HTTPS+Cloudflare carriers, Double 8-Digit TOTP zero-trust control plane, `cau-agent/v1`, `cau-audit/v1`, SIEM/Wazuh/ingest, `cau-hybrid-v1` + `cau-selftest/v3`, sidecar, `cau-mcp`, and roadmap boundary |
+| **[Licensing protocol](licensing.md)** | **public license protocol & boundaries**: MIT vs proprietary structural guarantee, offline Ed25519 `cau-console-licence/v1` canonical `SigningBytes()`, `Digest()`, `Verify()`, `licence.Gate`, seat/trial rules, and plan-to-capability matrix |
+| **[Architecture](architecture.md)** | **public system design**: full ecosystem topology, single-read detector pipeline, runtime planes, verdict tiers, threat model, trust boundaries, build-enforced invariants, and repository layout |
+| [Installation](installation.md) | requirements, building, installing, release tarballs, desktop/Android installers, resource discovery |
+| [Command-line reference](cli.md) | every command and flag (`scan`, `defend`, `pq-icmp`, `coverage`, `rules`, `eval`, ...), exit codes, CI recipes |
 | [MCP server](mcp.md) | `cau-mcp`: the engine over the Model Context Protocol, its tools/resources/prompts and the scan-root sandbox |
 | [Network plane](network.md) | Linux packet advisories, socket attribution, capture coverage, firewall response, and cross-host telemetry |
 | [Detectors](detectors.md) | hash signatures, YARA, heuristics, static structure, invisible codepoints, encoded executables, tradecraft (web/net/in-memory shells, LOLBAS/GTFOBins, trusted-SaaS C2, EDR-bypass primitives), the fusion lattice |
@@ -18,7 +25,6 @@ written in Go. These pages are the reference; the repository
 | [Evaluation harness](evaluation.md) | corpora, manifests, baselines, regression policies, the measurements behind every number |
 | [Evasion report](evasion.md) | how fragile the shipped detections are: the bytes that must change for each detector to stop firing, measured per file and per corpus |
 | [Library usage](library.md) | using the engine from Go |
-| [Architecture](architecture.md) | the single-read pipeline, verdict tiers, design rules, repository layout |
 | [Limitations](limitations.md) | what each detector cannot do, the documented false-positive classes |
 | [Contributing](contributing.md) | development environment, tests, the measure-or-don't-ship rule, corpus policy, the regex audit |
 | [Packaging](packaging.md) | the Debian/Kali `.deb`, the Arch PKGBUILD and the RPM spec, the signed apt repository, and the release workflow with its desktop installers |

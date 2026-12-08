@@ -21,6 +21,7 @@ import (
 	"github.com/s-b-repo/cau/internal/provenance"
 	"github.com/s-b-repo/cau/internal/report"
 	"github.com/s-b-repo/cau/internal/sdnotify"
+	"github.com/s-b-repo/cau/internal/targets"
 	"github.com/s-b-repo/cau/internal/trust"
 	"github.com/s-b-repo/cau/internal/watch"
 	"github.com/s-b-repo/cau/scanner"
@@ -161,6 +162,7 @@ const (
 	viewPackage
 	viewSelftest
 	viewBehavior
+	viewExternal
 )
 
 // defendLayer declares one scheduled detection layer so cycle() (--once) and
@@ -255,6 +257,19 @@ type defender struct {
 	kernelBin  string
 
 	roots []string
+	// Dynamic target monitors: mounted external storage, Wine/Proton drop zones,
+	// and installed VM configs/shared folders.
+	watchExternal     bool
+	watchWine         bool
+	watchVMs          bool
+	targetOpts        targets.Options
+	externalPollEvery time.Duration
+	targetMu          sync.Mutex
+	targetWatchMu     sync.Mutex
+	externalTriage    atomic.Bool
+	activeExternal    map[string]targets.ExternalMount
+	activeWineDirs    map[string]bool
+	activeVMDirs      map[string]bool
 	// exclude is what the file layer does not scan and does not respond in. It
 	// comes from cau.conf and nothing else: a way to name it on the command line
 	// would be a way to start the daemon blind from a terminal.
@@ -351,6 +366,12 @@ func (d *defender) ready() *defender {
 	}
 	d.vault = make(chan struct{}, 1)
 	d.sweepEvery = defendSweepEvery
+	if d.externalPollEvery <= 0 {
+		d.externalPollEvery = defendExternalPollEvery
+	}
+	d.activeExternal = map[string]targets.ExternalMount{}
+	d.activeWineDirs = map[string]bool{}
+	d.activeVMDirs = map[string]bool{}
 	d.kernelSeen = map[string]bool{}
 	d.seenOld, d.retries = map[string]bool{}, map[string]int{}
 	d.retryTimers = map[*time.Timer]struct{}{}
@@ -520,7 +541,9 @@ func (d *defender) cycle() []correlate.Incident {
 	// own quiet connection. In the daemon nothing waits — the ingest layer fires
 	// the network layer when it learns something new.
 	d.ingestLayer()
-	parallel.Do(d.processLayer, d.persistenceLayer, d.networkLayer, d.canaryLayer, d.selftestLayer, d.behaviorLayer, d.drainFiles, func() {
+	parallel.Do(d.processLayer, d.persistenceLayer, d.networkLayer, d.canaryLayer, d.selftestLayer, d.behaviorLayer, func() {
+		d.drainFiles(func() { d.syncTargets(nil) })
+	}, func() {
 		if d.packageDue() {
 			d.packageLayer()
 		}
@@ -741,6 +764,16 @@ func (d *defender) run(w *watch.Watcher, interval time.Duration, stop <-chan str
 		d.sweepRoots()
 		d.healWatch(w, status)
 	})
+	if d.watchExternal {
+		loop("external-mounts", d.externalPollEvery, nil, func() {
+			d.syncExternalMounts(w)
+		})
+	}
+	if d.watchWine || d.watchVMs {
+		loop("target-discovery", interval, nil, func() {
+			d.syncDiscoveredTargets(w, false)
+		})
+	}
 	for _, layer := range d.scheduledLayers(interval) {
 		loop(layer.name, layer.every, layer.wake, layer.run)
 	}

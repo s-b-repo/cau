@@ -19,6 +19,8 @@ sudo cau net --respond block --block-ttl 30m                        # drop a con
 sudo cau defend                                                     # every layer at once, defending by default: process, file, network, persistence, kernel, canary, package
 sudo cau defend --report-only                                       # the same, changing nothing: watch here first on a host you do not know
 sudo cau defend --siem 10.0.0.5                                     # free: stream every incident to a SIEM as OCSF, start it once and leave it
+sudo cau pq-icmp deploy --dir /etc/cau/dashboard --mode cloudflare \
+  --hostname dash.example.com --admin alice --admin2 bob --quorum 2 # free: post-quantum encrypted Zero-Trust Management Dashboard (ML-KEM-1024+X25519, Double 8-Digit TOTP)
 sudo cau selftest --record --sign-key priv.hex                      # sign what the agent reads: content, feed, config, binary, and pin the SIEM address
 cau firmware ./bios.rom --implants known.txt                        # UEFI firmware: module inventory, FV integrity, implant blocklist
 cau scan ./dist --format sarif --output cau.sarif --fail-on none    # code scanning
@@ -111,6 +113,7 @@ corroborate each other, and never lowers anything.
 | **Hardware identity** | `cau hwid` | DMI, NIC addresses, TPM PCRs and the entropy source, with `--record` and `--check` against a baseline, and `--redact` for sharing |
 | **Threat intel** | `cau intake` | STIX, MISP, MalwareBazaar, LOLDrivers and TAXII 2.1 with a persisted cursor, recording the provenance of every signature |
 | **SIEM delivery** | `cau scan --format`, `--sink-url`, `--wazuh-url` | fourteen formats, including STIX, ECS, CEF, LEEF, GELF, RFC 5424 syslog and OTLP, delivered over UDP, TCP, TLS or HTTPS. Free, and `cau defend` streams to Wazuh by itself |
+| **PQ Zero-Trust Transport & Dashboard** | `cau pq-icmp` | free MIT hybrid post-quantum (`ML-KEM-1024 + X25519 + AES-256-GCM`) 4-packet QUIC-FEC alert transport over raw ICMP, UDP, or Cloudflare Tunnel HTTPS, with a Zero-Trust Management Dashboard gated by deny-by-default ACLs, Double 8-Digit TOTP (Fail-Anywhere-Restart), and optional 2-admin quorum |
 | **Honesty** | `cau honesty` | one document of what is covered, what was measured and whether the content is intact, with no overall score |
 | **Supply chain** | `cau bundle sbom`, `cau verify-self` | a reproducible CycloneDX SBOM per binary, and signed release manifests. `cau update` refuses an older signed bundle |
 
@@ -153,10 +156,18 @@ failed, 4 usage.
 
 ## Documentation
 
+Start with the **[Complete Public Guide](docs/GUIDE.md)** (also mirrored in the
+[Wiki](wiki/Home.md)) for one unified handbook covering installation,
+configuration, setup, services, protocols, licensing, and troubleshooting.
+
 | | |
 |---|---|
-| [Installation](docs/installation.md) | requirements, build, install, release tarballs, resource discovery |
-| [Command-line reference](docs/cli.md) | every command and flag, exit codes, CI recipes |
+| **[Complete Public Guide](docs/GUIDE.md)** | **all-in-one handbook**: installation (Linux/macOS/Windows/Android), `/etc/cau/cau.conf`, services, anti-tamper, SIEM, PQ-ICMP dashboard/agents, commercial console, MCP, protocols, licensing, troubleshooting |
+| **[Communication protocols](docs/protocols.md)** | **public wire protocol specs**: `PQIC` v1, `CAUQ` v1 QUIC-FEC, ICMP/UDP/HTTPS+Cloudflare carriers, Double 8-Digit TOTP, `cau-agent/v1`, `cau-audit/v1`, SIEM/Wazuh, `cau-hybrid-v1` + `cau-selftest/v3`, sidecar, `cau-mcp` |
+| **[Licensing protocol](docs/licensing.md)** | **public license protocol & boundaries**: MIT vs proprietary split, offline Ed25519 `cau-console-licence/v1` canonical signing/verification, seat & trial rules, plan-to-capability matrix |
+| **[Architecture & Design](docs/architecture.md)** | **public system design**: full ecosystem topology, single-read pipeline, runtime planes, threat model, trust boundaries, build-enforced invariants, repository layout |
+| [Installation](docs/installation.md) | requirements, build, install, release tarballs, desktop/Android installers, resource discovery |
+| [Command-line reference](docs/cli.md) | every command and flag (`scan`, `defend`, `pq-icmp`, ...), exit codes, CI recipes |
 | [MCP server](docs/mcp.md) | `cau-mcp`: the engine over the Model Context Protocol, its tools/resources/prompts and the scan-root sandbox |
 | [Detectors](docs/detectors.md) | how each detector scores, its classes and techniques, and the numbers it was tuned on |
 | [Network plane](docs/network.md) | the network sensor's classes, the blocker's policy and backends, and how telemetry from other hosts is joined |
@@ -166,7 +177,6 @@ failed, 4 usage.
 | [Evaluation harness](docs/evaluation.md) | corpora, baselines, regression gates, every measurement behind the docs |
 | [Evasion report](docs/evasion.md) | how fragile the shipped detections are: the bytes that must change for each detector to stop firing, per file and per corpus |
 | [Library usage](docs/library.md) | using the engine and the fusion lattice from Go |
-| [Architecture](docs/architecture.md) | the single-read pipeline, verdict tiers, design rules, layout |
 | [Packaging](docs/packaging.md) | the maintainer guide: what CI builds on push and tag, the release checklist, the signed apt repository |
 | [Pricing](docs/pricing.md) | what stays free (all detection and all on-host prevention, MIT, unmetered) and what the multi-agent console is paid for, rendered from `pricing.toml` |
 | [CAU Console](../cau-console/README.md) | the proprietary multi-agent console: the fleet pane, central policy distribution, cross-host incident timelines, RBAC, the control queue, the model registry and backup/restore of its own state. Shipped as a sibling repository |

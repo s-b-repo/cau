@@ -193,6 +193,7 @@ func TestFailedAddWatchLeavesCoverageIncomplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Close()
+	w.roots[root] = true
 	_ = w.f.Close() // every InotifyAddWatch below must now fail
 
 	fallbacks := 0

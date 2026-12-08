@@ -148,7 +148,9 @@ LogsDirectory=cau
 UMask=0077
 
 ProtectSystem=strict
-ReadWritePaths=/var/log/cau /var/lib/cau /tmp /var/tmp /dev/shm -/var/www -/srv
+# -/media, -/run/media, and -/mnt allow quarantining confirmed malware from
+# mounted external storage while staying optional if those directories do not exist.
+ReadWritePaths=/var/log/cau /var/lib/cau /tmp /var/tmp /dev/shm -/var/www -/srv -/media -/run/media -/mnt
 ProtectHome=read-only
 NoNewPrivileges=true
 ProtectKernelTunables=true

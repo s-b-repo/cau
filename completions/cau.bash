@@ -31,7 +31,7 @@ verify-self bundle completion version help"
             -*)
                 case "${COMP_WORDS[1]}" in
                     scan)
-                        flags="-dir -file -db -rules -fuzzy-db -signers -feed
+                        flags="-dir -file -external -wine -vms -skip-vm-disks -db -rules -fuzzy-db -signers -feed
 -format -output -pretty -fail-on -jobs -interval -max-in-memory
 -yara-timeout -quarantine -quarantine-store -quarantine-level -quiet
 -follow-symlinks -no-fail-on-scan-error -heuristic-threshold
@@ -118,7 +118,7 @@ verify-self bundle completion version help"
                         flags="-root -format -threshold -all"
                         ;;
                     defend)
-                        flags="-once -interval -watch -no-watch -respond -quarantine -quarantine-store -block-exe -kernel-bin -kernel-events -canary-manifest -package-interval -selftest-interval -selftest-manifest -selftest-pubkey -feed-reload -rules -db -fuzzy-db -feed -format -no-process -no-persistence -no-network -packet-interface -packet-window -no-selftest -netblock -block-ttl -sever -netblock-dry-run -ingest -ingest-max-age -etc-root -wazuh-url -wazuh-user -wazuh-password-env -wazuh-ca -wazuh-insecure -wazuh-timeout -forward-queue -pq-icmp-target -pq-icmp-pubkey -pq-icmp-channels -pq-icmp-transport -config -report-only -siem -persist-root -dpkg-info -pacman-local -proc-root"
+                        flags="-once -interval -watch -no-watch -no-external -no-wine -no-vms -respond -quarantine -quarantine-store -block-exe -kernel-bin -kernel-events -canary-manifest -package-interval -selftest-interval -selftest-manifest -selftest-pubkey -feed-reload -rules -db -fuzzy-db -feed -format -no-process -no-persistence -no-network -packet-interface -packet-window -no-selftest -netblock -block-ttl -sever -netblock-dry-run -ingest -ingest-max-age -etc-root -wazuh-url -wazuh-user -wazuh-password-env -wazuh-ca -wazuh-insecure -wazuh-timeout -forward-queue -pq-icmp-target -pq-icmp-pubkey -pq-icmp-channels -pq-icmp-transport -config -report-only -siem -persist-root -dpkg-info -pacman-local -proc-root"
                         ;;
                     installed)
                         flags="-format -threshold -feed -dpkg-info -pacman-local"

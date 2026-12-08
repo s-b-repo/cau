@@ -44,6 +44,10 @@ type vector struct {
 	technique string
 	detail    string
 	re        *regexp.Regexp
+	// fastMatch optionally matches a non-literal branch (such as a 220+ char
+	// base64 run) in O(N) without forcing a 220-state NFA to run unprefiltered
+	// over megabytes of binary data.
+	fastMatch func(body string) (start, end int, ok bool)
 }
 
 // scriptVectors is the catalog of install-script behaviours, ordered strongest
@@ -114,8 +118,9 @@ var scriptVectors = []vector{
 	},
 	{
 		class: "linuxpkg.script.obfuscated", score: 4, technique: techObfuscated,
-		detail: "contains a long encoded blob or a heavily obfuscated eval chain",
-		re:     regexp.MustCompile("(?:[A-Za-z0-9+/]{220,}={0,2}|(?i)eval\\s+\"?\\$\\([^\\n]{0,40}?(?:rev|tr\\s|sed\\s)[^\\n]{0,200}?\\))"),
+		detail:    "contains a long encoded blob or a heavily obfuscated eval chain",
+		re:        regexp.MustCompile(`(?i)eval\s+"?\$\([^\n]{0,40}?(?:rev|tr\s|sed\s)[^\n]{0,200}?\)`),
+		fastMatch: findLongBase64Blob,
 	},
 	{
 		class: "linuxpkg.script.systemd-persistence", score: 3, technique: techSystemd,
@@ -194,7 +199,7 @@ func matchIntel(feed *intel.Feed, scripts []scriptSource) []Finding {
 // live process scanner) reuse the same curl|bash / reverse-shell / dropper
 // recognisers without duplicating them.
 func ScanText(name, body string) []Finding {
-	return scanScripts([]scriptSource{{name: name, body: body}})
+	return scanScripts([]scriptSource{{name: name, body: body}}, false)
 }
 
 // parallelFrom is the amount of text worth spreading across the CPUs. Below it a
@@ -209,7 +214,7 @@ const parallelFrom = 64 << 10
 //
 // Each vector's result lands in its own slot and they are merged in table order,
 // so a vector finishing early changes nothing about which one wins a class.
-func scanScripts(scripts []scriptSource) []Finding {
+func scanScripts(scripts []scriptSource, serial bool) []Finding {
 	size := 0
 	hits := make([]prefilter.Hits, len(scripts))
 	defer func() {
@@ -222,7 +227,7 @@ func scanScripts(scripts []scriptSource) []Finding {
 		hits[i] = scriptFilter().Scan(s.body)
 	}
 	slots := make([]*Finding, len(scriptVectors))
-	if size >= parallelFrom {
+	if !serial && size >= parallelFrom {
 		parallel.Share(len(scriptVectors), func(i int) { slots[i] = firstMatch(i, scripts, hits) })
 	} else {
 		for i := range scriptVectors {
@@ -251,24 +256,79 @@ var scriptFilter = sync.OnceValue(func() *prefilter.Set {
 	return prefilter.New(exprs)
 })
 
+// base64ByteLookup marks [A-Za-z0-9+/] for O(N) scan of long encoded blobs.
+var base64ByteLookup = func() [256]bool {
+	var t [256]bool
+	for c := byte('A'); c <= 'Z'; c++ {
+		t[c] = true
+	}
+	for c := byte('a'); c <= 'z'; c++ {
+		t[c] = true
+	}
+	for c := byte('0'); c <= '9'; c++ {
+		t[c] = true
+	}
+	t['+'] = true
+	t['/'] = true
+	return t
+}()
+
+// findLongBase64Blob matches `[A-Za-z0-9+/]{220,}={0,2}` in a single linear
+// pass with zero allocations, replacing the unprefilterable 220-state NFA.
+func findLongBase64Blob(body string) (int, int, bool) {
+	const minLen = 220
+	n := len(body)
+	if n < minLen {
+		return 0, 0, false
+	}
+	for i := 0; i <= n-minLen; {
+		if !base64ByteLookup[body[i]] {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < n && base64ByteLookup[body[j]] {
+			j++
+		}
+		if j-i >= minLen {
+			end := j
+			for pad := 0; pad < 2 && end < n && body[end] == '='; pad++ {
+				end++
+			}
+			return i, end, true
+		}
+		i = j + 1
+	}
+	return 0, 0, false
+}
+
 // firstMatch returns vector i's finding in the first script it matches.
 func firstMatch(i int, scripts []scriptSource, hits []prefilter.Hits) *Finding {
 	v := scriptVectors[i]
 	for j, s := range scripts {
-		if !hits[j].May(i) {
-			continue
+		start, end, matched := -1, -1, false
+		if v.fastMatch != nil {
+			if fs, fe, ok := v.fastMatch(s.body); ok {
+				start, end, matched = fs, fe, true
+			}
 		}
-		lo, hi, ok := hits[j].Span(i, s.body)
-		if !ok {
-			continue
+		if hits[j].May(i) {
+			if lo, hi, ok := hits[j].Span(i, s.body); ok {
+				if loc := v.re.FindStringIndex(s.body[lo:hi]); loc != nil {
+					rs, re := lo+loc[0], lo+loc[1]
+					if !matched || rs < start {
+						start, end, matched = rs, re, true
+					}
+				}
+			}
 		}
-		if loc := v.re.FindStringIndex(s.body[lo:hi]); loc != nil {
+		if matched {
 			return &Finding{
 				Class:     v.class,
 				Score:     v.score,
 				Technique: v.technique,
 				Detail:    v.detail,
-				Evidence:  s.name + ": " + excerpt(s.body, lo+loc[0], lo+loc[1]),
+				Evidence:  s.name + ": " + excerpt(s.body, start, end),
 			}
 		}
 	}

@@ -8,8 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 	"sync/atomic"
+
+	"github.com/s-b-repo/cau/internal/parallel"
 )
 
 // SenderOptions configures a MultiChannelSender.
@@ -97,6 +98,9 @@ func NewSender(opts SenderOptions) (*MultiChannelSender, error) {
 // A stripe succeeds as long as at least 3 of its 4 packets transmit cleanly
 // (matching the 1-of-4 loss tolerance of the QUIC-FEC code).
 func (s *MultiChannelSender) SendPayload(ctx context.Context, payload []byte) (sentShards int, err error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	msgID := s.msgSeq.Add(1)
 	var aad [12]byte
 	binary.BigEndian.PutUint64(aad[0:8], s.streamID)
@@ -111,42 +115,45 @@ func (s *MultiChannelSender) SendPayload(ctx context.Context, payload []byte) (s
 		return 0, err
 	}
 
-	// Transmit each 4-packet stripe across multiple ICMP channels in parallel.
-	for stripeStart := 0; stripeStart < len(packets); stripeStart += TotalShards {
-		stripe := packets[stripeStart:min(stripeStart+TotalShards, len(packets))]
-		var wg sync.WaitGroup
-		var okCount atomic.Int32
-		var lastErr error
-		var errMu sync.Mutex
-
-		for i, pkt := range stripe {
-			chIdx := (stripeStart + i) % s.channels
+	workers, window := TotalShards, TotalShards
+	if _, ok := s.transport.(*HTTPSFECTransport); ok {
+		// Keep HTTP workers busy while a slower request finishes in another
+		// stripe. The window bounds how much work can run past a failed stripe.
+		workers = max(TotalShards, s.channels)
+		window = (2 * workers / TotalShards) * TotalShards
+	}
+	for start := 0; start < len(packets); start += window {
+		batch := packets[start:min(start+window, len(packets))]
+		var sequence [2 * MaxChannels]uint16
+		var sendErrors [2 * MaxChannels]error
+		for i, pkt := range batch {
+			chIdx := (start + i) % s.channels
 			pkt.ChannelID = uint16(chIdx)
-			target := s.targets[chIdx%len(s.targets)]
-			icmpID := s.baseID + uint16(chIdx)
-			seq := uint16(s.chanSeq[chIdx].Add(1))
-			wire := pkt.Marshal()
-
-			wg.Add(1)
-			go func(dst string, id, sq uint16, body []byte) {
-				defer wg.Done()
-				if serr := s.transport.SendEcho(ctx, dst, id, sq, body); serr != nil {
-					errMu.Lock()
-					lastErr = serr
-					errMu.Unlock()
-					return
-				}
-				okCount.Add(1)
-			}(target, icmpID, seq, wire)
+			sequence[i] = uint16(s.chanSeq[chIdx].Add(1))
 		}
-		wg.Wait()
-
-		sent := int(okCount.Load())
-		sentShards += sent
-		// QUIC-FEC 3+1 guarantees recovery as long as >= 3 of 4 shards go out.
-		if sent < DataShards {
-			return sentShards, fmt.Errorf("pqicmp: stripe %d transmitted only %d/%d shards: %w",
-				stripeStart/TotalShards, sent, len(stripe), lastErr)
+		parallel.For(len(batch), workers, func(i int) {
+			pkt := batch[i]
+			target := s.targets[int(pkt.ChannelID)%len(s.targets)]
+			sendErrors[i] = s.transport.SendEcho(ctx, target, s.baseID+pkt.ChannelID, sequence[i], pkt.Marshal())
+		})
+		for i := 0; i < len(batch); i += TotalShards {
+			var sent int
+			var lastErr error
+			for _, sendErr := range sendErrors[i : i+TotalShards] {
+				if sendErr == nil {
+					sent++
+				} else {
+					lastErr = sendErr
+				}
+			}
+			sentShards += sent
+			if sent < DataShards && err == nil {
+				err = fmt.Errorf("pqicmp: stripe %d transmitted only %d/%d shards: %w",
+					(start+i)/TotalShards, sent, TotalShards, lastErr)
+			}
+		}
+		if err != nil {
+			return sentShards, err
 		}
 	}
 	return sentShards, nil

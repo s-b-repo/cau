@@ -566,6 +566,23 @@ func (db *SignatureDB) Lookup(hashValue string) (Signature, bool) {
 	return Signature{}, false
 }
 
+// lookupDigests checks the binary keys in order of signature strength.
+func (db *SignatureDB) lookupDigests(d digests) (Signature, bool) {
+	if db == nil {
+		return Signature{}, false
+	}
+	if e, ok := db.sha256Map[d.sha256Raw]; ok {
+		return db.entryToSig("SHA256", d.sha256, e), true
+	}
+	if e, ok := db.sha1Map[d.sha1Raw]; ok {
+		return db.entryToSig("SHA1", d.sha1, e), true
+	}
+	if e, ok := db.md5Map[d.md5Raw]; ok {
+		return db.entryToSig("MD5", d.md5, e), true
+	}
+	return Signature{}, false
+}
+
 // Count returns the number of unique, valid signatures loaded.
 func (db *SignatureDB) Count() int {
 	if db == nil {
@@ -686,7 +703,12 @@ func AddSignature(dbPath, hashType, hashValue, threatName string) error {
 
 // ── Hashing ──────────────────────────────────────────────────────────────────
 
-type digests struct{ md5, sha1, sha256 string }
+type digests struct {
+	md5, sha1, sha256 string
+	md5Raw            [md5.Size]byte
+	sha1Raw           [sha1.Size]byte
+	sha256Raw         [sha256.Size]byte
+}
 
 // hashFile computes MD5, SHA-1, and SHA-256 of a file in a single streaming pass.
 func hashFile(path string) (digests, error) {
@@ -708,10 +730,30 @@ func hashFile(path string) (digests, error) {
 // ready channel and waits for the helper to finish: the last chunk handed
 // over must be hashed by SHA-1 and SHA-256 too, not only by MD5.
 func hashReader(r io.Reader) (digests, error) {
+	return hashReaderMode(r, false)
+}
+
+func hashReaderMode(r io.Reader, serial bool) (digests, error) {
 	hMD5 := md5.New()
 	hSHA1 := sha1.New()
 	hSHA256 := sha256.New()
+	if serial {
+		if _, err := io.Copy(io.MultiWriter(hMD5, hSHA1, hSHA256), r); err != nil {
+			return digests{}, fmt.Errorf("could not hash file: %w", err)
+		}
+	} else if err := hashPipeline(r, hMD5, hSHA1, hSHA256); err != nil {
+		return digests{}, err
+	}
+	var m [md5.Size]byte
+	var s1 [sha1.Size]byte
+	var s2 [sha256.Size]byte
+	hMD5.Sum(m[:0])
+	hSHA1.Sum(s1[:0])
+	hSHA256.Sum(s2[:0])
+	return makeDigests(m, s1, s2), nil
+}
 
+func hashPipeline(r io.Reader, hMD5, hSHA1, hSHA256 hash.Hash) error {
 	ready := make(chan []byte, 1)
 	back := make(chan []byte, 2)
 	back <- make([]byte, 1<<20)
@@ -737,6 +779,16 @@ func hashReader(r io.Reader) (digests, error) {
 			back <- chunk[:cap(chunk)]
 		}
 	}()
+	defer func() {
+		close(ready)
+		<-done
+		// A failure on the last chunk can land after the reader saw EOF.
+		select {
+		case p := <-broke:
+			panic(p) // audit:ok carry the helper panic back to the scanning goroutine
+		default:
+		}
+	}()
 
 	buf := <-back
 	for {
@@ -749,8 +801,6 @@ func hashReader(r io.Reader) (digests, error) {
 		}
 		select {
 		case p := <-broke:
-			close(ready)
-			<-done
 			panic(p) // audit:ok the worker's panic is re-raised here on purpose; the caller's recover turns it into a per-file error
 		default:
 		}
@@ -758,43 +808,51 @@ func hashReader(r io.Reader) (digests, error) {
 			break
 		}
 		if err != nil {
-			close(ready)
-			<-done
-			return digests{}, fmt.Errorf("could not hash file: %w", err)
+			return fmt.Errorf("could not hash file: %w", err)
 		}
 	}
-	// Closing ready lets the helper drain the chunks still queued, hashing
-	// the tail; waiting for it to finish makes every write to the SHA digests
-	// happen-before the sums are read below.
-	close(ready)
-	<-done
-	return digests{hashHex(hMD5), hashHex(hSHA1), hashHex(hSHA256)}, nil
+	return nil
 }
 
 // hashBytes computes the three digests of an in-memory buffer.
 func hashBytes(data []byte) digests {
-	if len(data) < hashInParallelFrom {
-		m, s1, s2 := md5.Sum(data), sha1.Sum(data), sha256.Sum256(data)
-		return digests{hex.EncodeToString(m[:]), hex.EncodeToString(s1[:]), hex.EncodeToString(s2[:])}
+	return hashBytesMode(data, false)
+}
+
+func hashBytesMode(data []byte, serial bool) digests {
+	if serial || len(data) < hashInParallelFrom {
+		return makeDigests(md5.Sum(data), sha1.Sum(data), sha256.Sum256(data))
 	}
 	var m [md5.Size]byte
 	var s1 [sha1.Size]byte
 	var s2 [sha256.Size]byte
-	parallel.Do(
-		func() { m = md5.Sum(data) },
-		func() { s1 = sha1.Sum(data) },
-		func() { s2 = sha256.Sum256(data) },
-	)
-	return digests{hex.EncodeToString(m[:]), hex.EncodeToString(s1[:]), hex.EncodeToString(s2[:])}
+	parallel.Share(3, func(i int) {
+		switch i {
+		case 0:
+			m = md5.Sum(data)
+		case 1:
+			s1 = sha1.Sum(data)
+		case 2:
+			s2 = sha256.Sum256(data)
+		}
+	})
+	return makeDigests(m, s1, s2)
+}
+
+func makeDigests(m [md5.Size]byte, s1 [sha1.Size]byte, s2 [sha256.Size]byte) digests {
+	return digests{
+		md5:       hex.EncodeToString(m[:]),
+		sha1:      hex.EncodeToString(s1[:]),
+		sha256:    hex.EncodeToString(s2[:]),
+		md5Raw:    m,
+		sha1Raw:   s1,
+		sha256Raw: s2,
+	}
 }
 
 // hashInParallelFrom is where three goroutines start to beat three function calls.
 // Nearly every file a scan meets is below it.
 const hashInParallelFrom = 256 << 10
-
-func hashHex(h hash.Hash) string {
-	return hex.EncodeToString(h.Sum(nil))
-}
 
 // ── Compatibility entry points ───────────────────────────────────────────────
 

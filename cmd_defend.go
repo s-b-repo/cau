@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"github.com/s-b-repo/cau/internal/provenance"
 	"github.com/s-b-repo/cau/internal/report"
 	"github.com/s-b-repo/cau/internal/sdnotify"
+	"github.com/s-b-repo/cau/internal/targets"
 	"github.com/s-b-repo/cau/internal/trust"
 	"github.com/s-b-repo/cau/internal/watch"
 )
@@ -108,8 +110,12 @@ Flags:
   --once                run one cycle over the watch roots and exit
   --interval <d>        how often the process, persistence and canary layers
                         re-read the host, besides on a change (default 30s)
-  --watch <dir>         watch this tree; repeatable (default: high-risk locations)
+  --watch <dir>         watch this tree; repeatable (default: high-risk locations,
+                        mounted external storage, Wine/Proton drop zones, and VM configs/shares)
   --no-watch            do not watch files in real time
+  --no-external         do not auto-discover or watch mounted external/removable storage
+  --no-wine             do not auto-discover or watch Wine/Proton prefix drop zones
+  --no-vms              do not auto-discover or watch installed VM configs and shared folders
   --respond <action>    stop, kill or none for confirmed processes. An empty
                         value also means none: --respond '', --respond none and
                         --respond= are the same switch (default stop: frozen,
@@ -213,6 +219,9 @@ type defendFlags struct {
 	once               bool
 	interval           time.Duration
 	noWatch            bool
+	noExternal         bool
+	noWine             bool
+	noVMs              bool
 	respond            string
 	quarantineFlag     bool
 	reportOnly         bool
@@ -277,6 +286,9 @@ func parseDefendFlags(args []string, stderr io.Writer) (*defendFlags, error) {
 	fs.BoolVar(&f.once, "once", false, "run one cycle and exit")
 	fs.DurationVar(&f.interval, "interval", 30*time.Second, "cycle period")
 	fs.BoolVar(&f.noWatch, "no-watch", false, "do not watch files in real time")
+	fs.BoolVar(&f.noExternal, "no-external", false, "do not auto-discover or watch mounted external/removable storage")
+	fs.BoolVar(&f.noWine, "no-wine", false, "do not auto-discover or watch Wine/Proton prefix drop zones")
+	fs.BoolVar(&f.noVMs, "no-vms", false, "do not auto-discover or watch installed VM configs and shared folders")
 	fs.StringVar(&f.respond, "respond", string(procscan.ActionStop), "act on confirmed processes: stop, kill or none")
 	fs.BoolVar(&f.quarantineFlag, "quarantine", true, "move confirmed files into the vault")
 	fs.BoolVar(&f.reportOnly, "report-only", false, "change nothing: alert and forward, but never stop, quarantine or block")
@@ -362,7 +374,12 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 		return report.ExitUsage
 	}
 
-	status := func(format string, a ...interface{}) { fmt.Fprintf(stderr, format+"\n", a...) }
+	var statusMu sync.Mutex
+	status := func(format string, a ...interface{}) {
+		statusMu.Lock()
+		defer statusMu.Unlock()
+		fmt.Fprintf(stderr, format+"\n", a...)
+	}
 	desktopHost := (runtime.GOOS == "windows" || runtime.GOOS == "darwin") && f.procRoot == "/proc"
 	androidHost := runtime.GOOS == "android" && f.procRoot == "/proc"
 	if desktopHost {
@@ -519,6 +536,14 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 		case <-snapshotContext.Done():
 		}
 	}()
+	defaultScope := len(f.watchDirs) == 0
+	watchExternal := !f.noWatch && ((!f.noExternal && defaultScope) || (f.given["no-external"] && !f.noExternal))
+	watchWine := !f.noWatch && ((!f.noWine && defaultScope) || (f.given["no-wine"] && !f.noWine))
+	watchVMs := !f.noWatch && ((!f.noVMs && defaultScope) || (f.given["no-vms"] && !f.noVMs))
+	targetRoot := f.hostRoot
+	if targetRoot == "/" && f.persistRoot != "" && f.persistRoot != "/" {
+		targetRoot = f.persistRoot
+	}
 	d := &defender{
 		engine: engine, procRoot: f.procRoot, persistRoot: f.persistRoot, hostRoot: f.hostRoot,
 		provenance: provenance.NewOwnerOnly(f.hostRoot),
@@ -532,6 +557,8 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 		action: action, quarantine: f.quarantineFlag, store: f.store, blockExe: f.blockExe, kernelBin: f.kernelBin,
 		network: !f.noNetwork, etcRoot: f.etcRoot,
 		roots: roots, exclude: effective, json: f.format == "json", out: stdout, warn: status,
+		watchExternal: watchExternal, watchWine: watchWine, watchVMs: watchVMs,
+		targetOpts: targets.Options{HostRoot: targetRoot},
 	}
 	if len(f.ingestPaths) > 0 {
 		d.ingestPaths = []string(f.ingestPaths)
@@ -711,6 +738,7 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 		ingestState = strings.Join(d.ingestPaths, ", ")
 	}
 	status("[*] network layer %s; external telemetry %s", netState, ingestState)
+	status("[*] target monitors: external=%v wine=%v vms=%v", d.watchExternal, d.watchWine, d.watchVMs)
 	stance := "DEFENDING"
 	if f.reportOnly {
 		stance = "REPORT-ONLY (changing nothing)"

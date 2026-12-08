@@ -6,15 +6,21 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/s-b-repo/cau/internal/targets"
 	"github.com/s-b-repo/cau/scanner/linuxpkg"
 )
 
-const maxWinePrefixesPerUser = 32
+const (
+	techWinService = "T1543.003" // Create or Modify System Process: Windows Service
+	techAppInit    = "T1546.010" // Event Triggered Execution: AppInit DLLs
+	techDLLHijack  = "T1574"     // Hijack Execution Flow
+)
 
 var (
-	wineDropzoneRe = regexp.MustCompile(`(?i)(?:^|[\s"'])(?:z:\\+(?:tmp|var\\+tmp|dev\\+shm|run\\+shm)\\+|/(?:tmp|var/tmp|dev/shm|run/shm)/|[a-z]:\\+users\\+[^\\]+\\+appdata\\+local\\+temp\\+|[a-z]:\\+windows\\+temp\\+)`)
-	wineLOLBinRe   = regexp.MustCompile(`(?i)\b(?:powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?\s+/c|mshta(?:\.exe)?|wscript(?:\.exe)?|cscript(?:\.exe)?|rundll32(?:\.exe)?|regsvr32(?:\.exe)?|certutil(?:\.exe)?|bitsadmin(?:\.exe)?|msiexec(?:\.exe)?)\b`)
-	wineBenignRun  = regexp.MustCompile(`(?i)\b(?:winemenubuilder|wineboot|services|plugplay|winedevice|explorer)\.exe\b`)
+	wineDropzoneRe   = regexp.MustCompile(`(?i)(?:^|[\s"'])(?:z:\\+(?:tmp|var\\+tmp|dev\\+shm|run\\+shm)\\+|/(?:tmp|var/tmp|dev/shm|run/shm)/|[a-z]:\\+users\\+[^\\]+\\+appdata\\+local\\+temp\\+|[a-z]:\\+windows\\+temp\\+)`)
+	wineLOLBinRe     = regexp.MustCompile(`(?i)\b(?:powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?\s+/c|mshta(?:\.exe)?|wscript(?:\.exe)?|cscript(?:\.exe)?|rundll32(?:\.exe)?|regsvr32(?:\.exe)?|certutil(?:\.exe)?|bitsadmin(?:\.exe)?|msiexec(?:\.exe)?)\b`)
+	wineBenignRun    = regexp.MustCompile(`(?i)\b(?:winemenubuilder|wineboot|services|plugplay|winedevice|explorer)\.exe\b`)
+	wineBenignSvcImg = regexp.MustCompile(`(?i)^(?:c:\\+windows\\+system32\\+|system32\\+|\\+systemroot\\+system32\\+)(?:svchost|services|spoolsv|rpcss|plugplay|winedevice|winebus|winehid|mountmgr|nsiproxy|ndis|http|winmgmt|taskhost|lsass|wininit|csrss)\.exe\b`)
 )
 
 var wineStartupExts = map[string]bool{
@@ -23,48 +29,54 @@ var wineStartupExts = map[string]bool{
 	".lnk": true, ".scr": true, ".msi": true, ".com": true, ".pif": true,
 }
 
-// checkWine audits Wine and Proton prefixes for Windows-style persistence
-// (registry Run/RunOnce/Winlogon/IFEO keys in user.reg/system.reg and Windows
-// Startup folder items). Windows malware running under Wine on Linux uses the
-// same registry and Startup autoruns that Wine replays on prefix boot.
+// checkWine audits Wine, Proton, Bottles, Lutris, Heroic, PlayOnLinux, and
+// CrossOver prefixes for Windows-style persistence (registry Run/RunOnce/
+// Winlogon/IFEO/Services/AppInit_DLLs/DllOverrides in user.reg/system.reg and
+// Windows Startup folder items). Windows malware running under Wine on Linux
+// uses the same registry and Startup autoruns that Wine replays on prefix boot.
 func (a *audit) checkWine(accounts []account) {
+	homes := make([]string, 0, len(accounts))
 	for _, u := range accounts {
-		prefixes := a.discoverWinePrefixes(u.home)
-		for _, pref := range prefixes {
-			a.auditWineRegistry(filepath.Join(pref, "user.reg"))
-			a.auditWineRegistry(filepath.Join(pref, "system.reg"))
-			a.auditWineStartup(pref)
-		}
+		homes = append(homes, u.home)
+	}
+	prefixes := targets.DiscoverWinePrefixes(targets.Options{
+		HostRoot: a.root,
+		HomeDirs: homes,
+	})
+	for _, pfx := range prefixes {
+		pref := pfx.RelPath
+		a.auditWineRegistry(pref, filepath.Join(pref, "user.reg"))
+		a.auditWineRegistry(pref, filepath.Join(pref, "system.reg"))
+		a.auditWineStartup(pref)
 	}
 }
 
-func (a *audit) discoverWinePrefixes(home string) []string {
-	var out []string
-	defaultPref := filepath.Join(home, ".wine")
-	if fi, err := os.Lstat(filepath.Join(a.root, defaultPref)); err == nil && fi.IsDir() {
-		out = append(out, defaultPref)
-	}
-	prefixesRoot := filepath.Join(home, ".local/share/wineprefixes")
-	entries, err := os.ReadDir(filepath.Join(a.root, prefixesRoot))
-	if err != nil {
-		return out
-	}
-	for _, e := range entries {
-		if len(out) >= maxWinePrefixesPerUser {
-			break
-		}
-		if e.IsDir() && e.Type()&os.ModeSymlink == 0 {
-			out = append(out, filepath.Join(prefixesRoot, e.Name()))
-		}
-	}
-	return out
-}
-
-func (a *audit) auditWineRegistry(rel string) {
+func (a *audit) auditWineRegistry(pref, rel string) {
 	lines := a.read(rel)
 	if len(lines) == 0 {
 		return
 	}
+	absPrefix := filepath.Join(a.root, pref)
+	resolveExec := func(val string) string {
+		tok := firstCommandToken(val)
+		if tok == "" {
+			return ""
+		}
+		resolved := targets.ResolveWinePath(tok, absPrefix)
+		if resolved == "" {
+			return ""
+		}
+		// Convert fixture paths rooted under a.root back to virtual host paths
+		// so correlate.Linkable and defend file scanning agree.
+		if a.root != "/" && a.root != "" {
+			cleanRoot := filepath.Clean(a.root)
+			if strings.HasPrefix(resolved, cleanRoot+string(filepath.Separator)) {
+				return "/" + strings.TrimPrefix(filepath.ToSlash(strings.TrimPrefix(resolved, cleanRoot)), "/")
+			}
+		}
+		return resolved
+	}
+
 	section := ""
 	for i, raw := range lines {
 		line := strings.TrimSpace(raw)
@@ -101,14 +113,15 @@ func (a *audit) auditWineRegistry(rel string) {
 			}
 			a.add(Finding{
 				Class: "persist.wine.registry-autorun", Score: score, Technique: techWinRun,
-				Path: rel, Line: lineNum, Detail: detail,
+				Path: rel, Line: lineNum, Executable: resolveExec(val),
+				Detail:   detail,
 				Evidence: keyName + "=" + val,
 			})
 
 		case isWineIFEOSection(section) && strings.EqualFold(keyName, "debugger"):
 			a.add(Finding{
 				Class: "persist.wine.ifeo-debugger", Score: 8, Technique: techUdev,
-				Path: rel, Line: lineNum,
+				Path: rel, Line: lineNum, Executable: resolveExec(val),
 				Detail:   "Wine Image File Execution Options Debugger hijacks program execution",
 				Evidence: section + " -> " + val,
 			})
@@ -118,12 +131,63 @@ func (a *audit) auditWineRegistry(rel string) {
 			if lowerVal == "explorer.exe" || lowerVal == "userinit.exe" || lowerVal == "userinit.exe," {
 				continue
 			}
+			execPath := ""
+			for _, part := range strings.Split(val, ",") {
+				p := strings.TrimSpace(part)
+				if p == "" || strings.EqualFold(p, "explorer.exe") || strings.EqualFold(p, "userinit.exe") {
+					continue
+				}
+				if resolved := resolveExec(p); resolved != "" {
+					execPath = resolved
+					break
+				}
+			}
 			a.add(Finding{
 				Class: "persist.wine.winlogon-hijack", Score: 8, Technique: techWinRun,
-				Path: rel, Line: lineNum,
+				Path: rel, Line: lineNum, Executable: execPath,
 				Detail:   "Wine Winlogon Shell/Userinit registry value was altered for persistence",
 				Evidence: keyName + "=" + val,
 			})
+
+		case isWineServiceSection(section) && strings.EqualFold(keyName, "imagepath"):
+			if wineBenignSvcImg.MatchString(val) || !isHostileWineValue(val) {
+				continue
+			}
+			a.add(Finding{
+				Class: "persist.wine.service-autorun", Score: 9, Technique: techWinService,
+				Path: rel, Line: lineNum, Executable: resolveExec(val),
+				Detail:   "Wine Windows service ImagePath launches a LOLBin or dropzone payload",
+				Evidence: section + " -> " + val,
+			})
+
+		case isWineWindowsSection(section) && strings.EqualFold(keyName, "appinit_dlls"):
+			trimmed := strings.TrimSpace(val)
+			if trimmed == "" {
+				continue
+			}
+			a.add(Finding{
+				Class: "persist.wine.appinit-dlls", Score: 8, Technique: techAppInit,
+				Path: rel, Line: lineNum, Executable: resolveExec(trimmed),
+				Detail:   "Wine AppInit_DLLs injects a DLL into every Windows GUI process in the prefix",
+				Evidence: keyName + "=" + trimmed,
+			})
+
+		case isWineDllOverridesSection(section):
+			// Legitimate prefixes override DLLs by mode ("native,builtin") using
+			// bare names (e.g. "d3d11"="native,builtin"). Flag explicit dropzone
+			// or hidden DLL paths configured in DllOverrides.
+			if isDropzoneWineOverride(keyName) || isDropzoneWineOverride(val) {
+				execPath := resolveExec(keyName)
+				if execPath == "" {
+					execPath = resolveExec(val)
+				}
+				a.add(Finding{
+					Class: "persist.wine.dll-override", Score: 8, Technique: techDLLHijack,
+					Path: rel, Line: lineNum, Executable: execPath,
+					Detail:   "Wine DllOverrides redirects a library to a world-writable or hidden path",
+					Evidence: keyName + "=" + val,
+				})
+			}
 		}
 	}
 }
@@ -187,6 +251,56 @@ func isWineIFEOSection(sec string) bool {
 
 func isWineWinlogonSection(sec string) bool {
 	return sec == `software\microsoft\windows nt\currentversion\winlogon`
+}
+
+func isWineServiceSection(sec string) bool {
+	const prefix = `system\currentcontrolset\services\`
+	if !strings.HasPrefix(sec, prefix) {
+		return false
+	}
+	rest := sec[len(prefix):]
+	return rest != "" && !strings.Contains(rest, `\`)
+}
+
+func isWineWindowsSection(sec string) bool {
+	return sec == `software\microsoft\windows nt\currentversion\windows` ||
+		sec == `software\wow6432node\microsoft\windows nt\currentversion\windows`
+}
+
+func isWineDllOverridesSection(sec string) bool {
+	return sec == `software\wine\dlloverrides` || strings.HasPrefix(sec, `software\wine\appdefaults\`) && strings.HasSuffix(sec, `\dlloverrides`)
+}
+
+func isDropzoneWineOverride(s string) bool {
+	if s == "" {
+		return false
+	}
+	if wineDropzoneRe.MatchString(" " + s) {
+		return true
+	}
+	norm := strings.ToLower(strings.ReplaceAll(s, `\`, `/`))
+	for _, bad := range []string{"/tmp/", "/var/tmp/", "/dev/shm/", "/run/shm/", "z:/tmp/", "z:/var/tmp/", "z:/dev/shm/"} {
+		if strings.Contains(norm, bad) {
+			return true
+		}
+	}
+	return false
+}
+
+func firstCommandToken(val string) string {
+	s := strings.TrimSpace(val)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, `"`) {
+		if end := strings.IndexByte(s[1:], '"'); end > 0 {
+			return s[1 : 1+end]
+		}
+	}
+	if fields := strings.Fields(s); len(fields) > 0 {
+		return strings.Trim(fields[0], `"'`)
+	}
+	return ""
 }
 
 func parseWineRegValue(line string) (name, val string, ok bool) {

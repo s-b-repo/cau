@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	iofs "io/fs"
 	"net/url"
 	"os"
 	"os/signal"
@@ -20,6 +21,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -31,6 +33,7 @@ import (
 	"github.com/s-b-repo/cau/internal/release"
 	"github.com/s-b-repo/cau/internal/report"
 	"github.com/s-b-repo/cau/internal/sdnotify"
+	"github.com/s-b-repo/cau/internal/targets"
 	"github.com/s-b-repo/cau/scanner"
 	"github.com/s-b-repo/cau/scanner/archive"
 	"github.com/s-b-repo/cau/scanner/chm"
@@ -123,6 +126,7 @@ Scan examples:
   cau scan ./build --format json --fail-on heuristic
   cau scan ./dist --format ocsf --output findings.json   # OCSF Detection Findings
   cau scan --dir /mnt/usb --quarantine                    # detect AND prevent in one pass
+  cau scan --external --wine --vms                        # auto-discover USB/external drives, Wine/Proton prefixes, and VMs
   cau scan --dir / --interval 1h --quiet                  # run as a background daemon (systemd: packaging/)
   cau scan --dir / --jobs 16 --no-heuristics --no-static --quiet
 
@@ -239,6 +243,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 type scanFlags struct {
 	file, dir           string
+	external            bool
+	wine                bool
+	vms                 bool
+	skipVMDisks         bool
 	db, rules           string
 	noYara, noHeur      bool
 	noStatic, noFuzzy   bool
@@ -311,6 +319,10 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	fs.StringVar(&f.file, "file", "", "a single file to scan (positional paths are accepted too)")
 	fs.StringVar(&f.dir, "dir", "", "a directory to scan recursively")
+	fs.BoolVar(&f.external, "external", false, "auto-discover and scan mounted external/removable storage volumes (USB, SD, optical, /media, /run/media, /mnt)")
+	fs.BoolVar(&f.wine, "wine", false, "auto-discover and scan installed Wine, Proton, Bottles, Lutris, Heroic, PlayOnLinux and CrossOver prefixes")
+	fs.BoolVar(&f.vms, "vms", false, "auto-discover and scan installed VM configs and shared folders (VirtualBox, libvirt/QEMU/KVM, VMware), skipping large virtual disk blobs")
+	fs.BoolVar(&f.skipVMDisks, "skip-vm-disks", false, "skip large virtual-machine disk/memory image blobs (.vdi, .vmdk, .qcow2, .vhd, .vhdx, .vmem, .raw/.img) during directory scans (implied by --vms)")
 	fs.StringVar(&f.db, "db", "", "signature database (default: auto-discovered, see 'cau help')")
 	fs.StringVar(&f.rules, "rules", "", "YARA rule file or directory (default: auto-discovered)")
 	fs.BoolVar(&f.noYara, "no-yara", false, "disable YARA scanning")
@@ -383,18 +395,22 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 		return report.ExitUsage
 	}
 
-	var targets []string
+	var scanTargets []string
 	if f.file != "" {
-		targets = append(targets, f.file)
+		scanTargets = append(scanTargets, f.file)
 	}
 	if f.dir != "" {
-		targets = append(targets, f.dir)
+		scanTargets = append(scanTargets, f.dir)
 	}
-	targets = append(targets, fs.Args()...)
-	if len(targets) == 0 {
-		fmt.Fprintln(stderr, "[ERROR] nothing to scan: give --file, --dir or a path")
+	scanTargets = append(scanTargets, fs.Args()...)
+	autoDiscover := f.external || f.wine || f.vms
+	if len(scanTargets) == 0 && !autoDiscover {
+		fmt.Fprintln(stderr, "[ERROR] nothing to scan: give --file, --dir, --external, --wine, --vms or a path")
 		fs.Usage()
 		return report.ExitUsage
+	}
+	if f.vms {
+		f.skipVMDisks = true
 	}
 
 	level, err := report.ParseFailOn(f.failOn)
@@ -465,7 +481,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 		report.WithTradecraftThreshold(f.tradecraftThreshold),
 		report.WithIndent(f.pretty),
 	}
-	if f.dir != "" && len(targets) == 1 {
+	if f.dir != "" && len(scanTargets) == 1 && !autoDiscover {
 		opts = append(opts, report.WithRoot(f.dir))
 	}
 	reporter, err := report.NewReporter(f.format, opts...)
@@ -710,11 +726,51 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 		FollowSymlinks:      f.followSymlinks,
 	}
 
+	var skippedVMDisks atomic.Int64
+	if f.skipVMDisks {
+		engine.SkipFile = func(path string, d iofs.DirEntry) bool {
+			if !targets.IsVMDiskImageExt(path) && !isRawDiskExt(path) {
+				return false
+			}
+			fi, err := d.Info()
+			if err != nil { // audit:ok fail open: let ScanFile report any stat/open error instead of silently skipping
+				return false
+			}
+			if targets.IsLargeVMDiskBlob(path, fi.Size()) {
+				skippedVMDisks.Add(1)
+				return true
+			}
+			return false
+		}
+	}
+
 	// scanOnce runs every target through the engine once and returns the report
 	// Input (with prevention applied). It is the unit the daemon loop repeats.
 	scanOnce := func() report.Input {
 		start := time.Now()
 		in := report.Input{}
+		skippedVMDisks.Store(0)
+
+		runTargets := append([]string(nil), scanTargets...)
+		if autoDiscover {
+			discovered := resolveScanTargets(f, status)
+			seenTarget := make(map[string]bool, len(runTargets)+len(discovered))
+			for _, t := range runTargets {
+				seenTarget[filepath.Clean(t)] = true
+			}
+			for _, t := range discovered {
+				clean := filepath.Clean(t)
+				if !seenTarget[clean] {
+					seenTarget[clean] = true
+					runTargets = append(runTargets, clean)
+				}
+			}
+			if len(runTargets) == 0 {
+				in.Elapsed = time.Since(start)
+				return in
+			}
+		}
+
 		// One collector for the whole run, whichever shape the targets take: a
 		// stream for a directory, one row for each file the caller named.
 		//
@@ -736,7 +792,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 			in.Provenance = map[string]provenance.Provenance{}
 		}
 		defer collect.report(status)
-		for _, target := range targets {
+		for _, target := range runTargets {
 			info, err := os.Stat(target)
 			if err != nil {
 				collect.addNamed(scanner.ScanResult{FilePath: target, Verdict: scanner.VerdictError, Error: err}, nil)
@@ -756,6 +812,9 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 			r, h := engine.ScanFile(target)
 			collect.addNamed(r, h)
 			continue
+		}
+		if skipped := skippedVMDisks.Load(); skipped > 0 {
+			status("[*] Skipped %d large virtual disk image(s) to stay within CPU/memory limits", skipped)
 		}
 		in.Elapsed = time.Since(start)
 

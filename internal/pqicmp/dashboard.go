@@ -3,6 +3,8 @@ package pqicmp
 import (
 	"bufio"
 	"bytes"
+	"cmp"
+	"container/heap"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -18,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,6 +38,8 @@ const (
 	fecSchemeName    = "quic-3+1-xor"
 	maxCommands      = 1000
 	maxAgents        = 4096
+	alertQueueSize   = 8
+	maxAlertWorkers  = 4
 )
 
 // DashboardOptions configures a quantum-encrypted multi-channel ICMP &
@@ -160,6 +165,7 @@ type Dashboard struct {
 
 	mu            sync.RWMutex
 	alerts        []AlertRecord
+	alertNext     int // next slot in the alert ring
 	sessions      map[string]*readSession
 	agents        map[string]*RemoteAgent
 	commands      []*SeriousCommand
@@ -230,6 +236,22 @@ func NewDashboard(opts DashboardOptions) (*Dashboard, error) {
 	return d, nil
 }
 
+// alertHistory retains the newest IDs when concurrent relay attempts append
+// to the log in a different order than the alerts were received.
+type alertHistory []AlertRecord
+
+func (h alertHistory) Len() int           { return len(h) }
+func (h alertHistory) Less(i, j int) bool { return h[i].ID < h[j].ID }
+func (h alertHistory) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *alertHistory) Push(v any)        { *h = append(*h, v.(AlertRecord)) }
+func (h *alertHistory) Pop() any {
+	last := len(*h) - 1
+	rec := (*h)[last]
+	(*h)[last] = AlertRecord{}
+	*h = (*h)[:last]
+	return rec
+}
+
 func (d *Dashboard) loadExistingAlerts() {
 	f, err := os.Open(d.logPath)
 	if err != nil {
@@ -237,81 +259,171 @@ func (d *Dashboard) loadExistingAlerts() {
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64<<10), 2<<20)
+	// Quoting a plaintext string as JSON can expand each byte to six bytes.
+	sc.Buffer(make([]byte, 64<<10), 6*maxEnvelopeBytes+4096)
+	recent := alertHistory(d.alerts)
 	var maxID uint64
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
 		var rec AlertRecord
-		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+		if err := json.Unmarshal(sc.Bytes(), &rec); err != nil { // audit:ok keep valid log records after a malformed line
 			continue
 		}
-		if rec.ID > maxID {
-			maxID = rec.ID
-		}
-		if len(d.alerts) >= d.maxAlerts {
-			d.alerts = append(d.alerts[1:], rec)
-		} else {
-			d.alerts = append(d.alerts, rec)
+		maxID = max(maxID, rec.ID)
+		if len(recent) < d.maxAlerts {
+			heap.Push(&recent, rec)
+		} else if rec.ID > recent[0].ID {
+			recent[0] = rec
+			heap.Fix(&recent, 0)
 		}
 	}
 	_ = sc.Err() // audit:ok best-effort reload of existing alert log; keep parsed prefix on truncated tail
+	slices.SortFunc(recent, func(a, b AlertRecord) int { return cmp.Compare(a.ID, b.ID) })
+	d.alerts = recent
+	d.alertNext = len(recent) % d.maxAlerts
 	d.nextID.Store(maxID)
 }
 
-// ServeICMP loops reading multi-channel ICMP Echo frames until ctx is cancelled.
+type alertEnvelope struct {
+	source    string
+	streamID  uint64
+	messageID uint32
+	sealed    []byte
+	recovered bool
+}
+
+type storedAlert struct {
+	record AlertRecord
+	slot   int
+}
+
+// ServeICMP reassembles frames on the receiver and gives complete envelopes to
+// bounded workers so decryption and disk writes can overlap packet reads.
 func (d *Dashboard) ServeICMP(ctx context.Context) error {
 	if d.transport == nil {
 		return errors.New("pqicmp: dashboard has no ICMP transport configured")
 	}
-	for {
+	envelopes := make(chan alertEnvelope, alertQueueSize)
+	var workers, relayWorker sync.WaitGroup
+	var relay chan storedAlert
+	if d.relay != nil {
+		relay = make(chan storedAlert, alertQueueSize)
+		relayWorker.Add(1)
+		go func() {
+			defer relayWorker.Done()
+			for alert := range relay {
+				d.relayAlert(ctx, alert)
+			}
+		}()
+	}
+	for range min(runtime.GOMAXPROCS(0), maxAlertWorkers) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for envelope := range envelopes {
+				rec, err := d.openAlertEnvelope(envelope, "pq-icmp")
+				if err != nil { // audit:ok openAlertEnvelope counts rejected envelopes through openAlert
+					continue
+				}
+				alert := d.storeAlert(rec, relay == nil)
+				if relay != nil {
+					select {
+					case relay <- alert:
+					case <-ctx.Done():
+						// Finish the local log even if the relay was interrupted.
+						d.relayErrors.Add(1)
+						d.logAlert(alert.record)
+					}
+				}
+			}
+		}()
+	}
+	defer func() {
+		close(envelopes)
+		workers.Wait()
+		if relay != nil {
+			close(relay)
+			relayWorker.Wait()
+		}
+	}()
+	retry := time.NewTimer(50 * time.Millisecond)
+	retry.Stop()
+	defer retry.Stop()
+	for ctx.Err() == nil {
 		from, _, _, payload, err := d.transport.RecvEcho(ctx)
 		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) || errors.Is(err, context.Canceled) {
 				return nil
+			}
+			retry.Reset(50 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-retry.C:
 			}
 			continue
 		}
-		d.ingestShardPayload(ctx, from, "pq-icmp", payload)
+		if envelope, ok := d.reassembleAlert(from, payload); ok {
+			select {
+			case envelopes <- envelope:
+			case <-ctx.Done():
+				return nil
+			}
+		}
 	}
+	return nil
 }
 
-func (d *Dashboard) ingestShardPayload(ctx context.Context, source, transport string, payload []byte) (delivered bool) {
-	streamID, msgID, sealed, recovered, complete, perr := d.reasm.FeedRaw(payload)
-	if perr != nil || !complete {
-		return false
-	}
-	var aad [12]byte
-	binary.BigEndian.PutUint64(aad[0:8], streamID)
-	binary.BigEndian.PutUint32(aad[8:12], msgID)
+func (d *Dashboard) reassembleAlert(source string, payload []byte) (alertEnvelope, bool) {
+	streamID, msgID, sealed, recovered, complete, err := d.reasm.FeedRaw(payload)
+	return alertEnvelope{source, streamID, msgID, sealed, recovered}, err == nil && complete
+}
 
-	plain, oerr := Open(d.priv, d.verifySender, aad[:], sealed)
-	if oerr != nil {
+func (d *Dashboard) openAlert(aad, sealed []byte) ([]byte, error) {
+	plain, err := Open(d.priv, d.verifySender, aad, sealed)
+	if err != nil {
 		d.decryptErrors.Add(1)
+	}
+	return plain, err
+}
+
+func (d *Dashboard) openAlertEnvelope(envelope alertEnvelope, transport string) (AlertRecord, error) {
+	var aad [12]byte
+	binary.BigEndian.PutUint64(aad[0:8], envelope.streamID)
+	binary.BigEndian.PutUint32(aad[8:12], envelope.messageID)
+	plain, err := d.openAlert(aad[:], envelope.sealed)
+	if err != nil {
+		return AlertRecord{}, err
+	}
+	return newAlert(envelope.source, transport, formatStreamID(envelope.streamID), envelope.messageID, envelope.recovered, plain), nil
+}
+
+func (d *Dashboard) ingestShardPayload(ctx context.Context, source, transport string, payload []byte) bool {
+	envelope, complete := d.reassembleAlert(source, payload)
+	if !complete {
 		return false
 	}
-	d.recordAndRelay(ctx, source, transport, formatStreamID(streamID), msgID, recovered, plain)
+	rec, err := d.openAlertEnvelope(envelope, transport)
+	if err != nil { // audit:ok delivered=false is the shard API's rejection result, and openAlert counts the error
+		return false
+	}
+	d.recordAndRelay(ctx, rec)
 	return true
 }
 
 // IngestPQEnvelope decrypts a single hybrid post-quantum envelope (e.g. from
 // POST /api/v1/alerts/pq), records it, and relays it if configured.
 func (d *Dashboard) IngestPQEnvelope(ctx context.Context, source string, aad, sealed []byte) (AlertRecord, error) {
-	plain, err := Open(d.priv, d.verifySender, aad, sealed)
+	plain, err := d.openAlert(aad, sealed)
 	if err != nil {
-		d.decryptErrors.Add(1)
 		return AlertRecord{}, err
 	}
-	rec := d.recordAndRelay(ctx, source, "pq-http", "", 0, false, plain)
-	return rec, nil
+	return d.recordAndRelay(ctx, newAlert(source, "pq-http", "", 0, false, plain)), nil
 }
 
-func (d *Dashboard) recordAndRelay(ctx context.Context, source, transport, streamID string, msgID uint32, recovered bool, plain []byte) AlertRecord {
+func newAlert(source, transport, streamID string, msgID uint32, recovered bool, plain []byte) AlertRecord {
 	var raw json.RawMessage
 	if json.Valid(plain) {
-		raw = append(json.RawMessage(nil), plain...)
+		raw = json.RawMessage(plain)
 	} else {
 		quoted, err := json.Marshal(string(plain))
 		if err != nil {
@@ -321,21 +433,7 @@ func (d *Dashboard) recordAndRelay(ctx context.Context, source, transport, strea
 		}
 	}
 
-	relayed := false
-	if d.relay != nil {
-		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		_, rerr := d.relay.SendPayload(rctx, raw)
-		cancel()
-		if rerr != nil {
-			d.relayErrors.Add(1)
-		} else {
-			d.relayedTotal.Add(1)
-			relayed = true
-		}
-	}
-
-	rec := AlertRecord{
-		ID:             d.nextID.Add(1),
+	return AlertRecord{
 		ReceivedAt:     time.Now().UTC(),
 		Source:         source,
 		Transport:      transport,
@@ -343,33 +441,79 @@ func (d *Dashboard) recordAndRelay(ctx context.Context, source, transport, strea
 		MessageID:      msgID,
 		RecoveredByFEC: recovered,
 		CipherSuite:    CipherSuite,
-		Relayed:        relayed,
 		Payload:        raw,
 	}
+}
 
-	d.mu.Lock()
-	if d.maxAlerts > 0 && len(d.alerts) >= d.maxAlerts {
-		copy(d.alerts, d.alerts[1:])
-		d.alerts[len(d.alerts)-1] = rec // audit:ok guarded by d.maxAlerts > 0 && len(d.alerts) >= d.maxAlerts
-	} else {
-		d.alerts = append(d.alerts, rec)
+func (d *Dashboard) recordAndRelay(ctx context.Context, rec AlertRecord) AlertRecord {
+	alert := d.storeAlert(rec, d.relay == nil)
+	if d.relay != nil {
+		return d.relayAlert(ctx, alert)
 	}
-	d.mu.Unlock()
+	return alert.record
+}
 
-	if d.logPath != "" {
+func (d *Dashboard) storeAlert(rec AlertRecord, persist bool) storedAlert {
+	d.logMu.Lock()
+	defer d.logMu.Unlock()
+	rec.ID = d.nextID.Add(1)
+	if persist {
 		d.appendLog(rec)
 	}
+	d.mu.Lock()
+	slot := d.alertNext
+	if len(d.alerts) < d.maxAlerts {
+		d.alerts = append(d.alerts, rec)
+	} else {
+		d.alerts[slot] = rec
+	}
+	d.alertNext = (slot + 1) % d.maxAlerts
+	d.mu.Unlock()
+	return storedAlert{record: rec, slot: slot}
+}
+
+func (d *Dashboard) relayAlert(ctx context.Context, alert storedAlert) AlertRecord {
+	rec := alert.record
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	err := rctx.Err()
+	if err == nil {
+		_, err = d.relay.SendPayload(rctx, rec.Payload)
+	}
+	cancel()
+	if err != nil {
+		d.relayErrors.Add(1)
+	} else {
+		rec.Relayed = true
+		d.mu.Lock()
+		if d.alerts[alert.slot].ID == rec.ID {
+			d.alerts[alert.slot].Relayed = true
+		}
+		d.mu.Unlock()
+		d.relayedTotal.Add(1)
+	}
+	d.logAlert(rec)
 	return rec
 }
 
+func (d *Dashboard) logAlert(rec AlertRecord) {
+	if d.logPath == "" {
+		return
+	}
+	d.logMu.Lock()
+	defer d.logMu.Unlock()
+	d.appendLog(rec)
+}
+
+// appendLog writes one record under logMu.
 func (d *Dashboard) appendLog(rec AlertRecord) {
+	if d.logPath == "" {
+		return
+	}
 	line, err := json.Marshal(rec)
 	if err != nil {
 		return
 	}
 	line = append(line, '\n')
-	d.logMu.Lock()
-	defer d.logMu.Unlock()
 	f, err := os.OpenFile(d.logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
@@ -387,8 +531,8 @@ func (d *Dashboard) Alerts(limit int) []AlertRecord {
 		limit = n
 	}
 	out := make([]AlertRecord, 0, limit)
-	for i := n - 1; i >= n-limit; i-- {
-		out = append(out, d.alerts[i])
+	for i := range limit {
+		out = append(out, d.alerts[(d.alertNext+n-1-i)%n])
 	}
 	return out
 }

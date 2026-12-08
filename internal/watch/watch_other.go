@@ -25,3 +25,9 @@ func (*Watcher) Lost() int { return 0 }
 
 // Heal never re-watches anything.
 func (*Watcher) Heal(func(Event)) []string { return nil }
+
+// AddRoot does nothing when watching is unsupported.
+func (*Watcher) AddRoot(string, int, func(string)) (int, bool) { return 0, false }
+
+// RemoveRoot does nothing when watching is unsupported.
+func (*Watcher) RemoveRoot(string) {}

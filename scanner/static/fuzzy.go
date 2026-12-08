@@ -14,6 +14,7 @@ import (
 	"github.com/glaslos/ssdeep"
 	"github.com/glaslos/tlsh"
 
+	"github.com/s-b-repo/cau/internal/parallel"
 	"github.com/s-b-repo/cau/internal/safefs"
 )
 
@@ -31,22 +32,46 @@ type FuzzyHashes struct {
 	SSDeepNote string `json:"ssdeep_note,omitempty"`
 }
 
+// fuzzyParallelFrom is the buffer size where running TLSH and ssdeep on idle
+// CPUs via parallel.Share beats running them back-to-back on one goroutine.
+const fuzzyParallelFrom = 32 << 10
+
+func computeTLSH(data []byte) (digest, note string) {
+	if t, err := tlsh.HashBytes(data); err == nil {
+		return strings.ToUpper(t.String()), ""
+	} else {
+		return "", "tlsh: " + err.Error()
+	}
+}
+
+func computeSSDeep(data []byte) (digest, note string) {
+	if s, err := ssdeep.FuzzyBytes(data); err == nil {
+		return s, ""
+	} else if errors.Is(err, ssdeep.ErrFileTooSmall) {
+		return "", "ssdeep: input below the 4096-byte minimum"
+	} else {
+		return "", "ssdeep: " + err.Error()
+	}
+}
+
 // ComputeFuzzy hashes data with TLSH and ssdeep. Neither failure is an error:
 // small files simply have no meaningful fuzzy hash, and the result says why.
+// On buffers at or above fuzzyParallelFrom, TLSH and ssdeep run concurrently
+// on any spare CPUs without oversubscribing busy callers.
 func ComputeFuzzy(data []byte) FuzzyHashes {
 	var out FuzzyHashes
-	if t, err := tlsh.HashBytes(data); err == nil {
-		out.TLSH = strings.ToUpper(t.String())
-	} else {
-		out.TLSHNote = "tlsh: " + err.Error()
+	if len(data) < fuzzyParallelFrom {
+		out.TLSH, out.TLSHNote = computeTLSH(data)
+		out.SSDeep, out.SSDeepNote = computeSSDeep(data)
+		return out
 	}
-	if s, err := ssdeep.FuzzyBytes(data); err == nil {
-		out.SSDeep = s
-	} else if errors.Is(err, ssdeep.ErrFileTooSmall) {
-		out.SSDeepNote = "ssdeep: input below the 4096-byte minimum"
-	} else {
-		out.SSDeepNote = "ssdeep: " + err.Error()
-	}
+	parallel.Share(2, func(i int) {
+		if i == 0 {
+			out.TLSH, out.TLSHNote = computeTLSH(data)
+		} else {
+			out.SSDeep, out.SSDeepNote = computeSSDeep(data)
+		}
+	})
 	return out
 }
 

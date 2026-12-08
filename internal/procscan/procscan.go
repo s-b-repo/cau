@@ -81,21 +81,24 @@ const (
 
 // ATT&CK technique ids.
 const (
-	techFileless   = "T1620"     // Reflective Code Loading (memfd / anonymous exec)
-	techMasqName   = "T1036.005" // Masquerading: Match Legitimate Name or Location
-	techMasqProc   = "T1036.004" // Masquerading: Masquerade Task or Service
-	techPreload    = "T1574.006" // Hijack Execution Flow: Dynamic Linker Hijacking
-	techPtrace     = "T1055.008" // Process Injection: Ptrace System Call
-	techProcInject = "T1055"     // Process Injection (generic)
-	techSetuid     = "T1548.001" // Abuse Elevation Control: Setuid and Setgid
-	techLineage    = "T1134.004" // Access Token Manipulation: Parent PID Spoofing
-	techSSHTunnel  = "T1572"     // Protocol Tunneling
-	techSSHService = "T1543"     // Create or Modify System Process
-	techSSHAgent   = "T1552.004" // Unsecured Credentials: Private Keys / Agent
-	techCredAccess = "T1003"     // OS Credential Dumping
-	techWinExec    = "T1204.002" // User Execution: Malicious File
-	techPowerShell = "T1059.001" // Command and Scripting Interpreter: PowerShell
-	techLOLBin     = "T1218"     // System Binary Proxy Execution
+	techFileless    = "T1620"     // Reflective Code Loading (memfd / anonymous exec)
+	techMasqName    = "T1036.005" // Masquerading: Match Legitimate Name or Location
+	techMasqProc    = "T1036.004" // Masquerading: Masquerade Task or Service
+	techPreload     = "T1574.006" // Hijack Execution Flow: Dynamic Linker Hijacking
+	techPtrace      = "T1055.008" // Process Injection: Ptrace System Call
+	techProcInject  = "T1055"     // Process Injection (generic)
+	techSetuid      = "T1548.001" // Abuse Elevation Control: Setuid and Setgid
+	techLineage     = "T1134.004" // Access Token Manipulation: Parent PID Spoofing
+	techSSHTunnel   = "T1572"     // Protocol Tunneling
+	techSSHService  = "T1543"     // Create or Modify System Process
+	techSSHAgent    = "T1552.004" // Unsecured Credentials: Private Keys / Agent
+	techCredAccess  = "T1003"     // OS Credential Dumping
+	techWinExec     = "T1204.002" // User Execution: Malicious File
+	techPowerShell  = "T1059.001" // Command and Scripting Interpreter: PowerShell
+	techLOLBin      = "T1218"     // System Binary Proxy Execution
+	techVirtualInst = "T1564.006" // Hide Artifacts: Run Virtual Instance
+	techEventExec   = "T1546"     // Event Triggered Execution
+	techDLLHijack   = "T1574"     // Hijack Execution Flow
 )
 
 // Finding is one signal raised against a process.
@@ -182,34 +185,35 @@ func (o Options) procRoot() string {
 // rawProc is the set of /proc fields detect() scores. Kept separate from the
 // reading so detection is a pure, testable function.
 type rawProc struct {
-	pid            int
-	startTicks     uint64 // field 22 of /proc/<pid>/stat
-	ppid           int
-	comm           string
-	exeTarget      string // raw readlink of /proc/<pid>/exe ("" if unreadable)
-	exeErr         bool
-	cmdline        string // argv joined with spaces
-	argv0          string
-	libs           []string // file-backed pathnames from maps
-	preload        string   // LD_PRELOAD from environ
-	libpath        string   // LD_LIBRARY_PATH from environ
-	tracerPID      int
-	anonRWX        int    // anonymous rwx mappings
-	stdioPeer      string // the one TCP peer both descriptors are wired to, "" when they are not
-	parentStart    uint64 // the kernel start time of the process this one names as its parent, 0 when it is not in the table
-	stdioSplit     string // the two different peers of stdin and stdout, "" when they agree
-	stdin          string // /proc/<pid>/fd/0 target
-	stdout         string // /proc/<pid>/fd/1 target
-	stdinFIFO      bool   // stdin is a pipe or a named pipe
-	pipeRelay      string // the network tool this interpreter's stdout feeds
-	hasUID         bool
-	ruid           int
-	euid           int
-	sshAuthSock    string // SSH_AUTH_SOCK from environ
-	sshAuthSockUID int
-	hasSSHSockUID  bool
-	winePrefix     string // WINEPREFIX from environ
-	homeDir        string // HOME from environ
+	pid              int
+	startTicks       uint64 // field 22 of /proc/<pid>/stat
+	ppid             int
+	comm             string
+	exeTarget        string // raw readlink of /proc/<pid>/exe ("" if unreadable)
+	exeErr           bool
+	cmdline          string // argv joined with spaces
+	argv0            string
+	libs             []string // file-backed pathnames from maps
+	preload          string   // LD_PRELOAD from environ
+	libpath          string   // LD_LIBRARY_PATH from environ
+	tracerPID        int
+	anonRWX          int    // anonymous rwx mappings
+	stdioPeer        string // the one TCP peer both descriptors are wired to, "" when they are not
+	parentStart      uint64 // the kernel start time of the process this one names as its parent, 0 when it is not in the table
+	stdioSplit       string // the two different peers of stdin and stdout, "" when they agree
+	stdin            string // /proc/<pid>/fd/0 target
+	stdout           string // /proc/<pid>/fd/1 target
+	stdinFIFO        bool   // stdin is a pipe or a named pipe
+	pipeRelay        string // the network tool this interpreter's stdout feeds
+	hasUID           bool
+	ruid             int
+	euid             int
+	sshAuthSock      string // SSH_AUTH_SOCK from environ
+	sshAuthSockUID   int
+	hasSSHSockUID    bool
+	winePrefix       string // WINEPREFIX from environ
+	wineDllOverrides string // WINEDLLOVERRIDES from environ
+	homeDir          string // HOME from environ
 	// partial names the fields this process's reads hit a cap on, so the scan
 	// can report what was left unread instead of presenting the rest as whole.
 	partial map[string]bool
@@ -598,6 +602,16 @@ func detect(rp rawProc, th int) Process {
 	// 9) Wine / Proton Windows-on-Linux execution and payload extraction.
 	wineOut, payloads := wineFindings(rp)
 	out = append(out, wineOut...)
+
+	// 10) VM hypervisor (QEMU/KVM, VirtualBox, VMware) covert host-mount,
+	//     dropzone hypervisor, and hostile hook-script detection.
+	vmOut, vmPayloads := vmFindings(rp)
+	out = append(out, vmOut...)
+	for _, vp := range vmPayloads {
+		if !slices.Contains(payloads, vp) {
+			payloads = append(payloads, vp)
+		}
+	}
 	p.PayloadFiles = payloads
 
 	for _, f := range out {

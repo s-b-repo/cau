@@ -93,16 +93,28 @@ borrow:
 }
 
 // Do runs every task at once and returns when all of them have finished.
+// The calling goroutine runs the first task directly so N tasks require only
+// N-1 goroutine spawns (and 0 spawns when len(tasks) <= 1).
 func Do(tasks ...func()) {
+	switch len(tasks) {
+	case 0:
+		return
+	case 1:
+		var c catcher
+		c.guard(tasks[0])
+		c.raise()
+		return
+	}
 	var c catcher
 	var wg sync.WaitGroup
-	wg.Add(len(tasks))
-	for _, t := range tasks {
-		go func() {
+	wg.Add(len(tasks) - 1)
+	for _, t := range tasks[1:] {
+		go func(fn func()) {
 			defer wg.Done()
-			c.guard(t)
-		}()
+			c.guard(fn)
+		}(t)
 	}
+	c.guard(tasks[0])
 	wg.Wait()
 	c.raise()
 }
@@ -121,21 +133,32 @@ func For(n, workers int, fn func(i int)) {
 		return
 	}
 	var c catcher
+	if workers == 1 {
+		for i := range n {
+			c.guard(func() { fn(i) })
+		}
+		c.raise()
+		return
+	}
 	var next atomic.Int64
+	work := func() {
+		for {
+			i := int(next.Add(1)) - 1
+			if i >= n {
+				return
+			}
+			c.guard(func() { fn(i) })
+		}
+	}
 	var wg sync.WaitGroup
-	wg.Add(workers)
-	for range workers {
+	wg.Add(workers - 1)
+	for range workers - 1 {
 		go func() {
 			defer wg.Done()
-			for {
-				i := int(next.Add(1)) - 1
-				if i >= n {
-					return
-				}
-				c.guard(func() { fn(i) })
-			}
+			work()
 		}()
 	}
+	work()
 	wg.Wait()
 	c.raise()
 }

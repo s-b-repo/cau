@@ -3,6 +3,38 @@
 All notable changes to CAU EDR. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.8.0] - 2026-12-08
+
+### Added
+
+- Scan mounted removable storage, Wine and Proton prefixes, and VM configs and
+  shared folders with `cau scan --external --wine --vms`. Defend discovers these
+  targets by default. Use `--no-external`, `--no-wine`, and `--no-vms` to opt out.
+- Detect removable-media launchers, Wine startup changes, and persistence and
+  process evidence associated with installed virtual machines.
+
+### Changed
+
+- Overlap in-memory hashing and static analysis with detection work. The
+  resident defender keeps file analysis within its worker budget, reuses one
+  file cooldown timer, and drains the file queue during target discovery.
+- Give the alert dashboard bounded decryption and forwarding queues. It shows
+  local alerts while upstream forwarding runs and applies backpressure when the
+  forwarding queue fills. HTTPS telemetry reuses connections and overlaps
+  requests from consecutive stripes.
+
+### Fixed
+
+- Keep overlapping real-time watches active when another target is detached.
+  Refresh removable-media triage when files appear or disappear on a mounted
+  volume, and respect excluded paths during triage.
+- Apply VM disk skipping to followed file targets during directory scans.
+  Small descriptors and samples with disk-image extensions still get scanned.
+- Avoid a package-cache failure in the Windows ARM64 native build setup.
+
+This release also includes the capabilities listed under 0.7.0, including the
+post-quantum alert dashboard and expanded Android and malware-family coverage.
+
 ## [0.7.0] - 2026-12-08
 
 ### Added

@@ -37,6 +37,17 @@ const maxWalks = 8
 // incomplete coverage and the sweep is what covers the rest.
 const maxLost = 4096
 
+// dynamicReserve grants dynamically attached roots (such as hotplugged
+// external drives, Wine drop zones, and VM shared folders) dedicated inotify
+// headroom when Watcher uses the default directory limit, so a large static
+// root like /tmp or /var/www cannot starve real-time USB/Wine/VM watches.
+const dynamicReserve = 1024
+
+var (
+	errWatchScopeEnded = errors.New("watch: scope was removed")
+	errWatchLimit      = errors.New("watch: directory limit reached")
+)
+
 // Watcher reports changed files under its roots. Symlinks are not followed: a
 // root-run watcher must not be steered into another tree by a link someone
 // dropped in /tmp.
@@ -47,11 +58,12 @@ type Watcher struct {
 	walks  chan struct{}
 	walkWG sync.WaitGroup
 
+	installMu sync.Mutex // serializes kernel watch changes and their accounting
 	mu        sync.Mutex
 	dirs      map[int32]string
 	truncated bool
 	creating  map[string]*time.Timer // new names waiting for a close
-	roots     map[string]bool        // the trees New was asked to watch
+	roots     map[string]bool        // true for roots supplied to New
 	lost      map[string]bool        // watched paths whose watch is gone
 	stopped   bool
 }
@@ -76,7 +88,9 @@ func New(roots []string, maxDirs int) (*Watcher, error) {
 		// later takes away is only a permanent blind spot when it was a root,
 		// because everything below a re-created root is otherwise announced by
 		// the parent that still has a watch.
-		w.roots[r] = true
+		w.roots[filepath.Clean(r)] = true
+	}
+	for _, r := range roots {
 		w.addTree(r, nil, nil)
 	}
 	return w, nil
@@ -111,6 +125,12 @@ func (w *Watcher) markIncomplete() {
 // receives the files already inside. incomplete is called if the walk misses
 // part of the tree or fails to install a watch.
 func (w *Watcher) addTree(root string, found func(string), incomplete func()) {
+	_, _ = w.addTreeBounded(root, 0, found, incomplete)
+}
+
+// addTreeBounded watches root and subdirectories up to maxNewDirs new watches
+// (when maxNewDirs > 0) while always respecting w.maxDirs.
+func (w *Watcher) addTreeBounded(root string, maxNewDirs int, found func(string), incomplete func()) (added int, hitCap bool) {
 	gap := false
 	defer func() {
 		if gap && incomplete != nil {
@@ -146,49 +166,149 @@ func (w *Watcher) addTree(root string, found func(string), incomplete func()) {
 			}
 			return nil
 		}
-		w.mu.Lock()
-		if w.stopped {
-			w.mu.Unlock()
-			return filepath.SkipAll
+		if maxNewDirs > 0 && added >= maxNewDirs {
+			hitCap = true
+			return filepath.SkipDir
 		}
-		if len(w.dirs) >= w.maxDirs {
-			w.truncated, gap = true, true
-			w.mu.Unlock()
-			return filepath.SkipAll
+		limit := w.maxDirs
+		if maxNewDirs > 0 && w.maxDirs >= DefaultMaxDirs {
+			limit = w.maxDirs + dynamicReserve
 		}
-		w.mu.Unlock()
-
-		// Use SyscallConn instead of w.f.Fd(): calling Fd() switches the
-		// os.File out of Go's non-blocking runtime poller, which breaks
-		// Close() unblocking a pending Read and races with Close().
-		wd, err := w.addWatch(p)
-		if err != nil {
+		created, err := w.installWatch(p, limit)
+		switch {
+		case errors.Is(err, errWatchScopeEnded):
+			return filepath.SkipDir
+		case errors.Is(err, errWatchLimit):
+			w.markIncomplete()
+			gap, hitCap = true, true
+			return filepath.SkipAll
+		case err != nil:
 			// ENOSPC is the per-user watch limit and it lands here rather than
 			// at the count above: this subtree is unwatched, and silently so.
-			w.mu.Lock()
-			if !w.stopped {
-				w.truncated, gap = true, true
-			}
-			w.mu.Unlock()
-			return nil
+			w.markIncomplete()
+			gap = true
+			return filepath.SkipDir
+		case created:
+			added++
 		}
-		w.mu.Lock()
-		if w.stopped {
-			w.mu.Unlock()
-			return filepath.SkipAll
-		}
-		w.dirs[int32(wd)] = p
-		// A watch that is in place again is not a path the kernel took away:
-		// this is the same bookkeeping Heal relies on, whether the re-watch
-		// came from a creation under a watched parent or from Heal itself.
-		delete(w.lost, p)
-		w.mu.Unlock()
 		return nil
 	})
 	if err != nil {
 		gap = true
 		w.markIncomplete()
 	}
+	return added, hitCap
+}
+
+func (w *Watcher) coveredLocked(path string) bool {
+	for dir := filepath.Clean(path); ; {
+		if _, ok := w.roots[dir]; ok {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+}
+
+func (w *Watcher) installWatch(path string, limit int) (bool, error) {
+	w.installMu.Lock()
+	defer w.installMu.Unlock()
+	w.mu.Lock()
+	if w.stopped || !w.coveredLocked(path) {
+		w.mu.Unlock()
+		return false, errWatchScopeEnded
+	}
+	if len(w.dirs) >= limit {
+		w.mu.Unlock()
+		return false, errWatchLimit
+	}
+	w.mu.Unlock()
+
+	wd, err := w.addWatch(path)
+	if err != nil {
+		return false, err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopped {
+		return false, errWatchScopeEnded
+	}
+	path = filepath.Clean(path)
+	_, existed := w.dirs[int32(wd)]
+	w.dirs[int32(wd)] = path
+	delete(w.lost, path)
+	return !existed, nil
+}
+
+// AddRoot attaches a new watched root while Run is active (for example a newly
+// mounted removable drive, Wine drop zone, or VM shared folder). When
+// maxNewDirs > 0, at most that many directories are watched for this root so
+// a huge external tree cannot exhaust system watch slots.
+func (w *Watcher) AddRoot(root string, maxNewDirs int, found func(string)) (added int, truncated bool) {
+	clean := filepath.Clean(root)
+	w.mu.Lock()
+	if _, exists := w.roots[clean]; w.stopped || exists {
+		w.mu.Unlock()
+		return 0, false
+	}
+	w.roots[clean] = false
+	w.mu.Unlock()
+	return w.addTreeBounded(clean, maxNewDirs, found, nil)
+}
+
+// RemoveRoot detaches a previously added root and releases its watches without
+// counting it as a lost watch (for example when an external drive is unmounted).
+func (w *Watcher) RemoveRoot(root string) {
+	clean := filepath.Clean(root)
+	var wds []int32
+
+	w.installMu.Lock()
+	defer w.installMu.Unlock()
+	w.mu.Lock()
+	if static, exists := w.roots[clean]; w.stopped || !exists || static {
+		w.mu.Unlock()
+		return
+	}
+	delete(w.roots, clean)
+	outsideScope := func(path string) bool {
+		rel, err := filepath.Rel(clean, path)
+		return err == nil && filepath.IsLocal(rel) && !w.coveredLocked(path)
+	}
+	for wd, dir := range w.dirs {
+		if outsideScope(dir) {
+			delete(w.dirs, wd)
+			wds = append(wds, wd)
+		}
+	}
+	for p := range w.lost {
+		if outsideScope(p) {
+			delete(w.lost, p)
+		}
+	}
+	for p, t := range w.creating {
+		if outsideScope(p) {
+			t.Stop()
+			delete(w.creating, p)
+		}
+	}
+	w.mu.Unlock()
+
+	for _, wd := range wds {
+		w.rmWatch(wd)
+	}
+}
+
+func (w *Watcher) rmWatch(wd int32) {
+	sc, err := w.f.SyscallConn()
+	if err != nil {
+		return
+	}
+	_ = sc.Control(func(fd uintptr) {
+		_, _ = syscall.InotifyRmWatch(int(fd), uint32(wd))
+	})
 }
 
 // Run delivers events to fn until Close. It returns nil after Close. fn is called
@@ -245,15 +365,22 @@ func (w *Watcher) handle(ev *syscall.InotifyEvent, name string, fn func(Event)) 
 			// walks, and a new tree is exactly when events arrive fastest. If
 			// all walk slots are busy, report an overflow instead of stalling
 			// the inotify reader and dropping kernel events.
+			w.mu.Lock()
+			if w.stopped || !w.coveredLocked(p) {
+				w.mu.Unlock()
+				return
+			}
 			select {
 			case w.walks <- struct{}{}:
 				w.walkWG.Add(1)
+				w.mu.Unlock()
 				go func() {
 					defer w.walkWG.Done()
 					defer func() { <-w.walks }()
 					w.addTree(p, func(f string) { fn(Event{Path: f}) }, func() { fn(Event{Overflow: true}) })
 				}()
 			default:
+				w.mu.Unlock()
 				fn(Event{Overflow: true})
 			}
 		}
@@ -334,7 +461,7 @@ func (w *Watcher) markLostLocked(dir string) {
 		// is the point, so it is marked and the sweep is what covers the rest.
 		w.truncated = true
 	}
-	if w.roots[dir] {
+	if _, root := w.roots[dir]; root {
 		// A root the kernel no longer watches has no parent inside any watch
 		// to recreate it, so the fallback to sweeps is not a nicety here.
 		w.truncated = true

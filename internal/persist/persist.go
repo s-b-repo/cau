@@ -188,6 +188,7 @@ func Scan(opts Options) *Result {
 		func() { a.checkAuthorizedKeys(accounts) },
 		func() { a.checkSSHConfig(accounts) },
 		func() { a.checkWine(accounts) },
+		func() { a.checkVMs(accounts) },
 		a.checkAtJobs,
 		a.checkNetworkManager,
 		a.checkPolkit,

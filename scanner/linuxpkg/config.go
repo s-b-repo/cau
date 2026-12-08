@@ -84,21 +84,14 @@ func isAptSources(data []byte) bool {
 	return bytes.Contains(head, []byte("Types:")) && bytes.Contains(head, []byte("URIs:"))
 }
 
-var reDebLine = regexp.MustCompile(`(?m)^\s*deb(?:-src)?\s+(?:\[[^\]]*\]\s*)?[a-z]+://`)
-
 var (
-	reDesktopEntry = regexp.MustCompile(`(?m)^\[(?:Desktop Entry|Desktop Action[^\]]*)\]`)
-	reSystemdUnit  = regexp.MustCompile(`(?m)^\[(?:Unit|Service|Timer)\]`)
-	reExecLine     = regexp.MustCompile(`(?im)^\s*(?:Exec|ExecStart|ExecStartPre|ExecStartPost|TryExec)\s*=\s*(.+)$`)
-	reShellRCMark  = regexp.MustCompile(`(?m)^\s*(?:export\s+\w+=|alias\s+\w+=|PATH=|source\s+|\.\s+[~/]|eval\s+")`)
+	reDebLine     = regexp.MustCompile(`^deb(?:-src)?\s+(?:\[[^\]]*\]\s*)?[a-z]+://`)
+	reExecLine    = regexp.MustCompile(`(?im)^\s*(?:Exec|ExecStart|ExecStartPre|ExecStartPost|TryExec)\s*=\s*(.+)$`)
+	reShellRCMark = regexp.MustCompile(`^(?:export\s+\w+=|alias\s+\w+=|PATH=|source\s+|\.\s+[~/]|eval\s+")`)
 )
 
 func isHorizSpace(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\r' || b == '\f'
-}
-
-func isRegexSpace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f'
 }
 
 // onlySpaceSinceNL reports whether every byte on the line before pos is
@@ -131,9 +124,7 @@ func hasDesktopEntry(head []byte) bool {
 				return true
 			}
 			if bytes.HasPrefix(rest, []byte("[Desktop Action")) {
-				if reDesktopEntry.Match(rest[:min(len(rest), 256)]) {
-					return true
-				}
+				return bytes.IndexByte(rest, ']') >= 0
 			}
 		}
 		off = pos + 1
@@ -171,19 +162,8 @@ func hasDebLine(head []byte) bool {
 			return false
 		}
 		pos := off + idx
-		after := pos + 3
-		if onlySpaceSinceNL(head, pos) && after < len(head) {
-			ok := isRegexSpace(head[after])
-			if !ok && bytes.HasPrefix(head[after:], []byte("-src")) && after+4 < len(head) && isRegexSpace(head[after+4]) {
-				ok = true
-			}
-			if ok {
-				// Find start of line and match from there.
-				lineStart := bytes.LastIndexByte(head[:pos], '\n') + 1
-				if reDebLine.Match(head[lineStart:min(len(head), lineStart+4096)]) {
-					return true
-				}
-			}
+		if onlySpaceSinceNL(head, pos) && reDebLine.Match(head[pos:min(len(head), pos+4096)]) {
+			return true
 		}
 		off = pos + 3
 	}
@@ -192,53 +172,53 @@ func hasDebLine(head []byte) bool {
 
 func hasShellRCMark(head []byte) bool {
 	// Fast SIMD search for each case-sensitive keyword at line start.
-	for _, kw := range [][]byte{[]byte("export"), []byte("alias"), []byte("PATH="), []byte("source"), []byte("eval")} {
+	for _, kw := range [][]byte{[]byte("export"), []byte("alias"), []byte("PATH="), []byte("source"), []byte("eval"), []byte(".")} {
 		for off := 0; off < len(head); {
 			idx := bytes.Index(head[off:], kw)
 			if idx < 0 {
 				break
 			}
 			pos := off + idx
-			if onlySpaceSinceNL(head, pos) {
-				lineStart := bytes.LastIndexByte(head[:pos], '\n') + 1
-				if reShellRCMark.Match(head[lineStart:min(len(head), lineStart+512)]) {
-					return true
-				}
+			if onlySpaceSinceNL(head, pos) && reShellRCMark.Match(head[pos:]) {
+				return true
 			}
 			off = pos + len(kw)
 		}
 	}
-	// Dotted source form: `^\s*\.\s+[~/]`
-	for off := 0; off < len(head); {
-		idx := bytes.IndexByte(head[off:], '.')
-		if idx < 0 {
-			return false
-		}
-		pos := off + idx
-		if pos+2 < len(head) && isRegexSpace(head[pos+1]) && onlySpaceSinceNL(head, pos) {
-			lineStart := bytes.LastIndexByte(head[:pos], '\n') + 1
-			if reShellRCMark.Match(head[lineStart:min(len(head), lineStart+512)]) {
-				return true
-			}
-		}
-		off = pos + 1
-	}
 	return false
+}
+
+type configKind uint8
+
+const (
+	configNone configKind = iota
+	configUnit
+	configAptSources
+	configShellRC
+)
+
+func classifyExecConfig(data []byte) configKind {
+	// Executable binaries can carry shell scripts. Check their line starts
+	// with byte searches so ordinary machine code stays cheap to classify.
+	head := data[:min(len(data), maxManifestBytes)]
+	if hasDesktopEntry(head) || hasSystemdUnit(head) {
+		return configUnit
+	}
+	if isAptSources(head) {
+		return configAptSources
+	}
+	// A shebang means the file is a script, which FormatScript already claims.
+	if !bytes.HasPrefix(data, []byte("#!")) && hasShellRCMark(head) {
+		return configShellRC
+	}
+	return configNone
 }
 
 // isExecConfig reports whether data is an executable configuration file we scan.
 // It is deliberately specific: a structured desktop/systemd unit, or a shell
 // startup file that actually carries shell directives.
 func isExecConfig(data []byte) bool {
-	head := data[:min(len(data), maxManifestBytes)]
-	if hasDesktopEntry(head) || hasSystemdUnit(head) || isAptSources(data) {
-		return true
-	}
-	// A shebang means the file is a script, which FormatScript already claims.
-	if !bytes.HasPrefix(data, []byte("#!")) && hasShellRCMark(head) {
-		return true
-	}
-	return false
+	return classifyExecConfig(data) != configNone
 }
 
 func parseConfig(data []byte) *container {
@@ -246,9 +226,9 @@ func parseConfig(data []byte) *container {
 	head := data[:min(len(data), maxManifestBytes)]
 	text := unsafe.String(unsafe.SliceData(head), len(head)) // audit:ok read-only view over immutable scan buffer; findings clone/truncate excerpts
 
-	// APT / nala repository sources.
-	isUnit := hasDesktopEntry(head) || hasSystemdUnit(head)
-	if !isUnit && isAptSources(data) {
+	switch classifyExecConfig(data) {
+	case configAptSources:
+		// APT / nala repository sources.
 		seen := make(map[string]bool)
 		for _, v := range aptSourceVectors {
 			if loc := v.re.FindStringIndex(text); loc != nil && !seen[v.class] {
@@ -261,9 +241,8 @@ func parseConfig(data []byte) *container {
 		}
 		c.scriptNames = append(c.scriptNames, "apt-sources")
 		return c
-	}
 
-	if isUnit {
+	case configUnit:
 		// Config-shaped tells over the raw unit text.
 		seen := make(map[string]bool)
 		for _, v := range configVectors {

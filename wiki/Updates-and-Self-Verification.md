@@ -42,9 +42,16 @@ cau verify-self --from /media/usb/cau-release --pubkey release-pubkey.hex --name
 The signature is verified **before** the hash is compared, so a MITM of the
 download cannot substitute a matching hash. Exit `0` verified, `1` failed.
 
-> ICMP/QUIC "echo-lane" transport for fetching this out-of-band is a future,
-> proprietary transport (raw sockets / post-quantum QUIC). The signed-manifest
-> path above is the secure, in-engine way today.
+> **Transport note (shipped vs. roadmap):** CAU already ships the MIT-licensed
+> post-quantum multi-channel alert & Zero-Trust Dashboard transport
+> (`cau pq-icmp` — `ML-KEM-1024 + X25519 + AES-256-GCM` with 4-packet QUIC-FEC
+> over raw ICMP, UDP, or Cloudflare Tunnel HTTPS; see
+> [Communication Protocols](Communication-Protocols)). For release/signature
+> verification (`cau verify-self` and `cau update`), the HTTPS and offline-media
+> (`--from`) paths with Ed25519 or hybrid `cau-hybrid-v1` (Ed25519 + ML-DSA-65)
+> signatures above are the shipped paths today; the out-of-band release
+> "echo-lane" transport ladder and garlic-routed relays described in `PLAN.md`
+> remain planned future work.
 
 ## Update the signature database (fail-closed)
 

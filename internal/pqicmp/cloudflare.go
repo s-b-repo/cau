@@ -210,6 +210,7 @@ type HTTPSFECOptions struct {
 // Cloudflare Tunnel URLs (e.g. "https://cau-dash.example.com").
 type HTTPSFECTransport struct {
 	client      *http.Client
+	pool        *http.Transport // set only for a transport owned here
 	apiToken    string
 	cfAccessID  string
 	cfAccessSec string
@@ -219,8 +220,14 @@ type HTTPSFECTransport struct {
 // NewHTTPSFECTransport creates a remote HTTPS/Cloudflare-Tunnel QUIC-FEC carrier.
 func NewHTTPSFECTransport(opts HTTPSFECOptions) *HTTPSFECTransport {
 	cl := opts.Client
+	var pool *http.Transport
 	if cl == nil {
 		cl = &http.Client{Timeout: 15 * time.Second}
+		if defaults, ok := http.DefaultTransport.(*http.Transport); ok {
+			pool = defaults.Clone()
+			pool.MaxIdleConnsPerHost = max(pool.MaxIdleConnsPerHost, MaxChannels)
+			cl.Transport = pool
+		}
 	}
 	p := opts.Path
 	if p == "" {
@@ -228,6 +235,7 @@ func NewHTTPSFECTransport(opts HTTPSFECOptions) *HTTPSFECTransport {
 	}
 	return &HTTPSFECTransport{
 		client:      cl,
+		pool:        pool,
 		apiToken:    opts.APIToken,
 		cfAccessID:  opts.CFAccessID,
 		cfAccessSec: opts.CFAccessSec,
@@ -276,5 +284,10 @@ func (t *HTTPSFECTransport) RecvEcho(ctx context.Context) (string, uint16, uint1
 	return "", 0, 0, nil, ctx.Err()
 }
 
-// Close is a no-op for the HTTP client transport.
-func (t *HTTPSFECTransport) Close() error { return nil }
+// Close releases idle connections in the transport's own pool.
+func (t *HTTPSFECTransport) Close() error {
+	if t.pool != nil {
+		t.pool.CloseIdleConnections()
+	}
+	return nil
+}

@@ -116,6 +116,36 @@ A host that must never act should carry `--report-only` on the `ExecStart` line 
 `/etc/cau/cau.conf` alone: a cau.conf that is missing, refused or unparseable
 leaves the agent on its built-in defaults, and those act.
 
+**Important — set `quarantine-store` under `ProtectSystem=strict`:**
+`cau-defend.service` runs as `root` with `ProtectSystem=strict` and
+`ReadWritePaths=/var/lib/cau /var/log/cau`, which makes `/root` read-only.
+Set `quarantine-store = /var/lib/cau/quarantine` in `/etc/cau/cau.conf` (and
+re-run `sudo cau selftest --record`) so confirmed files are quarantined cleanly
+into a writable vault directory rather than failing silently on `/root`.
+
+### PQ-ICMP Zero-Trust Dashboard & Remote Agent Services (MIT)
+
+Dedicated dashboard servers deployed via `sudo ./packaging/deploy/deploy-dashboard.sh`
+(or `cau pq-icmp deploy`) run two hardened systemd units:
+- `cau-dashboard.service` — runs `cau pq-icmp dashboard` as a dedicated `cau-dash` user.
+- `cloudflared-cau.service` — runs the outbound Cloudflare Tunnel (`--mode cloudflare`, zero inbound firewall ports).
+
+Remote endpoints onboarded via `sudo ./packaging/deploy/deploy-agent.sh --install-systemd`
+run `cau-pq-agent.service` (`cau defend` forwarding via `--pq-icmp-target` and
+`--pq-icmp-pubkey`). Windows endpoints use `deploy-agent.ps1 -InstallTask`
+(`CAU-PQ-Agent` scheduled task as `SYSTEM`). See
+[Complete Guide §6](Complete-Guide#6-pq-icmp-zero-trust-management-dashboard--remote-agents-free--mit).
+
+### Commercial Fleet Console & Relay Services (`cau-console` & `cau-agent`)
+
+In the sibling `cau-console` repository, `packaging/systemd/cau-console.service`
+runs the multi-agent console on loopback (`127.0.0.1:8443`, behind a same-host
+TLS reverse proxy) and `cau-agent.service` runs the pull-only endpoint relay.
+Ensure `--state` and `ReadWritePaths` match the same state directory (e.g.
+`/var/lib/cau-console`). See
+[Complete Guide §7](Complete-Guide#7-commercial-fleet-console--relay-cau-console--cau-agent)
+and `cau-console/docs/deployment.md`.
+
 ### Signed signature updates on a timer (opt-in)
 
 `cau-update.service` + `cau-update.timer`, installed by the same target and never

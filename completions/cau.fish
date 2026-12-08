@@ -73,6 +73,13 @@ complete -c cau -n '__fish_seen_subcommand_from bundle' -a 'update checksums sbo
 # The flags that are common to the scanning family.
 complete -c cau -n '__fish_seen_subcommand_from scan' -l file -d 'a single file'
 complete -c cau -n '__fish_seen_subcommand_from scan' -l dir -d 'a directory to scan recursively'
+complete -c cau -n '__fish_seen_subcommand_from scan' -l external -d 'auto-discover and scan mounted external/removable storage'
+complete -c cau -n '__fish_seen_subcommand_from scan' -l wine -d 'auto-discover and scan installed Wine/Proton prefixes'
+complete -c cau -n '__fish_seen_subcommand_from scan' -l vms -d 'auto-discover and scan installed VM configs and shared folders'
+complete -c cau -n '__fish_seen_subcommand_from scan' -l skip-vm-disks -d 'skip large virtual machine disk image blobs'
+complete -c cau -n '__fish_seen_subcommand_from defend' -l no-external -d 'do not auto-discover or watch external/removable storage'
+complete -c cau -n '__fish_seen_subcommand_from defend' -l no-wine -d 'do not auto-discover or watch Wine/Proton prefix drop zones'
+complete -c cau -n '__fish_seen_subcommand_from defend' -l no-vms -d 'do not auto-discover or watch installed VM configs and shared folders'
 complete -c cau -n '__fish_seen_subcommand_from scan' -l db -d 'hash signature database'
 complete -c cau -n '__fish_seen_subcommand_from scan' -l rules -d 'YARA rules directory'
 complete -c cau -n '__fish_seen_subcommand_from scan' -l fuzzy-db -d 'fuzzy-hash database'

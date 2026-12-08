@@ -123,6 +123,10 @@ type Engine struct {
 	// A link that is followed is resolved to the file it names, so the result
 	// and any prevention acting on it reach the target rather than the link.
 	FollowSymlinks bool
+	// SkipFile, when non-nil, lets a directory scan skip specific regular files
+	// (such as multi-gigabyte virtual machine disk image blobs) before opening
+	// or hashing them.
+	SkipFile func(path string, d fs.DirEntry) bool
 
 	// Static enables the structural analysis layer (entropy, fuzzy hashes, PE
 	// anatomy and anomalies). Its result rides on ScanResult.Static.
@@ -422,9 +426,14 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 			return fail(fmt.Errorf("could not read file: %w", err))
 		}
 	}
+	// Small files finish faster inline than spawning 14 goroutines; resident
+	// daemons also set SerialDetectors so worker count is a hard CPU bound.
+	serial := e.SerialDetectors || (data != nil && len(data) < 64<<10)
 	if data != nil {
 		res.Size = int64(len(data))
-		d = hashBytes(data)
+		if serial {
+			d = hashBytesMode(data, true)
+		}
 	} else {
 		// Use the size from the open file to bound the stream even if a writer
 		// keeps appending. Some virtual regular files report size zero.
@@ -432,31 +441,16 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 		if fi.Size() > 0 {
 			src = io.LimitReader(f, fi.Size())
 		}
-		if d, err = hashReader(src); err != nil {
+		if d, err = hashReaderMode(src, serial); err != nil {
 			return fail(fmt.Errorf("could not stream file: %w", err))
 		}
 		if res.Size, err = f.Seek(0, io.SeekCurrent); err != nil {
 			return fail(fmt.Errorf("could not determine streamed size: %w", err))
 		}
 	}
-	res.MD5, res.SHA1, res.SHA256 = d.md5, d.sha1, d.sha256
 	streamChanged := func() bool {
 		after, err := f.Stat()
 		return err != nil || !sameStreamVersion(fi, after) || (fi.Size() > 0 && res.Size != fi.Size())
-	}
-
-	// ── hash detection: SHA256 first, stop at first match ──
-	if e.DB != nil {
-		for _, c := range []struct{ t, v string }{{"SHA256", d.sha256}, {"SHA1", d.sha1}, {"MD5", d.md5}} {
-			if sig, found := e.DB.Lookup(c.v); found {
-				res.Detected = true
-				res.MatchType = c.t
-				res.MatchHash = c.v
-				res.ThreatName = sig.ThreatName
-				res.Verdict = VerdictMalicious
-				break
-			}
-		}
 	}
 
 	// ── every detector at once ─────────────────────────
@@ -488,9 +482,6 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 		detector()
 		return nil
 	}
-	// Small files finish faster inline than spawning 14 goroutines; resident
-	// daemons also set SerialDetectors so worker count is a hard CPU bound.
-	serial := e.SerialDetectors || (data != nil && len(data) < 64<<10)
 	var wg sync.WaitGroup
 	exec := func(name string, detector func()) {
 		p := DetectorPanic{Detector: name}
@@ -520,6 +511,10 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 			exec(name, detector)
 		}()
 	}
+	if data != nil && !serial {
+		// Overlap hashing with detector work on larger in-memory files.
+		run("hash", func() { d = hashBytes(data) })
+	}
 
 	// ── YARA ───────────────────────────────────────────
 	// yaraErr is a pass that could not finish (error, timeout). It is written
@@ -542,7 +537,7 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 					buf, yaraErr = safefs.ReadAll(f, fi, e.Yara.maxScanSz)
 				}
 				if yaraErr == nil {
-					if hashBytes(buf) != d {
+					if hashBytesMode(buf, serial) != d {
 						changedBeforeYara = true
 						return
 					}
@@ -558,7 +553,6 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 			}
 			if len(matches) > 0 {
 				res.YaraMatches = matches
-				res.Verdict = VerdictMalicious
 			}
 		})
 	}
@@ -589,6 +583,7 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 					Threshold:       e.staticThreshold(),
 					FuzzyDB:         e.FuzzyDB,
 					NoFuzzy:         e.StaticNoFuzzy,
+					Serial:          serial,
 					SignerBlocklist: e.SignerBlocklist,
 				})
 				res.Static.FilePath = path
@@ -720,6 +715,7 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 					Threshold: e.linuxPkgThreshold(),
 					Intel:     e.feed(),
 					Decoded:   decoded,
+					Serial:    serial,
 				})
 				res.LinuxPkg.FilePath = path
 			} else {
@@ -816,6 +812,18 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 	}
 
 	wg.Wait()
+	res.MD5, res.SHA1, res.SHA256 = d.md5, d.sha1, d.sha256
+	if d.sha256 != "" {
+		if sig, found := e.DB.lookupDigests(d); found {
+			res.Detected = true
+			res.MatchType = sig.HashType
+			res.MatchHash = sig.Hash
+			res.ThreatName = sig.ThreatName
+		}
+	}
+	if res.Detected || len(res.YaraMatches) > 0 {
+		res.Verdict = VerdictMalicious
+	}
 	sort.Slice(res.Panics, func(i, j int) bool { return res.Panics[i].Detector < res.Panics[j].Detector })
 	for _, p := range res.Panics {
 		if p.Recovered {
@@ -850,7 +858,7 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 	if data == nil {
 		changed := changedBeforeYara || streamChanged()
 		if !changed && e.Yara != nil && fi.Size() != 0 {
-			again, err := hashReader(io.NewSectionReader(f, 0, res.Size))
+			again, err := hashReaderMode(io.NewSectionReader(f, 0, res.Size), serial)
 			changed = err != nil || again != d || streamChanged()
 		}
 		after, err := os.Stat(path)
@@ -976,6 +984,7 @@ func (e *Engine) scanDirectoryEach(root string, progress func(done, total int, p
 				return nil
 			}
 			mode := d.Type()
+			skipPath, skipEntry := path, d
 			if mode&os.ModeSymlink != 0 {
 				if !e.FollowSymlinks {
 					return nil
@@ -984,8 +993,17 @@ func (e *Engine) scanDirectoryEach(root string, progress func(done, total int, p
 				if serr != nil || !target.Mode().IsRegular() {
 					return nil // dangling, or a symlink to a directory: never follow
 				}
+				if e.SkipFile != nil {
+					skipEntry = fs.FileInfoToDirEntry(target)
+					if real, err := filepath.EvalSymlinks(path); err == nil {
+						skipPath = real
+					}
+				}
 			} else if !mode.IsRegular() {
 				return nil // sockets, fifos, devices
+			}
+			if e.SkipFile != nil && e.SkipFile(skipPath, skipEntry) {
+				return nil
 			}
 			return add(path, nil)
 		})

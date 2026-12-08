@@ -1,6 +1,7 @@
 package pqicmp
 
 import (
+	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -89,11 +90,12 @@ func (p *Packet) Marshal() []byte {
 	binary.BigEndian.PutUint16(buf[30:32], uint16(len(p.Payload)))
 	copy(buf[packetHeaderLen:], p.Payload)
 
-	h := crc32.New(crc32cTable)
-	_, _ = h.Write(buf[0:32])
-	_, _ = h.Write(buf[packetHeaderLen:])
-	binary.BigEndian.PutUint32(buf[32:36], h.Sum32())
+	binary.BigEndian.PutUint32(buf[32:36], shardChecksum(buf[:32], buf[packetHeaderLen:]))
 	return buf
+}
+
+func shardChecksum(header, payload []byte) uint32 {
+	return crc32.Update(crc32.Checksum(header, crc32cTable), crc32cTable, payload)
 }
 
 // UnmarshalPacket parses and CRC-verifies a framed QUIC-FEC shard.
@@ -110,10 +112,7 @@ func UnmarshalPacket(data []byte) (*Packet, error) {
 	}
 	payload := data[packetHeaderLen : packetHeaderLen+shardLen]
 	wantCRC := binary.BigEndian.Uint32(data[32:36])
-	h := crc32.New(crc32cTable)
-	_, _ = h.Write(data[0:32])
-	_, _ = h.Write(payload)
-	if h.Sum32() != wantCRC {
+	if shardChecksum(data[:32], payload) != wantCRC {
 		return nil, ErrBadCRC
 	}
 
@@ -128,14 +127,20 @@ func UnmarshalPacket(data []byte) (*Packet, error) {
 		ShardIndex:   data[24],
 		TotalShards:  data[25],
 		OrigLen:      binary.BigEndian.Uint32(data[26:30]),
-		Payload:      append([]byte(nil), payload...),
+		Payload:      payload,
 	}
-	if p.TotalShards != TotalShards || p.ShardIndex >= TotalShards ||
-		p.TotalStripes == 0 || p.TotalStripes > maxStripesPerMsg ||
-		p.StripeIndex >= p.TotalStripes || p.OrigLen == 0 || p.OrigLen > maxEnvelopeBytes {
+	if !p.validShape() {
 		return nil, ErrBadPacket
 	}
+	p.Payload = append([]byte(nil), payload...)
 	return p, nil
+}
+
+func (p *Packet) validShape() bool {
+	return p != nil && p.TotalShards == TotalShards && p.ShardIndex < TotalShards &&
+		p.TotalStripes > 0 && p.TotalStripes <= maxStripesPerMsg &&
+		p.StripeIndex < p.TotalStripes && p.OrigLen > 0 && p.OrigLen <= maxEnvelopeBytes &&
+		len(p.Payload) > 0 && len(p.Payload) <= 65535
 }
 
 // EncodeStripes splits payload into 4-packet QUIC-FEC stripes (3 data shards +
@@ -168,7 +173,6 @@ func EncodeStripes(streamID uint64, msgID uint32, payload []byte, maxShardPayloa
 		if shardLen < 1 {
 			shardLen = 1
 		}
-		var dataShards [DataShards][]byte
 		parity := make([]byte, shardLen)
 		for i := 0; i < DataShards; i++ {
 			sh := make([]byte, shardLen)
@@ -177,10 +181,7 @@ func EncodeStripes(streamID uint64, msgID uint32, payload []byte, maxShardPayloa
 				cEnd := min(cStart+shardLen, len(chunk))
 				copy(sh, chunk[cStart:cEnd])
 			}
-			dataShards[i] = sh
-			for j := 0; j < shardLen; j++ {
-				parity[j] ^= sh[j]
-			}
+			subtle.XORBytes(parity, parity, sh)
 			packets = append(packets, &Packet{
 				Version:      packetVersion,
 				StreamID:     streamID,
@@ -293,6 +294,10 @@ func (r *Reassembler) FeedRaw(raw []byte) (streamID uint64, msgID uint32, payloa
 func (r *Reassembler) Feed(p *Packet) (payload []byte, recoveredByFEC bool, complete bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if !p.validShape() {
+		r.stats.ShardsCorrupted++
+		return nil, false, false
+	}
 
 	now := r.now()
 	r.pruneLocked(now)
@@ -364,9 +369,7 @@ func (r *Reassembler) Feed(p *Packet) (payload []byte, recoveredByFEC bool, comp
 					if i == missing {
 						continue
 					}
-					for j := 0; j < st.shardLen; j++ {
-						rec[j] ^= st.shards[i][j]
-					}
+					subtle.XORBytes(rec, rec, st.shards[i])
 				}
 				st.shards[missing] = rec
 				usedFEC = true
@@ -378,6 +381,7 @@ func (r *Reassembler) Feed(p *Packet) (payload []byte, recoveredByFEC bool, comp
 			buf = append(buf, st.shards[1]...)
 			buf = append(buf, st.shards[2]...)
 			st.assembled = buf
+			clear(st.shards[:])
 			st.done = true
 			st.recovered = usedFEC
 			ms.completed++
@@ -393,20 +397,20 @@ func (r *Reassembler) Feed(p *Packet) (payload []byte, recoveredByFEC bool, comp
 	}
 
 	// All stripes complete: join and trim to exact OrigLen.
-	out := make([]byte, 0, ms.origLen)
+	out := make([]byte, ms.origLen) // audit:ok Feed bounds OrigLen through validShape before creating message state
+	written := 0
 	anyRecovered := false
 	for i := range ms.stripes {
 		if ms.stripes[i].recovered {
 			anyRecovered = true
 		}
-		out = append(out, ms.stripes[i].assembled...)
+		written += copy(out[written:], ms.stripes[i].assembled)
 	}
-	if len(out) < ms.origLen {
+	if written < ms.origLen {
 		delete(r.inFlight, k)
 		r.stats.ShardsCorrupted++
 		return nil, false, false
 	}
-	out = out[:ms.origLen]
 	delete(r.inFlight, k)
 	r.doneSeen[k] = now
 	r.stats.MessagesDelivered++

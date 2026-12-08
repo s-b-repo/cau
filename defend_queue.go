@@ -1,7 +1,7 @@
 package main
 
 import (
-	"hash/fnv"
+	"hash/maphash"
 	"sync"
 	"time"
 )
@@ -24,10 +24,15 @@ func (w wakeup) fire() {
 // never has to be created or cleaned up per path an attacker can invent.
 type stripes [256]sync.Mutex
 
+var stripeSeed = maphash.MakeSeed()
+
 func (s *stripes) of(key string) *sync.Mutex {
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(key))
-	return &s[h.Sum32()%uint32(len(s))]
+	return &s[maphash.String(stripeSeed, key)%uint64(len(s))]
+}
+
+type fileCooldown struct {
+	path  string
+	until time.Time
 }
 
 // fileQueue hands paths to the scan workers. It has two lanes, because a path
@@ -49,8 +54,11 @@ type fileQueue struct {
 	limit   int
 	recheck time.Duration
 	closed  bool
-	discard bool   // closed for good: what is left is not worth scanning
-	epoch   uint64 // cooldowns belong to the pass that scheduled them
+	discard bool // closed for good: what is left is not worth scanning
+
+	cooldowns []fileCooldown // appended in deadline order under mu
+	coolHead  int
+	coolTimer *time.Timer
 }
 
 func newFileQueue(limit int, recheck time.Duration) *fileQueue {
@@ -176,6 +184,11 @@ func (q *fileQueue) doneNow(p string) {
 		delete(q.busy, p)
 		return
 	}
+	q.release(p)
+}
+
+// release clears an open queue's busy state under mu and requeues any change.
+func (q *fileQueue) release(p string) {
 	changed := q.again[p]
 	delete(q.busy, p)
 	delete(q.again, p)
@@ -197,23 +210,54 @@ func (q *fileQueue) done(p string) {
 		delete(q.busy, p) // again stays, for reopen
 		return
 	}
-	epoch := q.epoch
-	time.AfterFunc(q.recheck, func() {
-		q.mu.Lock()
-		defer q.mu.Unlock()
-		// finish leaves pending changes for reopen, just as done above does.
-		// A timer from that pass must also leave the next pass's busy state
-		// alone: the same path may already be under a new scan by then.
-		if q.closed || q.epoch != epoch {
-			return
+	q.cooldowns = append(q.cooldowns, fileCooldown{path: p, until: time.Now().Add(q.recheck)})
+	if len(q.cooldowns)-q.coolHead == 1 {
+		q.armCooldownTimer()
+	}
+}
+
+func (q *fileQueue) armCooldownTimer() {
+	delay := time.Until(q.cooldowns[q.coolHead].until)
+	if q.coolTimer == nil {
+		q.coolTimer = time.AfterFunc(delay, q.releaseCooldowns)
+	} else {
+		q.coolTimer.Reset(delay)
+	}
+}
+
+func (q *fileQueue) releaseCooldowns() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	// A callback already in flight during finish can only see entries from
+	// the new pass after reopen. The deadline check also applies to those.
+	now := time.Now()
+	for q.coolHead < len(q.cooldowns) {
+		entry := q.cooldowns[q.coolHead]
+		if now.Before(entry.until) {
+			break
 		}
-		changed := q.again[p]
-		delete(q.busy, p)
-		delete(q.again, p)
-		if changed && !q.closed {
-			q.addLive(p)
-		}
-	})
+		q.release(entry.path)
+		q.cooldowns[q.coolHead] = fileCooldown{}
+		q.coolHead++
+	}
+	if q.coolHead >= len(q.cooldowns)-q.coolHead {
+		n := copy(q.cooldowns, q.cooldowns[q.coolHead:])
+		clear(q.cooldowns[n:])
+		q.cooldowns = q.cooldowns[:n]
+		q.coolHead = 0
+	}
+	if len(q.cooldowns) > q.coolHead {
+		q.armCooldownTimer()
+	}
+}
+
+// stopCooldowns runs under mu. Pending changes stay in again for reopen.
+func (q *fileQueue) stopCooldowns() {
+	if q.coolTimer != nil {
+		q.coolTimer.Stop()
+	}
+	q.cooldowns = nil
+	q.coolHead = 0
 }
 
 // close ends the queue for good, dropping what is left.
@@ -221,6 +265,7 @@ func (q *fileQueue) close() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.closed, q.discard = true, true
+	q.stopCooldowns()
 	q.work.Broadcast()
 	q.room.Broadcast()
 }
@@ -231,6 +276,7 @@ func (q *fileQueue) finish() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.closed = true
+	q.stopCooldowns()
 	q.work.Broadcast()
 	q.room.Broadcast()
 }
@@ -242,12 +288,11 @@ func (q *fileQueue) reopen() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.closed = false
-	q.epoch++
-	again := q.again
-	q.busy, q.again = map[string]bool{}, map[string]bool{}
-	for p := range again {
+	clear(q.busy)
+	for p := range q.again {
 		q.addLive(p)
 	}
+	clear(q.again)
 }
 
 func (q *fileQueue) size() int {

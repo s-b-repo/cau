@@ -135,9 +135,8 @@ type rcond []rclause
 
 // Hits says which expressions may match one text.
 type Hits struct {
-	set    *Set
-	buf    *hitBuf
-	folded bool
+	set *Set
+	buf *hitBuf
 }
 
 // May reports whether expression i can match the text. False is a proof that it
@@ -188,11 +187,10 @@ func (h Hits) MayAll(from, n int) bool {
 
 // Span returns a line-aligned byte range [lo, hi) of text guaranteed to contain
 // every match of expression i, or ok=false when the observed needle positions
-// prove no match is possible. When no narrowing is safe (or the text had
-// non-ASCII fold runes), it returns (0, len(text), true).
+// prove no match is possible. When no narrowing is safe it returns (0, len(text), true).
 func (h Hits) Span(i int, text string) (lo, hi int, ok bool) {
 	n := len(text)
-	if h.folded || h.buf == nil || i < 0 || i >= len(h.set.noSpan) || h.set.noSpan[i] {
+	if h.buf == nil || i < 0 || i >= len(h.set.noSpan) || h.set.noSpan[i] {
 		return 0, n, true
 	}
 	lo, hi = 0, n
@@ -1072,19 +1070,6 @@ func lowerASCII(b byte) byte {
 	return b
 }
 
-// fold turns the two runes that fold to ASCII but don't lowercase to it into their
-// ASCII letters. See the package doc. Almost no text holds either, so this is two
-// fast searches and a return.
-func fold(text string) string {
-	if strings.Contains(text, longS) {
-		text = strings.ReplaceAll(text, longS, "s")
-	}
-	if strings.Contains(text, kelvin) {
-		text = strings.ReplaceAll(text, kelvin, "k")
-	}
-	return text
-}
-
 func (s *Set) getBuf() *hitBuf {
 	buf := s.bufs.Get().(*hitBuf)
 	for _, id := range buf.dirty {
@@ -1097,14 +1082,16 @@ func (s *Set) getBuf() *hitBuf {
 // Scan finds which expressions may match text.
 func (s *Set) Scan(text string) Hits {
 	buf := s.getBuf()
-	// fold only ever compresses — two runes' bytes become one — so a length
-	// change is exactly "the text was folded", and the word bounds are not
-	// decided on it.
-	before := len(text)
-	text = fold(text)
-	folded := len(text) != before
-	s.walk(text, buf, folded)
-	return Hits{set: s, buf: buf, folded: folded}
+	if !strings.Contains(text, longS) && !strings.Contains(text, kelvin) {
+		s.walk(text, buf)
+		return Hits{set: s, buf: buf}
+	}
+	// Stream-fold U+017F (2 bytes -> 's') and U+212A (3 bytes -> 'k') in place
+	// without copying the text. This keeps word-boundary checks and byte-offset
+	// spans exact everywhere except matches that directly touch a folded rune
+	// (critical for x86-64 binaries where 0xC5 0xBF is a common VEX opcode).
+	s.walkFolded(text, buf)
+	return Hits{set: s, buf: buf}
 }
 
 // ScanBytes is Scan over the bytes of a text. A detector holds a file as bytes
@@ -1112,35 +1099,31 @@ func (s *Set) Scan(text string) Hits {
 // string for the automaton to read would allocate a copy of it every time.
 func (s *Set) ScanBytes(b []byte) Hits {
 	buf := s.getBuf()
-	if !bytes.ContainsRune(b, firstRune(longS)) && !bytes.ContainsRune(b, firstRune(kelvin)) {
-		s.walkBytes(b, buf, false)
-		return Hits{set: s, buf: buf, folded: false}
+	if !bytes.Contains(b, longSBytes) && !bytes.Contains(b, kelvinBytes) {
+		s.walkBytes(b, buf)
+		return Hits{set: s, buf: buf}
 	}
-	// The two runes that fold to ASCII but do not lowercase to it. Almost no
-	// text holds either, so this is two fast searches and a return. The folded
-	// text's byte positions no longer match the caller's, so the word bounds
-	// are not decided on it.
-	s.walkBytes(foldByteFolds(b), buf, true)
-	return Hits{set: s, buf: buf, folded: true}
+	s.walkBytesFolded(b, buf)
+	return Hits{set: s, buf: buf}
 }
 
 // longS and kelvin are the two runes that fold to ASCII but do not lowercase to
 // it. They are written as literals rather than escapes so the fold rules in
-// fold, foldByteFolds and ScanBytes read the same way; the test below is what
-// proves the bytes really are the runes and not their ASCII look-alikes.
+// Scan and ScanBytes read the same way; the test proves the bytes really are
+// the runes and not their ASCII look-alikes.
 const (
-	longS  = "\u017f" // ſ
-	kelvin = "\u212a" // K
+	longS  = "\u017f" // ſ (0xC5 0xBF)
+	kelvin = "\u212a" // K (0xE2 0x84 0xAA)
 )
 
-// walk runs the automaton over text, marking every needle whose literal it
-// ends at a place its bounds allow.
-//
-// folded says the two runes that fold to ASCII but are not ASCII word bytes have
-// already been replaced, so the byte positions no longer match the text the
-// caller's regexp would see: a `\b` beside one of them cannot be decided here,
-// and the needle is accepted unbounded rather than wrongly refused.
-func (s *Set) walk(text string, buf *hitBuf, folded bool) {
+var (
+	longSBytes  = []byte(longS)
+	kelvinBytes = []byte(kelvin)
+)
+
+// walk runs the automaton over text with no folded runes present, marking every
+// needle whose literal ends at a place its bounds allow.
+func (s *Set) walk(text string, buf *hitBuf) {
 	var (
 		next     = s.next
 		class    = &s.class
@@ -1155,7 +1138,7 @@ func (s *Set) walk(text string, buf *hitBuf, folded bool) {
 		if state < 0 {
 			state = -state
 			for _, id := range s.out[state/s.classes] {
-				if s.occursStr(text, id, i, folded) {
+				if s.occursStr(text, id, i) {
 					end := int32(i + 1)
 					if !seen[id] {
 						seen[id] = true
@@ -1169,10 +1152,65 @@ func (s *Set) walk(text string, buf *hitBuf, folded bool) {
 	}
 }
 
+// walkFolded runs the automaton over text while folding U+017F -> 's' and
+// U+212A -> 'k' on the fly without copying text. Because every folded rune adds
+// +1 or +2 bytes compared to ASCII, any match of length L ending at original
+// byte i whose naive start (i - L + 1) is strictly greater than lastFoldEnd
+// cannot contain any folded rune: its original start and \b boundaries are
+// exact. Matches that touch a folded rune conservatively bypass \b and widen
+// minStart to max(0, i - 3*L + 1).
+func (s *Set) walkFolded(text string, buf *hitBuf) {
+	var (
+		next        = s.next
+		class       = &s.class
+		seen        = buf.seen
+		minStart    = buf.minStart
+		maxEnd      = buf.maxEnd
+		needles     = s.needles
+		state       int32
+		lastFoldEnd = -1
+	)
+	for i := 0; i < len(text); i++ {
+		b := text[i]
+		if b == 0xc5 && i+1 < len(text) && text[i+1] == 0xbf {
+			b = 's'
+			i++
+			lastFoldEnd = i
+		} else if b == 0xe2 && i+2 < len(text) && text[i+1] == 0x84 && text[i+2] == 0xaa {
+			b = 'k'
+			i += 2
+			lastFoldEnd = i
+		}
+		state = next[state+int32(class[b])]
+		if state < 0 {
+			state = -state
+			for _, id := range s.out[state/s.classes] {
+				nLen := len(needles[id].text)
+				start := i - nLen + 1
+				touchedFold := start <= lastFoldEnd
+				if touchedFold || s.occursStr(text, id, i) {
+					if touchedFold {
+						start = max(0, i-3*nLen+1)
+					}
+					end := int32(i + 1)
+					if !seen[id] {
+						seen[id] = true
+						buf.dirty = append(buf.dirty, id)
+						minStart[id] = int32(start)
+					} else if int32(start) < minStart[id] {
+						minStart[id] = int32(start)
+					}
+					maxEnd[id] = end
+				}
+			}
+		}
+	}
+}
+
 // occursStr reports whether the needle ending at end is where its bounds allow.
-func (s *Set) occursStr(text string, id int32, end int, folded bool) bool {
+func (s *Set) occursStr(text string, id int32, end int) bool {
 	n := s.needles[id]
-	if folded || (!n.leftBound && !n.rightBound) {
+	if !n.leftBound && !n.rightBound {
 		return true
 	}
 	start := end - len(n.text) + 1
@@ -1189,7 +1227,7 @@ func (s *Set) occursStr(text string, id int32, end int, folded bool) bool {
 }
 
 // walkBytes is walk over bytes.
-func (s *Set) walkBytes(text []byte, buf *hitBuf, folded bool) {
+func (s *Set) walkBytes(text []byte, buf *hitBuf) {
 	var (
 		next     = s.next
 		class    = &s.class
@@ -1204,7 +1242,7 @@ func (s *Set) walkBytes(text []byte, buf *hitBuf, folded bool) {
 		if state < 0 {
 			state = -state
 			for _, id := range s.out[state/s.classes] {
-				if s.occursBytes(text, id, i, folded) {
+				if s.occursBytes(text, id, i) {
 					end := int32(i + 1)
 					if !seen[id] {
 						seen[id] = true
@@ -1218,10 +1256,59 @@ func (s *Set) walkBytes(text []byte, buf *hitBuf, folded bool) {
 	}
 }
 
+// walkBytesFolded is walkFolded over bytes.
+func (s *Set) walkBytesFolded(text []byte, buf *hitBuf) {
+	var (
+		next        = s.next
+		class       = &s.class
+		seen        = buf.seen
+		minStart    = buf.minStart
+		maxEnd      = buf.maxEnd
+		needles     = s.needles
+		state       int32
+		lastFoldEnd = -1
+	)
+	for i := 0; i < len(text); i++ {
+		b := text[i]
+		if b == 0xc5 && i+1 < len(text) && text[i+1] == 0xbf {
+			b = 's'
+			i++
+			lastFoldEnd = i
+		} else if b == 0xe2 && i+2 < len(text) && text[i+1] == 0x84 && text[i+2] == 0xaa {
+			b = 'k'
+			i += 2
+			lastFoldEnd = i
+		}
+		state = next[state+int32(class[b])]
+		if state < 0 {
+			state = -state
+			for _, id := range s.out[state/s.classes] {
+				nLen := len(needles[id].text)
+				start := i - nLen + 1
+				touchedFold := start <= lastFoldEnd
+				if touchedFold || s.occursBytes(text, id, i) {
+					if touchedFold {
+						start = max(0, i-3*nLen+1)
+					}
+					end := int32(i + 1)
+					if !seen[id] {
+						seen[id] = true
+						buf.dirty = append(buf.dirty, id)
+						minStart[id] = int32(start)
+					} else if int32(start) < minStart[id] {
+						minStart[id] = int32(start)
+					}
+					maxEnd[id] = end
+				}
+			}
+		}
+	}
+}
+
 // occursBytes is occursStr over bytes.
-func (s *Set) occursBytes(text []byte, id int32, end int, folded bool) bool {
+func (s *Set) occursBytes(text []byte, id int32, end int) bool {
 	n := s.needles[id]
-	if folded || (!n.leftBound && !n.rightBound) {
+	if !n.leftBound && !n.rightBound {
 		return true
 	}
 	start := end - len(n.text) + 1
@@ -1246,32 +1333,4 @@ func isWordByte(b byte) bool {
 		'0' <= b && b <= '9' ||
 		'a' <= b && b <= 'z' ||
 		'A' <= b && b <= 'Z'
-}
-
-// firstRune is the single rune of a one-rune string, which is how the fold
-// runes are named below.
-func firstRune(s string) rune { return []rune(s)[0] }
-
-// foldByteFolds maps the two runes that fold to ASCII but do not lowercase to
-// it into their ASCII letters, the way fold does for a string. Everything else
-// is passed through untouched: the automaton's class table already folds the
-// ASCII upper case onto the lower, and a needle is never built with upper case
-// in it.
-func foldByteFolds(b []byte) []byte {
-	out := make([]byte, 0, len(b))
-	for i := 0; i < len(b); i++ {
-		switch {
-		case b[i] < 0x80:
-			out = append(out, b[i])
-		case b[i] == 0xc5 && i+1 < len(b) && b[i+1] == 0xbf: // longS
-			out = append(out, 's')
-			i++
-		case b[i] == 0xe2 && i+2 < len(b) && b[i+1] == 0x84 && b[i+2] == 0xaa: // kelvin
-			out = append(out, 'k')
-			i += 2
-		default:
-			out = append(out, b[i])
-		}
-	}
-	return out
 }

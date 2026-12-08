@@ -63,6 +63,8 @@ type Options struct {
 	// what it decodes is left behind for the next detector of the same file.
 	// The zero value decodes locally, which is what every existing caller does.
 	Decoded *safefs.DecodedPrefix
+	// Serial keeps script vector matching on the calling goroutine.
+	Serial bool
 }
 
 func (o Options) threshold() int {
@@ -132,7 +134,7 @@ func Analyze(data []byte, opts Options) *Result {
 	}
 	c := parse(data, format, body)
 	r.Findings = append(r.Findings, c.findings...)
-	r.Findings = append(r.Findings, scanScripts(c.scripts)...)
+	r.Findings = append(r.Findings, scanScripts(c.scripts, opts.Serial)...)
 	r.Findings = append(r.Findings, matchIntel(opts.Intel, c.scripts)...)
 	for _, f := range r.Findings {
 		r.Score += f.Score

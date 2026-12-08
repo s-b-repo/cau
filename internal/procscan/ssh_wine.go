@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/s-b-repo/cau/internal/targets"
 	"github.com/s-b-repo/cau/scanner/linuxpkg"
 )
 
@@ -436,6 +437,19 @@ func wineFindings(rp rawProc) ([]Finding, []string) {
 		})
 	}
 
+	// 4) Suspicious WINEDLLOVERRIDES pointing into dropzones or hidden paths.
+	if rp.wineDllOverrides != "" {
+		norm := strings.ToLower(strings.ReplaceAll(rp.wineDllOverrides, `\`, `/`))
+		if strings.Contains(norm, "/tmp/") || strings.Contains(norm, "/var/tmp/") ||
+			strings.Contains(norm, "/dev/shm/") || strings.Contains(norm, "z:/tmp/") {
+			out = append(out, Finding{
+				Class: "procscan.wine.dll-override", Score: 8, Technique: techDLLHijack,
+				Detail:   "Wine process sets WINEDLLOVERRIDES pointing into a world-writable dropzone",
+				Evidence: trunc(rp.wineDllOverrides, 160),
+			})
+		}
+	}
+
 	payloads := make([]string, 0, len(payloadSet))
 	for p := range payloadSet {
 		payloads = append(payloads, p)
@@ -450,24 +464,10 @@ func hasWinePayloadExt(s string) bool {
 }
 
 // resolveWinePath maps Windows drive paths used under Wine (Z:\... -> /...,
-// C:\... -> <WINEPREFIX>/drive_c/...) and direct POSIX paths to Linux paths.
+// C:\... -> <WINEPREFIX>/drive_c/..., and arbitrary dosdevices drive letters
+// such as D:\... mapped to external storage) and POSIX paths to Linux paths.
 func resolveWinePath(tok, prefix string) string {
-	if strings.HasPrefix(tok, "/") {
-		return filepath.Clean(tok)
-	}
-	if len(tok) >= 3 && tok[1] == ':' && (tok[2] == '\\' || tok[2] == '/') {
-		drive := strings.ToLower(tok[:1])
-		rest := strings.ReplaceAll(tok[3:], `\`, `/`)
-		switch drive {
-		case "z":
-			return filepath.Clean("/" + rest)
-		case "c":
-			if prefix != "" {
-				return filepath.Clean(filepath.Join(prefix, "drive_c", rest))
-			}
-		}
-	}
-	return ""
+	return targets.ResolveWinePath(tok, prefix)
 }
 
 func isWineDropzone(p string) bool {
@@ -480,6 +480,9 @@ func isWineDropzone(p string) bool {
 			return true
 		}
 	}
+	if strings.Contains(norm, "/appdata/local/temp/") || strings.Contains(norm, "/windows/temp/") {
+		return true
+	}
 	// Hidden directories outside normal Wine/Steam/Flatpak user prefixes.
 	if strings.Contains(norm, "/.") {
 		for _, allowed := range []string{
@@ -490,7 +493,7 @@ func isWineDropzone(p string) bool {
 			if strings.Contains(norm, allowed) {
 				// Still flag a hidden component nested inside the allowed prefix.
 				after := norm[strings.Index(norm, allowed)+len(allowed):]
-				return strings.Contains(after, "/.")
+				return strings.HasPrefix(after, ".") || strings.Contains(after, "/.")
 			}
 		}
 		return true

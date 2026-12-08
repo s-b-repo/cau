@@ -85,6 +85,8 @@ jobs:
         with:
           msystem: CLANGARM64
           update: true
+          # The ARM64 image can finish package installation without paccache.
+          cache: false
           path-type: inherit
           install: >-
             autoconf automake bison curl file flex libtool make unzip zip

@@ -96,6 +96,13 @@ func (w *nativeWatch) Lost() int { return 0 }
 // answers with a sweep, or it does not.
 func (w *nativeWatch) Heal(func(Event)) []string { return nil }
 
+// AddRoot is a no-op on native fixed-root backends; dynamic roots are covered
+// by the defender's periodic sweep on these platforms.
+func (w *nativeWatch) AddRoot(string, int, func(string)) (int, bool) { return 0, false }
+
+// RemoveRoot is a no-op on native fixed-root backends.
+func (w *nativeWatch) RemoveRoot(string) {}
+
 func (w *nativeWatch) Run(fn func(Event)) error {
 	for {
 		select {

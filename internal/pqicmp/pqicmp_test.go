@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -514,7 +515,7 @@ func TestUDPICMPAndDashboardToDashboardRelay(t *testing.T) {
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if len(dash2.Alerts(5)) == 1 {
+		if local := dash1.Alerts(5); len(local) == 1 && local[0].Relayed && len(dash2.Alerts(5)) == 1 {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
@@ -527,5 +528,157 @@ func TestUDPICMPAndDashboardToDashboardRelay(t *testing.T) {
 	}
 	if len(a2) != 1 || !strings.Contains(string(a2[0].Payload), "c2.beacon.dns") {
 		t.Fatalf("expected relayed alert on dashboard 2, got %+v", a2)
+	}
+}
+
+type stalledAlertRelay struct {
+	PacketTransport
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestHTTPSShardWindowsOverlap(t *testing.T) {
+	priv, pub, err := GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dash, err := NewDashboard(DashboardOptions{PrivateKey: priv, APIToken: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	laterStripe := make(chan struct{})
+	handler := dash.Handler()
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		wire, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		_, _, _, payload, err := ParseICMPEcho(false, wire)
+		if err != nil {
+			return nil, err
+		}
+		p, err := UnmarshalPacket(payload)
+		if err != nil {
+			return nil, err
+		}
+		if p.StripeIndex == 0 && p.ShardIndex == 0 {
+			select {
+			case <-laterStripe:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		} else if p.StripeIndex == 1 {
+			once.Do(func() { close(laterStripe) })
+		}
+		r.Body = io.NopCloser(bytes.NewReader(wire))
+		r.RemoteAddr = "127.0.0.1:10000"
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, r)
+		return response.Result(), nil
+	})}
+	transport := NewHTTPSFECTransport(HTTPSFECOptions{Client: client, APIToken: "test-token"})
+	sender, err := NewSender(SenderOptions{
+		Targets: []string{"https://dashboard.test"}, Recipient: pub, Transport: transport, MaxShardPayload: 256,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	payload := []byte(`{"rule":"telemetry-test"}`)
+	sent, err := sender.SendPayload(ctx, payload)
+	if err != nil || sent < 2*TotalShards {
+		t.Fatalf("sent %d shards with error %v", sent, err)
+	}
+	if alerts := dash.Alerts(0); len(alerts) != 1 || !bytes.Equal(alerts[0].Payload, payload) {
+		t.Fatalf("reassembled alerts: %+v", alerts)
+	}
+}
+
+func (r *stalledAlertRelay) SendEcho(ctx context.Context, _ string, _, _ uint16, _ []byte) error {
+	r.once.Do(func() { close(r.started) })
+	select {
+	case <-r.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestICMPStoresAlertsWhileRelayIsStalled(t *testing.T) {
+	priv, pub, err := GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := newLossyMemTransport(0)
+	defer transport.Close()
+	upstream := &stalledAlertRelay{started: make(chan struct{}), release: make(chan struct{})}
+	relay, err := NewSender(SenderOptions{Targets: []string{"upstream"}, Recipient: pub, Transport: upstream})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender, err := NewSender(SenderOptions{Targets: []string{"local"}, Recipient: pub, Transport: transport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "alerts.jsonl")
+	opts := DashboardOptions{PrivateKey: priv, Transport: transport, Relay: relay, LogPath: logPath, MaxAlerts: 4}
+	dash, err := NewDashboard(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	done := make(chan error, 1)
+	go func() { done <- dash.ServeICMP(ctx) }()
+	defer cancel()
+	const count = alertQueueSize + 3
+	for i := range count {
+		if _, err := sender.Send(ctx, []map[string]any{{"alert": i}}); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			select {
+			case <-upstream.started:
+			case <-ctx.Done():
+				t.Fatal("relay never started")
+			}
+		}
+	}
+	for ctx.Err() == nil && dash.Health().AlertsTotal < alertQueueSize+1 {
+		time.Sleep(time.Millisecond)
+	}
+	alerts := dash.Alerts(0)
+	if len(alerts) != opts.MaxAlerts || alerts[0].ID < alertQueueSize {
+		t.Fatalf("local alerts stalled with the upstream: %+v", alerts)
+	}
+	close(upstream.release)
+	for ctx.Err() == nil && dash.Health().RelayedTotal < count {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if health := dash.Health(); health.RelayErrors != 0 || health.RelayedTotal != count {
+		t.Fatalf("relay counters after draining: %+v", health)
+	}
+	reloaded, err := NewDashboard(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, alert := range reloaded.Alerts(0) {
+		if alert.ID != uint64(count-i) || !alert.Relayed {
+			t.Fatalf("log reloaded an older alert in slot %d: id=%d", i, alert.ID)
+		}
+	}
+	if reloaded.Health().AlertsBuffered != opts.MaxAlerts {
+		t.Fatal("reloading the log lost buffered alerts")
 	}
 }

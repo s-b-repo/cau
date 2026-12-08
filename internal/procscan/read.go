@@ -82,6 +82,8 @@ func readProcWithNetCache(root string, pid int, netCache *netnsTCPCache) (rawPro
 			rp.sshAuthSock = v
 		} else if v, ok := strings.CutPrefix(kv, "WINEPREFIX="); ok {
 			rp.winePrefix = v
+		} else if v, ok := strings.CutPrefix(kv, "WINEDLLOVERRIDES="); ok {
+			rp.wineDllOverrides = v
 		} else if v, ok := strings.CutPrefix(kv, "HOME="); ok {
 			rp.homeDir = v
 		}

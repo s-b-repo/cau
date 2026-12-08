@@ -49,7 +49,7 @@ Append a hash signature to the database.
 .B cau add-fuzzy \fR[\fPflags\fR]
 Append a TLSH, ssdeep or imphash signature.
 .TP
-.B cau eval \fR<\fBvalidate\fP|\fBrun\fP|\fBreport\fP|\fBdiff\fP|\fBgate\fP|\fBpolicy\fP\fR>
+.B cau eval \fR<\fBvalidate\fP|\fBrun\fP|\fBreport\fP|\fBdiff\fP|\fBgate\fP|\fBpolicy\fP|\fBtemporal\fP\fR>
 Corpus evaluation harness: validate a manifest, run it, report on it, diff two
 runs and gate a run against a measured baseline.
 .TP
@@ -135,7 +135,9 @@ expected nameserver addresses.
 .B cau defend \fR[\fPflags\fR]
 Chain every detection layer: correlate process, file, network, persistence,
 kernel, canary and package findings into incidents, take in telemetry from other
-hosts and sensors with \fB\-\-ingest\fR, scan new files as they land, and respond
+hosts and sensors with \fB\-\-ingest\fR, scan new files as they land, forward
+alerts to a SIEM or a post-quantum Management Dashboard with
+\fB\-\-pq\-icmp\-target\fR and \fB\-\-pq\-icmp\-pubkey\fR, and respond
 to confirmed attacks with \fB\-\-respond\fR, \fB\-\-quarantine\fR and
 \fB\-\-netblock\fR. On Linux, \fB\-\-report\-only\fR keeps passive packet
 collection enabled. \fB\-\-packet\-interface\fR selects the capture
@@ -167,6 +169,13 @@ Use \fB\-\-format json\fR for source coverage and protection state.
 Show cau defend incidents as desktop notifications through the freedesktop
 notification service (KDE Plasma, GNOME). Alert text is escaped and spoofing
 characters are made visible. Use \fB\-\-once \-\-dry\-run\fR to print instead.
+.TP
+.B cau pq\-icmp \fR<\fBkeygen\fP|\fBacl\fP|\fBdashboard\fP|\fBsend\fP|\fBfetch\fP|\fBcommand\fP|\fBtunnel\fP|\fBdeploy\fP\fR> [\fPflags\fR]
+Post-quantum encrypted (ML-KEM-1024 + X25519 + HKDF-SHA256 + AES-256-GCM)
+4-packet QUIC-FEC alert transport (raw ICMPv4/ICMPv6, UDP, or HTTPS/Cloudflare
+Tunnel) and True Zero-Trust Management Dashboard API gated by deny-by-default
+role and agent-scoped ACLs, Double 8-Digit TOTP (Fail-Anywhere-Restart), and
+optional 2-admin quorum for mass commands.
 .TP
 .B cau capabilities \fR[\fPflags\fR]
 List platform-provided scan, watch, vault, inventory, patch, DNS, security posture, service and kernel
@@ -217,6 +226,11 @@ Scan a single file (positional arguments are accepted too).
 .TP
 .BR \-dir " " \fIdirectory\fR
 Scan a directory recursively.
+.TP
+.BR \-external\fR, \fB\-wine\fR, \fB\-vms\fR, \fB\-skip\-vm\-disks
+Auto-discover and scan mounted external/removable storage, installed
+Wine/Proton prefixes, and installed VM configs/shared folders (VirtualBox,
+libvirt/QEMU/KVM, VMware) while skipping large virtual disk image blobs.
 .TP
 .BR \-db " " "\fIfile\fR"
 The hash signature database. When omitted it is auto-discovered.

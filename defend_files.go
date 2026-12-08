@@ -14,6 +14,7 @@ import (
 	"github.com/s-b-repo/cau/internal/quarantine"
 	"github.com/s-b-repo/cau/internal/report"
 	"github.com/s-b-repo/cau/internal/safefs"
+	"github.com/s-b-repo/cau/internal/targets"
 	"github.com/s-b-repo/cau/internal/watch"
 	"github.com/s-b-repo/cau/scanner"
 	"github.com/s-b-repo/cau/scanner/fusion"
@@ -102,6 +103,12 @@ func (d *defender) enqueue(path string) {
 	if d.excluded(path) {
 		return
 	}
+	d.noteExternalChange(path)
+	if targets.IsVMDiskImageExt(path) {
+		if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() && targets.ShouldSkipInDefend(path, fi.Size()) {
+			return
+		}
+	}
 	if !d.queue.push(path) {
 		d.requestSweep()
 	}
@@ -119,7 +126,7 @@ func (d *defender) enqueue(path string) {
 	// startup directory is one — pay for a full network scan and a canary check
 	// that a file cannot affect. On a host whose watched trees are busy that is
 	// the difference between answering a change and answering it four times.
-	if !d.desktopHost && !isDropZone(path) {
+	if !d.desktopHost && !isDropZone(path) && !d.isDynamicDropZone(path) {
 		d.wakeProcess.fire()
 		d.wakePersistence.fire()
 	} else if d.desktopHost && startupWatchPath(path) {
@@ -272,6 +279,7 @@ func (d *defender) sweepRoots() {
 			return nil
 		})
 	})
+	d.sweepDynamicTargets()
 }
 
 // scanFile runs the engine, once per file version. name is the path the evidence
@@ -305,6 +313,9 @@ func (d *defender) scanFile(name, read string) (scanned bool) {
 	e, ok := d.files[key]
 	d.mu.Unlock()
 	if ok && e.stamp == stamp && !e.racy {
+		return false
+	}
+	if read == name && targets.ShouldSkipInDefend(name, fi.Size()) {
 		return false
 	}
 	if fi.Size() > defendMaxScanSize {
@@ -453,14 +464,17 @@ func (d *defender) scanWorker(liveOnly bool) {
 	}
 }
 
-// drainFiles sweeps if one is due and scans everything queued, and returns when
-// the queue is empty.
-func (d *defender) drainFiles() {
+// drainFiles runs optional discovery and the due sweep alongside the workers.
+// Discovery can fill the bounded backlog, so workers must already be draining it.
+func (d *defender) drainFiles(discover func()) {
 	defer d.queue.reopen()
 	parallel.Do(
 		func() { parallel.For(d.workers, d.workers, func(int) { d.scanWorker(false) }) },
 		func() {
 			defer d.queue.finish()
+			if discover != nil {
+				discover()
+			}
 			if d.sweepDue.Swap(false) {
 				d.sweepRoots()
 			}

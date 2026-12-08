@@ -57,6 +57,7 @@ report.
 ```sh
 cau scan --file suspicious.exe
 cau scan --dir ./downloads
+cau scan --external --wine --vms
 cau scan ./build ./dist --format json --output report.json
 cau scan --dir . --format sarif --output cau.sarif --fail-on none
 cau scan --dir / --jobs 16 --no-heuristics --no-static --quiet
@@ -75,6 +76,10 @@ is for links found during the walk.
 |---|---|
 | `--file PATH` | a single file (positional paths are accepted too) |
 | `--dir PATH` | a directory to scan recursively; also sets the SARIF source root |
+| `--external` | auto-discover and scan mounted external/removable storage (USB, SD, optical, `/media`, `/run/media`, `/mnt`) |
+| `--wine` | auto-discover and scan installed Wine, Proton, Bottles, Lutris, Heroic, PlayOnLinux and CrossOver prefixes |
+| `--vms` | auto-discover and scan installed VM configs and shared folders (VirtualBox, libvirt/QEMU/KVM, VMware), skipping large virtual disk image blobs |
+| `--skip-vm-disks` | skip large virtual-machine disk/memory image blobs (`.vdi`, `.vmdk`, `.qcow2`, `.vhd`, `.vhdx`, `.vmem`, `.raw`/`.img`) during directory walks (implied by `--vms`) |
 | `--db PATH` | signature database (default: auto-discovered) |
 | `--rules PATH` | YARA rule file or directory (default: auto-discovered) |
 | `--fuzzy-db PATH` | fuzzy signature database (default: auto-discovered, optional) |
@@ -530,7 +535,7 @@ quiet. Full policy in [network.md](network.md).
 | `--siem <addr>` | | where to forward: IP, host, host:port or full URL. `10.0.0.5` means `https://10.0.0.5:55000` |
 | `--respond <action>` | `stop` | stop, kill or none for confirmed processes. `stop` is reversible and keeps the memory |
 | `--quarantine` | **on** | move confirmed files into the vault |
-| `--block-exe` | **on** | ask the kernel to refuse confirmed files; skipped if cau-kernel is absent **or unreachable from the unit's sandbox** (needs `CAP_BPF` + `bpf(2)`; see [Running as a Service](Running-as-a-Service)) |
+| `--block-exe` | **on** | ask the kernel to refuse confirmed files; skipped if cau-kernel is absent **or unreachable from the unit's sandbox** (needs `CAP_BPF` + `bpf(2)`; see [Running as a Service](../wiki/Running-as-a-Service.md)) |
 | `--netblock` | **on** | drop traffic to and from a confirmed incident's peers; skipped with no firewall |
 | `--block-ttl <dur>` | 1h | how long a block lasts; 0 means until it is removed |
 | `--sever` | off | with `--netblock`: destroy established connections to a blocked peer |
@@ -543,6 +548,9 @@ quiet. Full policy in [network.md](network.md).
 | `--interval <dur>` | 30s | cycle period for the process, persistence, network, canary and external layers |
 | `--watch <dir>` | | watch this tree instead of the default roots; repeatable |
 | `--no-watch` | off | do not watch files in real time |
+| `--no-external` | off | do not auto-discover or watch mounted external/removable storage |
+| `--no-wine` | off | do not auto-discover or watch Wine/Proton prefix drop zones |
+| `--no-vms` | off | do not auto-discover or watch installed VM configs and shared folders |
 | `--once` | off | run one cycle and exit |
 | `--format <fmt>` | `text` | `text` or `json` alerts |
 | `--quarantine-store <dir>` | default vault | vault directory the confirmation files move into |
@@ -554,6 +562,17 @@ quiet. Full policy in [network.md](network.md).
 | `--kernel-events <file>` | auto-discovered | `cau-kernel` guard event log to correlate |
 | `--canary-manifest <file>` | auto-discovered | canary manifest from `cau canary plant` |
 | `--kernel-bin <path>` | `cau-kernel` | the kernel guard binary `--block-exe` drives |
+| `--pq-icmp-target <hosts>` | | comma-separated Management Dashboard target(s) (LAN IP, public IP, or Cloudflare Tunnel `https://` URL) |
+| `--pq-icmp-pubkey <file>` | | recipient dashboard hybrid ML-KEM-1024 + X25519 public key (`.pub`) |
+| `--pq-icmp-channels <n>` | `4` | parallel channels for 4-packet QUIC-FEC striping (max 16) |
+| `--pq-icmp-transport <t>` | `icmp` | PQ-ICMP carrier: `icmp`, `icmp6`, `udp`, or `https` (Cloudflare Tunnel / remote HTTPS) |
+| `--pq-icmp-token-env <var>` | `CAU_DASHBOARD_TOKEN` | env var holding optional dashboard Bearer token for HTTP/HTTPS carriers |
+| `--cf-access-id-env <var>` | `CF_ACCESS_CLIENT_ID` | env var holding Cloudflare Access Service Token ID |
+| `--cf-access-secret-env <var>` | `CF_ACCESS_CLIENT_SECRET` | env var holding Cloudflare Access Service Token Secret |
+
+For post-quantum encrypted forwarding to a separate Management Dashboard over
+raw ICMP, UDP, or Cloudflare Tunnel HTTPS, see [`cau pq-icmp`](#cau-pq-icmp)
+and the wire specification in [protocols.md](protocols.md).
 
 `packaging/systemd/cau-defend.service` runs it as a service, defending, with
 `--report-only` documented in the unit for operators who want to watch first.
@@ -1226,6 +1245,79 @@ The log follows from its end, so earlier incidents are not replayed unless
 `--from-start` is given; rotation and truncation are followed, and a line over
 1 MiB is skipped. Exit codes: 0 stopped cleanly, 2 the log or the session bus
 could not be used, 3 output error, 4 usage.
+
+## cau pq-icmp
+
+Post-quantum encrypted (`ML-KEM-1024 + X25519 + HKDF-SHA256 + AES-256-GCM`)
+multi-channel alert transport with 4-packet QUIC-style Forward Error Correction
+(`3` data shards + `1` XOR parity shard; tolerates any 1-of-4 shard loss) and a
+True Zero-Trust Management Dashboard API gated by deny-by-default role/agent
+ACLs and **Double 8-Digit TOTP** (*Fail-Anywhere-Restart*, single-use codes,
+optional 2-admin quorum for mass actions). Works over raw ICMPv4/ICMPv6,
+UDP-encapsulated ICMP, or HTTPS / Cloudflare Tunnel (`cloudflared`).
+
+For the full binary wire format (`PQIC` v1 and `CAUQ` v1), Double-TOTP state
+machine, and HTTP API endpoints, see [protocols.md](protocols.md). For step-by-step
+server and endpoint deployment, see [GUIDE.md](GUIDE.md#6-pq-icmp-zero-trust-management-dashboard--remote-agents-free--mit).
+
+```sh
+# 1. Automated first-time Zero-Trust dashboard deployment (keys, ACL, TOTP URIs, systemd, cloudflared, agent bundle)
+cau pq-icmp deploy --dir /etc/cau/dashboard --mode cloudflare --hostname dash.example.com --admin alice --admin2 bob --quorum 2
+
+# 2. Manual setup: generate hybrid PQ key pair and initialize ACL
+cau pq-icmp keygen --out /etc/cau/dashboard/dashboard
+cau pq-icmp acl init --file /etc/cau/dashboard/acl.json --quorum 2
+cau pq-icmp acl add-user --file /etc/cau/dashboard/acl.json --user alice --role admin --agents "*"
+
+# 3. Run the Management Dashboard (loopback behind Cloudflare Tunnel, or 0.0.0.0:8443 on LAN)
+cau pq-icmp dashboard \
+  --key /etc/cau/dashboard/dashboard.key \
+  --acl /etc/cau/dashboard/acl.json \
+  --audit-log /etc/cau/dashboard/audit.jsonl \
+  --log /etc/cau/dashboard/alerts.jsonl \
+  --http 127.0.0.1:8443 \
+  --transport none \
+  --cf-tunnel-hostname dash.example.com
+
+# 4. Send a test quantum-encrypted alert (4-packet QUIC-FEC over HTTPS/Cloudflare or raw ICMP)
+cau pq-icmp send --target https://dash.example.com --pubkey /etc/cau/dashboard/dashboard.pub \
+  --transport https --channels 4 --message '{"rule":"probe","severity":"info"}'
+
+# 5. Fetch alerts with end-to-end PQ encryption and Double 8-Digit TOTP read session
+cau pq-icmp fetch --url https://dash.example.com --user alice --totp1 12345678 --totp2 87654321 --limit 50
+
+# 6. Dispatch a serious command (requires fresh Double 8-Digit TOTP; 2nd admin approves when quorum=2)
+cau pq-icmp command --url https://dash.example.com --user alice --totp1 11223344 --totp2 55667788 \
+  --action mass_quarantine --targets "workstations/*" --artifact "sha256:e3b0c442..." --reason "IR-42"
+cau pq-icmp command --url https://dash.example.com --user bob --totp1 22334455 --totp2 66778899 \
+  --approve <command-id>
+
+# 7. Generate Cloudflare Tunnel ingress YAML and hardened systemd unit
+cau pq-icmp tunnel config --hostname dash.example.com --service http://127.0.0.1:8443 --systemd
+```
+
+### Subcommands and flags
+
+- **`cau pq-icmp deploy`** — fail-closed first-time server bootstrap (refuses to overwrite existing keys/ACL unless `--force` is given). Creates `0700` state directory, hybrid key pair, default-deny ACL, `enrollment-uris.txt` (`0600` — scan onto two separate authenticator apps and `shred` immediately), `cau-dashboard.service`, optional `cloudflared` YAML/unit, and an `agent-bundle/` directory for remote endpoints:
+  - `--dir <path>` (default `./cau-dashboard-deploy`), `--mode <cloudflare|lan|internet>` (default `cloudflare`), `--hostname <fqdn|ip>`, `--tunnel-id <uuid>`, `--http <addr>`, `--transport <none|icmp|icmp6|udp>`, `--listen <addr>`, `--bin <path>` (default `/usr/local/bin/cau`), `--service-user <user>` (default `cau-dash`), `--admin <user>` (default `admin`), `--admin2 <user>`, `--quorum <1|2>` (default `1`), `--cidrs <list>`, `--cf-access-aud <aud>`, `--cf-require-access`, `--force`, `--json`.
+- **`cau pq-icmp keygen`** — generates a hybrid `ML-KEM-1024 + X25519` key pair (`<prefix>.key` mode `0600` and `<prefix>.pub` mode `0644`):
+  - `--out <prefix>` (default `cau-pqicmp`).
+- **`cau pq-icmp acl <init|add-user|list|revoke|code>`** — manages the deny-by-default Zero-Trust ACL (`0600`):
+  - `init`: `--file <path>` (default `cau-acl.json`), `--quorum <1|2>` (default `1`).
+  - `add-user`: `--file`, `--user`, `--role <viewer|auditor|responder|admin>` (default `responder`), `--agents <patterns>`, `--cidrs <list>`, `--issuer <label>` (default `CAU-ZeroTrust`). Prints separate Layer 1 and Layer 2 `otpauth://` URIs (8-digit, 30s, HMAC-SHA256).
+  - `list`: `--file`.
+  - `revoke`: `--file`, `--user`.
+  - `code`: `--seed <base32>`, `--seed-env <var>`, `--algo <SHA256|SHA1>` (default `SHA256`). Generates the current 8-digit TOTP code for testing or automation.
+- **`cau pq-icmp dashboard`** — runs the Management Dashboard API and packet/HTTP ingestor:
+  - `--key <file>` (required), `--http <addr>` (default `127.0.0.1:8443`), `--listen <addr>`, `--transport <icmp|icmp6|udp|none>` (default `icmp`), `--token-env <var>` (default `CAU_DASHBOARD_TOKEN`), `--acl <file>`, `--audit-log <file>`, `--totp-skew <n>` (default `0`, strict 30s window), `--cf-tunnel-hostname <fqdn>`, `--cf-tunnel-id <uuid>`, `--cf-trusted-proxies <cidrs>`, `--cf-access-aud <aud>`, `--cf-require-access`, `--log <file>`, `--max-alerts <n>` (default `1000`), `--relay-target <hosts>`, `--relay-pubkey <file>`, `--relay-channels <n>` (default `4`), `--relay-transport <t>`, `--cf-access-id-env <var>`, `--cf-access-secret-env <var>`.
+- **`cau pq-icmp send`** — encrypts and transmits one alert payload:
+  - `--target <hosts>` (required), `--pubkey <file>` (required), `--channels <n>` (default `4`, max `16`), `--transport <icmp|icmp6|udp|https|http>` (default `icmp`; `https` uses 4-packet QUIC-FEC over HTTPS, `http` sends a single PQ envelope), `--token-env <var>`, `--cf-access-id-env <var>`, `--cf-access-secret-env <var>`, `--message <text|json>`, `--file <path>`.
+- **`cau pq-icmp fetch`** — performs an ephemeral PQ key exchange to retrieve decrypted alerts over HTTP/HTTPS:
+  - `--url <url>` (default `http://127.0.0.1:8443`), `--limit <n>` (default `50`), `--user <name>`, `--totp1 <8-digits>`, `--totp2 <8-digits>`, `--token-env <var>`, `--cf-access-id-env <var>`, `--cf-access-secret-env <var>`.
+- **`cau pq-icmp command`** — authorizes and dispatches (or approves) a serious response command using fresh Double 8-Digit TOTP:
+  - `--url <url>`, `--user <name>`, `--totp1 <8-digits>`, `--totp2 <8-digits>`, `--action <mass_quarantine|mass_allow|quarantine|allow|isolate|kill>`, `--targets <list>`, `--artifact <path|hash|rule>`, `--reason <ticket>`, `--approve <command-id>`, `--cf-access-id-env <var>`, `--cf-access-secret-env <var>`.
+- **`cau pq-icmp tunnel config`** — prints a `cloudflared` ingress YAML (and optional systemd unit) for exposing the dashboard behind Cloudflare Tunnel:
+  - `--hostname <fqdn>`, `--tunnel-id <uuid>`, `--service <url>` (default `http://127.0.0.1:8443`), `--credentials-file <path>`, `--systemd`.
 
 ## cau capabilities
 

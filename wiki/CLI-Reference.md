@@ -12,6 +12,7 @@ the paths, and everything after `--` is a path.
 | `cau persist` | read-only persistence audit, of a live host or a mounted disk |
 | `cau defend` | the resident agent: every layer, correlated incidents, real-time file scanning, automatic response. `--report-only` watches without acting |
 | `cau notify` | show `cau defend` incidents as desktop notifications (KDE Plasma, GNOME); reads the incident log and changes nothing |
+| `cau pq-icmp` | post-quantum encrypted (`ML-KEM-1024 + X25519 + AES-256-GCM`) 4-packet QUIC-FEC alert transport (ICMP, UDP, HTTPS/Cloudflare Tunnel) and Zero-Trust Management Dashboard (`deploy`, `keygen`, `acl`, `dashboard`, `send`, `fetch`, `command`, `tunnel`) |
 | `cau boot-scan` | read-only boot-chain scan: MBR, GPT, the ESP, Secure Boot and dbx, WPBT, option ROMs |
 | `cau firmware` | parse a UEFI image: module inventory through LZMA and nested volumes, integrity, rules, implant blocklist |
 | `cau hwid` | snapshot the hardware identity; `--record` / `--check` against a baseline, `--redact` for sharing |
@@ -24,7 +25,7 @@ the paths, and everything after `--` is a path.
 | `cau hash` | print SHA-256, imphash, TLSH, ssdeep digests |
 | `cau cluster` | group PE files by import-table similarity |
 | `cau add-hash` / `cau add-fuzzy` | append a signature to the database |
-| `cau eval` | corpus evaluation harness (validate/run/report/diff/gate) |
+| `cau eval` | corpus evaluation harness (`validate` / `run` / `report` / `diff` / `gate` / `policy` / `temporal`) |
 | `cau heldout` | manage the encrypted held-out recall corpus (init/pull/add/remove/list/manifest) |
 | `cau rules` | `lint` / `list` the YARA rules |
 | `cau coverage` | ATT&CK coverage matrix derived from content; `--frameworks` for the Unified Kill Chain view |
@@ -38,7 +39,7 @@ the paths, and everything after `--` is a path.
 | `cau selftest` | verify detection content, the feed, the config and the binary against a baseline |
 | `cau honesty` | what is covered, what was measured and whether the content is intact, with no overall score |
 | `cau verify-self` | verify this binary against the signed release manifest |
-| `cau bundle` | `update` / `checksums` / `sbom` — produce signed release artifacts and a CycloneDX SBOM (CI) |
+| `cau bundle` | `update` / `checksums` / `sbom` / `keygen` — produce signed release artifacts (`--hybrid` for Ed25519 + ML-DSA-65) and a CycloneDX SBOM (CI) |
 | `cau completion` | print a shell completion script (bash, zsh or fish) |
 | `cau version` | print the version |
 
@@ -65,6 +66,22 @@ or `--packet-window <duration>` to change the six-second one-shot window.
 findings are advisory. One-shot `net` and `defend --once` return 2 when
 packet collection is incomplete and there are no findings.
 [Network detection and response](https://github.com/s-b-repo/cau/blob/main/docs/network.md)
+
+## Post-quantum transport & Zero-Trust Dashboard (`cau pq-icmp`)
+
+`cau defend` forwards alerts to a dedicated Management Dashboard using
+`--pq-icmp-target`, `--pq-icmp-pubkey`, `--pq-icmp-transport` (`icmp`, `icmp6`,
+`udp`, `https`), `--pq-icmp-channels`, `--pq-icmp-token-env`,
+`--cf-access-id-env`, and `--cf-access-secret-env`.
+
+```sh
+cau pq-icmp deploy --dir /etc/cau/dashboard --mode cloudflare --hostname dash.example.com --admin alice --admin2 bob --quorum 2
+cau pq-icmp send --target https://dash.example.com --pubkey /etc/cau/dashboard/dashboard.pub --transport https --channels 4 --message '{"event":"test"}'
+cau pq-icmp fetch --url https://dash.example.com --user alice --totp1 12345678 --totp2 87654321
+cau pq-icmp command --url https://dash.example.com --user alice --totp1 11223344 --totp2 55667788 --action mass_quarantine --targets "workstations/*" --artifact "sha256:..." --reason "IR-42"
+```
+
+See [Complete Guide §6](Complete-Guide#6-pq-icmp-zero-trust-management-dashboard--remote-agents-free--mit) and [Communication Protocols](Communication-Protocols).
 
 ## Exit codes
 

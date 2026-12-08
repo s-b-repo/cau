@@ -5,6 +5,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/s-b-repo/cau/internal/parallel"
 	"github.com/s-b-repo/cau/internal/safefs"
 )
 
@@ -26,6 +27,10 @@ type Options struct {
 	// expensive step on large inputs; callers that only want the PE anatomy
 	// can turn it off.
 	NoFuzzy bool
+	// Serial disables internal parallel.Share fan-out across entropy, TLSH,
+	// ssdeep, and binary header parsing so resident daemons keep CPU usage
+	// strictly bounded by worker count.
+	Serial bool
 	// MaxSize overrides DefaultMaxSize for AnalyzeFile (0 = default).
 	MaxSize int64
 }
@@ -147,50 +152,69 @@ func Analyze(data []byte, opts Options) *Result {
 		now = time.Now()
 	}
 
-	r.Entropy, r.Profile = entropyAndProfile(data, DefaultEntropyWindow)
-	if !opts.NoFuzzy {
-		r.Fuzzy = ComputeFuzzy(data)
+	var anoms []Anomaly
+	parseFormat := func() {
+		switch {
+		case IsPE(data):
+			p, err := ParsePE(data)
+			if err != nil {
+				r.ParseError = err.Error()
+				anoms = append(anoms, Anomaly{Class: "format.unparseable", Category: CatFormat, Score: 2,
+					Detail: "MZ/PE signature present but headers could not be parsed: " + err.Error()})
+			} else {
+				r.IsPE = true
+				r.PE = p
+				p.ImportCount = 0
+				for _, d := range p.Imports {
+					p.ImportCount += len(d.Functions)
+				}
+				anoms = append(anoms, anomalies(p, now)...)
+			}
+		case IsELF(data):
+			e, err := ParseELF(data)
+			if err != nil {
+				r.ParseError = err.Error()
+				anoms = append(anoms, Anomaly{Class: "format.unparseable", Category: CatFormat, Score: 2,
+					Detail: "ELF signature present but headers could not be parsed: " + err.Error()})
+			} else {
+				r.IsELF = true
+				r.ELF = e
+				anoms = append(anoms, elfAnomalies(e)...)
+			}
+		case IsMachO(data):
+			mo, err := ParseMachO(data)
+			if err != nil {
+				r.ParseError = err.Error()
+				anoms = append(anoms, Anomaly{Class: "format.unparseable", Category: CatFormat, Score: 2,
+					Detail: "Mach-O signature present but headers could not be parsed: " + err.Error()})
+			} else {
+				r.IsMachO = true
+				r.MachO = mo
+				anoms = append(anoms, machoAnomalies(mo)...)
+			}
+		}
 	}
 
-	var anoms []Anomaly
-	switch {
-	case IsPE(data):
-		p, err := ParsePE(data)
-		if err != nil {
-			r.ParseError = err.Error()
-			anoms = append(anoms, Anomaly{Class: "format.unparseable", Category: CatFormat, Score: 2,
-				Detail: "MZ/PE signature present but headers could not be parsed: " + err.Error()})
-		} else {
-			r.IsPE = true
-			r.PE = p
-			p.ImportCount = 0
-			for _, d := range p.Imports {
-				p.ImportCount += len(d.Functions)
-			}
-			anoms = append(anoms, anomalies(p, now)...)
+	if opts.Serial || len(data) < fuzzyParallelFrom {
+		r.Entropy, r.Profile = entropyAndProfile(data, DefaultEntropyWindow)
+		if !opts.NoFuzzy {
+			r.Fuzzy.TLSH, r.Fuzzy.TLSHNote = computeTLSH(data)
+			r.Fuzzy.SSDeep, r.Fuzzy.SSDeepNote = computeSSDeep(data)
 		}
-	case IsELF(data):
-		e, err := ParseELF(data)
-		if err != nil {
-			r.ParseError = err.Error()
-			anoms = append(anoms, Anomaly{Class: "format.unparseable", Category: CatFormat, Score: 2,
-				Detail: "ELF signature present but headers could not be parsed: " + err.Error()})
-		} else {
-			r.IsELF = true
-			r.ELF = e
-			anoms = append(anoms, elfAnomalies(e)...)
+		parseFormat()
+	} else {
+		// Entropy, TLSH, ssdeep, and PE/ELF/Mach-O parsing are independent
+		// read-only passes over data; overlap them on idle CPUs via parallel.Share.
+		tasks := make([]func(), 0, 4)
+		tasks = append(tasks, func() { r.Entropy, r.Profile = entropyAndProfile(data, DefaultEntropyWindow) })
+		if !opts.NoFuzzy {
+			tasks = append(tasks,
+				func() { r.Fuzzy.TLSH, r.Fuzzy.TLSHNote = computeTLSH(data) },
+				func() { r.Fuzzy.SSDeep, r.Fuzzy.SSDeepNote = computeSSDeep(data) },
+			)
 		}
-	case IsMachO(data):
-		mo, err := ParseMachO(data)
-		if err != nil {
-			r.ParseError = err.Error()
-			anoms = append(anoms, Anomaly{Class: "format.unparseable", Category: CatFormat, Score: 2,
-				Detail: "Mach-O signature present but headers could not be parsed: " + err.Error()})
-		} else {
-			r.IsMachO = true
-			r.MachO = mo
-			anoms = append(anoms, machoAnomalies(mo)...)
-		}
+		tasks = append(tasks, parseFormat)
+		parallel.Share(len(tasks), func(i int) { tasks[i]() })
 	}
 	if opts.FuzzyDB != nil {
 		r.FuzzyMatches = opts.FuzzyDB.Lookup(r.Fuzzy, r.Imphash())

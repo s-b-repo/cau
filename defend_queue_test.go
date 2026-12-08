@@ -247,6 +247,27 @@ func TestCooledFileIsReleasedWithoutARescan(t *testing.T) {
 	}
 }
 
+func TestCooldownTimerRearmsForTheNextPath(t *testing.T) {
+	q := newFileQueue(10, 30*time.Millisecond)
+	defer q.close()
+	for _, path := range []string{"/a", "/b"} {
+		q.push(path)
+	}
+	for range 2 {
+		q.pop(false)
+	}
+	for _, path := range []string{"/a", "/b"} {
+		q.done(path)
+		q.push(path)
+		time.Sleep(time.Millisecond)
+	}
+	for _, path := range []string{"/a", "/b"} {
+		if got := popNow(t, q, false); got != path {
+			t.Fatalf("popped %q, want %q", got, path)
+		}
+	}
+}
+
 // A synchronous pass must not lose a change to, or wait on, a cooldown.
 func TestReopenDeliversPendingChanges(t *testing.T) {
 	q := newFileQueue(10, time.Hour)
