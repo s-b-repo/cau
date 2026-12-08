@@ -45,6 +45,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"runtime"
 	"sort"
 	"strconv"
@@ -59,15 +60,20 @@ const DefaultThreshold = 5
 
 // ATT&CK technique ids used by this package.
 const (
-	techAppLayer    = "T1071"     // Application Layer Protocol
-	techWebProto    = "T1071.001" // Application Layer Protocol: Web Protocols
-	techDNSProto    = "T1071.004" // Application Layer Protocol: DNS
-	techNonStdPort  = "T1571"     // Non-Standard Port
-	techUnixShell   = "T1059.004" // Command and Scripting Interpreter: Unix Shell
-	techFileless    = "T1620"     // Reflective Code Loading
-	techDiscovery   = "T1046"     // Network Service Discovery
-	techARPPoison   = "T1557.002" // Adversary-in-the-Middle: ARP Cache Poisoning
-	techProtoTunnel = "T1572"     // Protocol Tunneling
+	techAppLayer      = "T1071"     // Application Layer Protocol
+	techWebProto      = "T1071.001" // Application Layer Protocol: Web Protocols
+	techDNSProto      = "T1071.004" // Application Layer Protocol: DNS
+	techNonStdPort    = "T1571"     // Non-Standard Port
+	techUnixShell     = "T1059.004" // Command and Scripting Interpreter: Unix Shell
+	techFileless      = "T1620"     // Reflective Code Loading
+	techDiscovery     = "T1046"     // Network Service Discovery
+	techARPPoison     = "T1557.002" // Adversary-in-the-Middle: ARP Cache Poisoning
+	techProtoTunnel   = "T1572"     // Protocol Tunneling
+	techSSH           = "T1021.004" // Remote Services: SSH
+	techBruteForce    = "T1110"     // Brute Force
+	techIMDS          = "T1552.005" // Unsecured Credentials: Cloud Instance Metadata API
+	techProxy         = "T1090"     // Proxy
+	techMultiHopProxy = "T1090.003" // Proxy: Multi-hop Proxy (Tor)
 )
 
 // Finding is one signal raised against a socket, a process or the host's
@@ -167,12 +173,16 @@ func Scan(opts Options) *Result {
 		res.Threshold = DefaultThreshold
 	}
 	var socks []Socket
-	if runtime.GOOS != "linux" && (opts.ProcRoot == "" || opts.ProcRoot == "/proc") {
+	if runtime.GOOS != "linux" && runtime.GOOS != "android" && (opts.ProcRoot == "" || opts.ProcRoot == "/proc") {
 		snapshot := readNativeSockets(opts)
 		socks, res.Warnings = snapshot.sockets, snapshot.warnings
 		res.Source, res.Coverage = snapshot.source, snapshot.coverage
 	} else {
 		socks, res.Unreadable, res.Warnings = readSockets(opts)
+		if note := androidNetVisibility(runtime.GOOS, opts.ProcRoot, os.Geteuid()); note != "" {
+			res.Coverage = "partial"
+			res.Warnings = append(res.Warnings, note)
+		}
 	}
 	res.Sockets = len(socks)
 	var ownersTruncated bool
@@ -203,6 +213,8 @@ func Scan(opts Options) *Result {
 			findings = append(findings, socketFindings(socket, ctx)...)
 		}
 		findings = append(findings, sweepFindings(socks)...)
+		findings = append(findings, sharedPortFindings(socks)...)
+		findings = append(findings, hostsFindings(nativeHostsDir(), opts)...)
 	}
 	if opts.History != nil {
 		findings = append(findings, opts.History.observe(socks, opts.now())...)
@@ -314,4 +326,11 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func androidNetVisibility(goos, procRoot string, euid int) string {
+	if goos != "android" || (procRoot != "" && procRoot != "/proc") || euid == 0 || euid == 2000 {
+		return ""
+	}
+	return "partial scan: Android restricts /proc/net and process socket attribution inside an app sandbox; run from adb shell or as root"
 }

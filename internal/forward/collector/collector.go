@@ -49,10 +49,11 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 // DefaultTimeout bounds every connection attempt, write and HTTP request.
@@ -176,7 +177,7 @@ func New(opts Options) (*Client, error) {
 		if opts.Insecure {
 			c.tlsCfg.InsecureSkipVerify = true // explicit opt-in flag
 		} else if opts.CAFile != "" {
-			pem, rerr := os.ReadFile(opts.CAFile)
+			pem, rerr := safefs.ReadFile(opts.CAFile, 16<<20)
 			if rerr != nil {
 				return nil, fmt.Errorf("collector: read CA bundle %s: %w", opts.CAFile, rerr)
 			}
@@ -316,7 +317,9 @@ func interruptOnCancel(ctx context.Context, conn net.Conn) func() {
 // context is checked after the deadline is set, so a cancellation that lands
 // between the two cannot be overwritten by a deadline in the future.
 func (c *Client) write(ctx context.Context, conn net.Conn, b []byte) error {
-	_ = conn.SetWriteDeadline(c.deadline(ctx))
+	if err := conn.SetWriteDeadline(c.deadline(ctx)); err != nil {
+		return fmt.Errorf("collector: set deadline for %s: %w", c.url.Host, err)
+	}
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("collector: send to %s: %w", c.url.Host, err)
 	}

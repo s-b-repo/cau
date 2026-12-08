@@ -530,7 +530,6 @@ func AddFuzzySignature(dbPath, typ, digest, threatName string) error {
 	if err != nil {
 		return fmt.Errorf("could not open fuzzy database for writing: %w", err)
 	}
-	defer f.Close()
 	prefix := ""
 	if fi, serr := f.Stat(); serr == nil && fi.Size() > 0 {
 		if r, rerr := os.Open(dbPath); rerr == nil {
@@ -542,7 +541,8 @@ func AddFuzzySignature(dbPath, typ, digest, threatName string) error {
 		}
 	}
 	if _, err = fmt.Fprintf(f, "%s%s|%s|%s\n", prefix, t, h, name); err != nil {
+		_ = f.Close()
 		return err
 	}
-	return f.Close() // the deferred one is then a no-op; this one reports the flush
+	return f.Close()
 }

@@ -27,8 +27,12 @@ for binary in cau cau-mcp; do
 done
 install -m 0644 "$payload/LICENSE" "$app/"
 install -m 0755 "$repo/packaging/macos/uninstall.sh" "$app/"
-install -m 0644 "$payload/rules/rule_list.yar" "$app/rules/"
+install -m 0644 "$payload/rules/"*.yar "$app/rules/"
 install -m 0644 "$payload/signatures/hashes.txt" "$payload/signatures/fuzzy.txt" "$app/signatures/"
+if [[ -d $payload/completions ]]; then
+    mkdir -p "$app/completions"
+    install -m 0644 "$payload/completions/"* "$app/completions/"
+fi
 for job in org.cau.defend org.cau.peer-blocks; do
     /usr/bin/plutil -lint "$repo/packaging/macos/$job.plist"
 done

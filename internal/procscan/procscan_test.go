@@ -95,6 +95,39 @@ func TestDetectKthreadMasquerade(t *testing.T) {
 	}
 }
 
+func TestDetectKthreadMasqueradeWithoutBrackets(t *testing.T) {
+	// The brackets are the kernel's rendering, not the disguise: prctl writes
+	// whatever it is handed, so the unbracketed name with a live userspace exe
+	// is the same hide. A system-path interpreter must not excuse it either.
+	for _, comm := range []string{"kworker/0:1", "kthreadd", "rcu_gp", "ksoftirqd/3"} {
+		p := detect(rawProc{pid: 105, comm: comm, exeTarget: "/usr/bin/python3.13"}, DefaultThreshold)
+		if !scoreHas(p, "procscan.masquerade.kthread") {
+			t.Fatalf("comm %q with a userspace exe: expected kthread masquerade detection, got %+v", comm, p)
+		}
+	}
+}
+
+func TestDetectExeNameMismatchCorroboratesOnly(t *testing.T) {
+	p := detect(rawProc{pid: 106, comm: "systemd-journald", exeTarget: "/usr/bin/python3.13"}, DefaultThreshold)
+	if !scoreHas(p, "procscan.masquerade.exe-name-mismatch") {
+		t.Fatalf("expected exe-name-mismatch finding, got %+v", p)
+	}
+	if p.Score >= DefaultThreshold {
+		t.Fatalf("exe-name-mismatch must corroborate, never convict alone: score %d", p.Score)
+	}
+	// The kernel's own threads carry no readable exe at all; they are not
+	// flagged, and neither is the plain case where the name matches.
+	if scoreHas(detect(rawProc{pid: 107, comm: "kworker/0:1"}, DefaultThreshold), "procscan.masquerade.") {
+		t.Fatal("a kernel thread with no exe link must not be flagged as masquerade")
+	}
+	if scoreHas(detect(rawProc{pid: 108, comm: "sshd:", exeTarget: "/usr/sbin/sshd"}, DefaultThreshold), "procscan.masquerade.") {
+		t.Fatal("sshd: /usr/sbin/sshd must not be flagged: the trailing colon is not a mismatch")
+	}
+	if scoreHas(detect(rawProc{pid: 109, comm: "bash", exeTarget: "/usr/bin/bash"}, DefaultThreshold), "procscan.masquerade.") {
+		t.Fatal("bash /usr/bin/bash must not be flagged")
+	}
+}
+
 func TestDetectInjectedLibrary(t *testing.T) {
 	p := detect(rawProc{pid: 105, comm: "app", exeTarget: "/usr/bin/app", libs: []string{"/usr/lib/libc.so.6", "/dev/shm/evil.so"}}, DefaultThreshold)
 	if !scoreHas(p, "procscan.hook.injected-library") {

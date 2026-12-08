@@ -22,6 +22,7 @@ package intake
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/csv"
 	"encoding/json"
@@ -199,15 +200,45 @@ const (
 	FormatMISP          = "misp"
 	FormatMalwareBazaar = "malwarebazaar"
 	FormatLOLDrivers    = "loldrivers"
+	FormatClamAV        = "clamav"
+	FormatHashList      = "hashlist"
 )
 
 // Formats lists the supported format ids, for help text and validation.
 func Formats() []string {
-	return []string{FormatSTIX, FormatMISP, FormatMalwareBazaar, FormatLOLDrivers}
+	return []string{FormatSTIX, FormatMISP, FormatMalwareBazaar, FormatLOLDrivers, FormatClamAV, FormatHashList}
 }
 
-// Parse dispatches to the parser for format. An unknown format is an error.
+// maybeGunzip transparently decompresses gzip-encoded threat-intelligence feeds
+// (such as compressed MalwareBazaar or ClamAV dumps), bounded by maxFetchBytes
+// so a decompression bomb cannot exhaust memory.
+func maybeGunzip(data []byte) ([]byte, error) {
+	if len(data) < 2 || data[0] != 0x1f || data[1] != 0x8b {
+		return data, nil
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("intake: gunzip feed: %w", err)
+	}
+	defer gz.Close()
+	out, err := io.ReadAll(io.LimitReader(gz, maxFetchBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("intake: gunzip read: %w", err)
+	}
+	if int64(len(out)) > maxFetchBytes {
+		return nil, fmt.Errorf("intake: decompressed feed exceeds the %d-byte cap", maxFetchBytes)
+	}
+	return out, nil
+}
+
+// Parse dispatches to the parser for format. Gzip-compressed inputs are
+// transparently decompressed within the fetch cap. An unknown format is an error.
 func Parse(format string, data []byte) ([]IOC, error) {
+	var err error
+	data, err = maybeGunzip(data)
+	if err != nil {
+		return nil, err
+	}
 	switch strings.ToLower(strings.TrimSpace(format)) {
 	case FormatSTIX:
 		return ParseSTIX(data)
@@ -217,6 +248,10 @@ func Parse(format string, data []byte) ([]IOC, error) {
 		return ParseMalwareBazaar(data)
 	case FormatLOLDrivers:
 		return ParseLOLDrivers(data)
+	case FormatClamAV:
+		return ParseClamAV(data)
+	case FormatHashList:
+		return ParseHashList(data)
 	default:
 		return nil, fmt.Errorf("intake: unknown format %q (want one of %s)", format, strings.Join(Formats(), ", "))
 	}
@@ -614,11 +649,9 @@ func Apply(db *scanner.SignatureDB, iocs []IOC) ApplyResult {
 // hashes.txt verbatim.
 func Render(sigs []scanner.Signature) []byte {
 	var b bytes.Buffer
-	w := bufio.NewWriter(&b)
 	for _, s := range sigs {
-		fmt.Fprintf(w, "%s|%s|%s\n", s.HashType, s.Hash, s.ThreatName)
+		fmt.Fprintf(&b, "%s|%s|%s\n", s.HashType, s.Hash, s.ThreatName)
 	}
-	w.Flush()
 	return b.Bytes()
 }
 
@@ -629,6 +662,75 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// ParseClamAV extracts MD5/SHA1/SHA256 hash indicators from ClamAV .hdb/.hsb
+// signature files (`hexhash:size:ThreatName[:minflevel]`).
+func ParseClamAV(data []byte) ([]IOC, error) {
+	var out []IOC
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		parts := strings.Split(line, ":")
+		if len(parts) < 3 {
+			continue
+		}
+		hashVal := strings.TrimSpace(parts[0])
+		name := firstNonEmpty(parts[2], "ClamAV")
+		if ioc, ok := newIOC("", hashVal, name, "clamav"); ok {
+			out = append(out, ioc)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("intake: ClamAV parse: %w", err)
+	}
+	return dedupe(out), nil
+}
+
+// ParseHashList extracts plain or lightly labelled hash lines (such as
+// MalwareBazaar's full_sha256.txt / full_md5.txt dumps, or `<hash>,<family>` /
+// `<hash> <family>` lists). Hash type is inferred from digest length.
+func ParseHashList(data []byte) ([]IOC, error) {
+	var out []IOC
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		var rawHash, label string
+		switch {
+		case strings.ContainsRune(line, ','):
+			parts := strings.SplitN(line, ",", 2)
+			rawHash = strings.Trim(parts[0], `" `)
+			label = strings.Trim(parts[1], `" `)
+		case strings.ContainsRune(line, '\t'):
+			parts := strings.SplitN(line, "\t", 2)
+			rawHash = strings.TrimSpace(parts[0])
+			label = strings.TrimSpace(parts[1])
+		case strings.ContainsRune(line, ' '):
+			parts := strings.SplitN(line, " ", 2)
+			rawHash = strings.TrimSpace(parts[0])
+			label = strings.TrimSpace(parts[1])
+		default:
+			rawHash = line
+		}
+		if label == "" {
+			label = "HashList"
+		}
+		if ioc, ok := newIOC("", rawHash, label, "hashlist"); ok {
+			out = append(out, ioc)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("intake: hashlist parse: %w", err)
+	}
+	return dedupe(out), nil
 }
 
 // ParseMalwareBazaarCSV is a convenience for the abuse.ch full CSV dump, whose

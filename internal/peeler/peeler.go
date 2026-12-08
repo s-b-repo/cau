@@ -353,7 +353,7 @@ func (p *Peeler) inspect(ctx context.Context, data []byte, emit func(Event)) (Re
 	}
 	st.sem <- struct{}{} // this goroutine is the first of the N
 	st.gauges.enter(1)
-	st.guardedWalk(data, nil, 0)
+	st.guardedWalk(data, sha256.Sum256(data), nil, 0)
 	st.gauges.leave(1)
 	st.checkInvariants()
 
@@ -365,13 +365,13 @@ func (p *Peeler) inspect(ctx context.Context, data []byte, emit func(Event)) (Re
 // own goroutine, so a decoder panic on one spawned here would end the process
 // and every other file's result with it. A contained panic leaves the peel
 // incomplete, and it is reported as such rather than as clean.
-func (st *peel) guardedWalk(blob []byte, path []string, depth int) {
+func (st *peel) guardedWalk(blob []byte, hash [32]byte, path []string, depth int) {
 	defer func() {
 		if r := recover(); r != nil {
 			st.budget.trip(fmt.Sprintf("decoder panic: %v", r))
 		}
 	}()
-	st.walk(blob, path, depth)
+	st.walk(blob, hash, path, depth)
 }
 
 // layerCount is how many layers of obfuscation a path peeled, which is what gets
@@ -401,7 +401,7 @@ func pathLayers(path []string) (layers int, encoded bool) {
 			} else {
 				layers = 0
 			}
-		case "gzip", "zlib", "bzip2":
+		case "gzip", "zlib", "bzip2", "flate":
 			layers++
 		default:
 			layers++
@@ -413,7 +413,7 @@ func pathLayers(path []string) (layers int, encoded bool) {
 
 // walk explores one node: classify, and if not terminal, spawn a child per
 // applicable layer. path is the ordered transforms taken to reach this node.
-func (st *peel) walk(blob []byte, path []string, depth int) {
+func (st *peel) walk(blob []byte, h [32]byte, path []string, depth int) {
 	select {
 	case <-st.ctx.Done():
 		st.budget.trip("context cancelled")
@@ -426,7 +426,6 @@ func (st *peel) walk(blob []byte, path []string, depth int) {
 
 	// CAS dedupe: an identical sub-blob (the duplicate-flood vector) costs
 	// O(1) after its first visit.
-	h := sha256.Sum256(blob)
 	layers, encoded := pathLayers(path)
 	st.mu.Lock()
 	if _, dup := st.seen[h]; dup {
@@ -448,6 +447,18 @@ func (st *peel) walk(blob []byte, path []string, depth int) {
 		// Recognised and not decodable here: said, rather than left as a leaf
 		// that looks explored.
 		st.noteOpaque(path, "xz")
+	}
+
+	// A carrier run is an encoding embedded in text the base layers do not
+	// recognise: "# build notes" before the base64 is enough to make the whole
+	// blob alien to every decoder, and the payload is then never decoded at
+	// all. The run is decoded here, at the root, and kept as a leaf — the same
+	// dead-end leaf the walk keeps for a single-layer decode — so the rescan
+	// sees the content. It is not a chain step: the depth does not move, the
+	// verdict does not change, and only a rule or an indicator that fires on
+	// the decoded content makes it evidence.
+	if depth == 0 {
+		st.keepCarrierRuns(path, blob)
 	}
 
 	// Estimator pre-pass: rank the detecting unwrappers by how likely each is
@@ -492,8 +503,8 @@ func (st *peel) walk(blob []byte, path []string, depth int) {
 			if len(d.Data) == 0 || bytes.Equal(d.Data, blob) {
 				continue
 			}
+			id := sha256.Sum256(d.Data)
 			if outputs > 1 {
-				id := sha256.Sum256(d.Data)
 				if siblings[id] {
 					continue
 				}
@@ -519,7 +530,7 @@ func (st *peel) walk(blob []byte, path []string, depth int) {
 			spawned++
 			childPath := append(append([]string(nil), path...), d.Label)
 			st.notify(Event{Kind: EventLayer, Path: childPath, Depth: layerCount(childPath)})
-			st.spawn(&wg, d.Data, childPath, depth+1)
+			st.spawn(&wg, d.Data, id, childPath, depth+1)
 		}
 	}
 	if spawned == 0 && depth > 0 {
@@ -668,7 +679,7 @@ func (st *peel) decode(u Unwrapper, blob []byte, limit int64, encoded bool) (out
 
 // spawn runs a child either on a new goroutine (if a semaphore slot is free) or
 // inline (to avoid the bounded-recursion deadlock).
-func (st *peel) spawn(wg *sync.WaitGroup, blob []byte, path []string, depth int) {
+func (st *peel) spawn(wg *sync.WaitGroup, blob []byte, hash [32]byte, path []string, depth int) {
 	select {
 	case st.sem <- struct{}{}:
 		wg.Add(1)
@@ -677,10 +688,10 @@ func (st *peel) spawn(wg *sync.WaitGroup, blob []byte, path []string, depth int)
 			defer wg.Done()
 			defer func() { <-st.sem }()
 			defer st.gauges.leave(1)
-			st.guardedWalk(blob, path, depth)
+			st.guardedWalk(blob, hash, path, depth)
 		}()
 	default:
-		st.guardedWalk(blob, path, depth)
+		st.guardedWalk(blob, hash, path, depth)
 	}
 }
 

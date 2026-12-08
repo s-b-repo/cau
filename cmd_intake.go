@@ -22,11 +22,13 @@ to the signature database, so the database is fed from machine-readable sources
 instead of being hand-typed. Hashes already in the database are skipped (intake
 never re-labels an existing entry).
 
-Formats:
+Formats (plain or gzip-compressed):
   stix           STIX 2.1 bundle (indicator SDOs with a file:hashes pattern)
   misp           MISP event JSON (CIRCL) — md5/sha1/sha256 attributes
   malwarebazaar  MalwareBazaar query/dump JSON (abuse.ch)
   loldrivers     LOLDrivers catalog JSON (known-malicious driver hashes)
+  clamav         ClamAV .hdb/.hsb signature files (hash:size:name)
+  hashlist       Plain or labelled hash lists (e.g. MalwareBazaar full_sha256.txt)
 
 Flags:
   --format <fmt>  feed format (required; one of the above)

@@ -2,7 +2,9 @@ package behavior
 
 import (
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -32,6 +34,10 @@ import (
 const (
 	// ClassRenameStorm is the finding class.
 	ClassRenameStorm = "behavior.rename-storm"
+	// ClassEncryptExtStorm fires when many new files carrying known ransomware
+	// encrypted extensions appear in one directory inside the window (the
+	// copy-encrypt-unlink shape that bypasses rename-only counters).
+	ClassEncryptExtStorm = "behavior.encrypt-ext-storm"
 	// stormTechnique is Data Encrypted for Impact: the rename IS the impact
 	// of the class this catches, and the technique says so honestly.
 	stormTechnique = "T1486"
@@ -42,7 +48,49 @@ const (
 	// DefaultStormThreshold is how many distinct renamed paths in one
 	// directory inside the window make a burst.
 	DefaultStormThreshold = 200
+	// DefaultEncryptStormThreshold is how many distinct newly created files
+	// carrying a ransomware-encrypted extension in one directory inside the
+	// window trip ClassEncryptExtStorm.
+	DefaultEncryptStormThreshold = 30
 )
+
+// ransomEncryptedExts are unambiguous encrypted-payload suffixes appended by
+// copy-encrypt-delete ransomware families. Generic extensions such as ".enc"
+// additionally require a prior document/data extension (e.g. "report.pdf.enc")
+// so ordinary single-extension tools stay quiet.
+var ransomEncryptedExts = map[string]bool{
+	".locked":    true,
+	".encrypted": true,
+	".crypted":   true,
+	".crypt":     true,
+	".ransom":    true,
+	".lockbit":   true,
+	".blackcat":  true,
+	".alphv":     true,
+	".akira":     true,
+	".conti":     true,
+	".ryuk":      true,
+	".phobos":    true,
+	".djvu":      true,
+	".wannacry":  true,
+	".wnry":      true,
+	".wcry":      true,
+}
+
+func isRansomEncryptedName(path string) bool {
+	base := strings.ToLower(filepath.Base(path))
+	ext := filepath.Ext(base)
+	if ransomEncryptedExts[ext] {
+		return true
+	}
+	if ext == ".enc" {
+		stem := strings.TrimSuffix(base, ext)
+		if prev := filepath.Ext(stem); prev != "" && len(prev) <= 6 {
+			return true
+		}
+	}
+	return false
+}
 
 // Flux counts renamed paths per directory over a sliding window and reports
 // the directories whose count crossed the threshold. It is fed one name at a
@@ -50,19 +98,30 @@ const (
 // cycle. It is safe for concurrent use, because the watcher delivers from more
 // than one goroutine.
 type Flux struct {
-	window    time.Duration
-	threshold int
+	window           time.Duration
+	threshold        int
+	encryptThreshold int
 
-	mu    sync.Mutex
-	dirs  map[string]*fluxWindow
-	now   func() time.Time
-	dirty bool
+	mu          sync.Mutex
+	dirs        map[string]*fluxWindow
+	encryptDirs map[string]*fluxWindow
+	now         func() time.Time
+	dirty       bool
+}
+
+type fluxEntry struct {
+	path string
+	at   time.Time
 }
 
 type fluxWindow struct {
 	// seen is one entry per renamed path in the window: a repeated rename of
 	// the same name is one rename, not two.
-	seen   map[string]time.Time
+	seen map[string]time.Time
+	// order records events in chronological order so expiration is amortized
+	// O(1) from the head instead of scanning the entire map on every rename.
+	order  []fluxEntry
+	head   int
 	count  int
 	since  time.Time
 	firing bool
@@ -71,10 +130,12 @@ type fluxWindow struct {
 // NewFlux returns a Flux with the default window and threshold.
 func NewFlux() *Flux {
 	return &Flux{
-		window:    DefaultStormWindow,
-		threshold: DefaultStormThreshold,
-		dirs:      map[string]*fluxWindow{},
-		now:       time.Now,
+		window:           DefaultStormWindow,
+		threshold:        DefaultStormThreshold,
+		encryptThreshold: DefaultEncryptStormThreshold,
+		dirs:             map[string]*fluxWindow{},
+		encryptDirs:      map[string]*fluxWindow{},
+		now:              time.Now,
 	}
 }
 
@@ -85,18 +146,50 @@ func NewFlux() *Flux {
 // ItemRenamed, Windows' FILE_ACTION_RENAMED_NEW_NAME; this package takes the
 // answer rather than re-deriving it, so the rule set stays transport-free.
 func (f *Flux) Record(path string, renamed bool) {
-	if !renamed || path == "" {
+	if path == "" {
+		return
+	}
+	if !renamed {
+		if !isRansomEncryptedName(path) {
+			return
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		now := f.now()
+		dir := filepath.Dir(path)
+		if f.encryptDirs == nil {
+			f.encryptDirs = map[string]*fluxWindow{}
+		}
+		w := f.encryptDirs[dir]
+		if w == nil {
+			w = &fluxWindow{seen: map[string]time.Time{}, since: now}
+			f.encryptDirs[dir] = w
+		}
+		f.pruneLocked(w, now)
+		w.seen[path] = now
+		w.order = append(w.order, fluxEntry{path: path, at: now})
+		w.count = len(w.seen)
+		thr := f.encryptThreshold
+		if thr <= 0 {
+			thr = DefaultEncryptStormThreshold
+		}
+		if w.count >= thr {
+			f.dirty = true
+		}
 		return
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	w := f.dirs[filepath.Dir(path)]
+	now := f.now()
+	dir := filepath.Dir(path)
+	w := f.dirs[dir]
 	if w == nil {
-		w = &fluxWindow{seen: map[string]time.Time{}, since: f.now()}
-		f.dirs[filepath.Dir(path)] = w
+		w = &fluxWindow{seen: map[string]time.Time{}, since: now}
+		f.dirs[dir] = w
 	}
-	f.pruneLocked(w, f.now())
-	w.seen[path] = f.now()
+	f.pruneLocked(w, now)
+	w.seen[path] = now
+	w.order = append(w.order, fluxEntry{path: path, at: now})
 	w.count = len(w.seen)
 	if w.count >= f.threshold {
 		f.dirty = true
@@ -120,14 +213,20 @@ func (f *Flux) Findings() []Finding {
 		dirs = append(dirs, d)
 	}
 	// Deterministic order: the report must not depend on map iteration.
-	sortStrings(dirs)
+	slices.Sort(dirs)
+	anyActive := false
 	for _, d := range dirs {
 		w := f.dirs[d]
 		f.pruneLocked(w, now)
+		if w.count == 0 {
+			delete(f.dirs, d)
+			continue
+		}
 		if w.count < f.threshold {
 			w.firing = false
 			continue
 		}
+		anyActive = true
 		if w.firing {
 			continue
 		}
@@ -141,24 +240,67 @@ func (f *Flux) Findings() []Finding {
 			Evidence: d,
 		})
 	}
+	encThr := f.encryptThreshold
+	if encThr <= 0 {
+		encThr = DefaultEncryptStormThreshold
+	}
+	encDirs := make([]string, 0, len(f.encryptDirs))
+	for d := range f.encryptDirs {
+		encDirs = append(encDirs, d)
+	}
+	slices.Sort(encDirs)
+	for _, d := range encDirs {
+		w := f.encryptDirs[d]
+		f.pruneLocked(w, now)
+		if w.count == 0 {
+			delete(f.encryptDirs, d)
+			continue
+		}
+		if w.count < encThr {
+			w.firing = false
+			continue
+		}
+		anyActive = true
+		if w.firing {
+			continue
+		}
+		w.firing = true
+		out = append(out, Finding{
+			Class:     ClassEncryptExtStorm,
+			Score:     StormScore,
+			Technique: stormTechnique,
+			Detail: strconv.Itoa(w.count) + " files with ransomware-encrypted extensions were created in " + d + " within " +
+				f.window.String() + ": the copy-encrypt-delete ransomware shape (corroborating signal)",
+			Evidence: d,
+		})
+	}
+	if !anyActive && len(f.dirs) == 0 && len(f.encryptDirs) == 0 {
+		f.dirty = false
+	}
 	return out
 }
 
-// pruneLocked drops the entries that fell out of the window, so a directory's
-// count is what the window says it is.
+// pruneLocked drops entries that fell out of the window in amortized O(1) time.
 func (f *Flux) pruneLocked(w *fluxWindow, now time.Time) {
-	for p, at := range w.seen {
-		if now.Sub(at) > f.window {
-			delete(w.seen, p)
+	for w.head < len(w.order) {
+		e := w.order[w.head]
+		if now.Sub(e.at) <= f.window {
+			break
 		}
+		if cur, ok := w.seen[e.path]; ok && cur.Equal(e.at) {
+			delete(w.seen, e.path)
+		}
+		w.order[w.head] = fluxEntry{}
+		w.head++
+	}
+	if w.head == len(w.order) {
+		w.order = w.order[:0]
+		w.head = 0
+	} else if w.head > 64 && w.head*2 >= len(w.order) {
+		rem := copy(w.order, w.order[w.head:])
+		clear(w.order[rem:])
+		w.order = w.order[:rem]
+		w.head = 0
 	}
 	w.count = len(w.seen)
-}
-
-func sortStrings(s []string) {
-	for i := 1; i < len(s); i++ {
-		for j := i; j > 0 && s[j-1] > s[j]; j-- {
-			s[j-1], s[j] = s[j], s[j-1]
-		}
-	}
 }

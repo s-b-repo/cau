@@ -2,10 +2,10 @@ package peeler
 
 import (
 	"bytes"
-	"compress/flate"
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"io"
 	"sync"
 )
@@ -229,11 +229,11 @@ func validPE(b []byte) bool {
 // inflatesToText reports raw DEFLATE that yields text or a known format. It has
 // no header, so a guess has to prove itself on the output.
 func inflatesToText(b []byte) bool {
-	fr := flate.NewReader(bytes.NewReader(b))
-	defer fr.Close()
-	buf := make([]byte, 512)
-	n, err := io.ReadFull(fr, buf)
-	if err != nil && err != io.ErrUnexpectedEOF {
+	fr := openFlate(bytes.NewReader(b))
+	defer putFlate(fr)
+	var buf [512]byte
+	n, err := io.ReadFull(fr, buf[:])
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return false
 	}
 	out := buf[:n]

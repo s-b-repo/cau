@@ -32,7 +32,85 @@ func readNativeStartup(ctx context.Context) startupSnapshot {
 		result.entries = append(result.entries, rows...)
 		result.incomplete = append(result.incomplete, incomplete...)
 	}
+	// Audit macOS shell startup scripts and system cron tabs for persistence tradecraft.
+	rcFiles := []string{"/etc/profile", "/etc/zshrc", "/etc/bashrc"}
+	if home != "" {
+		for _, name := range []string{".zshrc", ".zprofile", ".bash_profile", ".bashrc", ".profile"} {
+			rcFiles = append(rcFiles, filepath.Join(home, name))
+		}
+	}
+	for _, rc := range rcFiles {
+		if rows, inc := readMacTextStartup(rc, "T1546.004"); len(rows) > 0 || inc != "" {
+			result.entries = append(result.entries, rows...)
+			if inc != "" {
+				result.incomplete = append(result.incomplete, inc)
+			}
+		}
+	}
+	if cronRows, cronInc := readMacCronDir("/var/at/tabs"); len(cronRows) > 0 || len(cronInc) > 0 {
+		result.entries = append(result.entries, cronRows...)
+		result.incomplete = append(result.incomplete, cronInc...)
+	}
 	return result
+}
+
+func readMacTextStartup(path, technique string) ([]nativeStartup, string) {
+	f, info, err := safefs.OpenNoFollow(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ""
+	}
+	if err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			return nil, path
+		}
+		return nil, ""
+	}
+	defer f.Close()
+	if !info.Mode().IsRegular() {
+		return nil, ""
+	}
+	data, err := safefs.ReadAll(f, info, maxFileBytes)
+	if err != nil {
+		return nil, path
+	}
+	var out []nativeStartup
+	for line := range strings.Lines(string(data)) {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if len(line) > nativeStartupCommandLimit {
+			line = line[:nativeStartupCommandLimit]
+		}
+		out = append(out, nativeStartup{Path: path, Technique: technique, Command: line})
+		if len(out) >= 512 {
+			break
+		}
+	}
+	return out, ""
+}
+
+func readMacCronDir(dirPath string) ([]nativeStartup, []string) {
+	entries, err := os.ReadDir(dirPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, []string{dirPath}
+	}
+	var rows []nativeStartup
+	var incomplete []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		r, inc := readMacTextStartup(filepath.Join(dirPath, entry.Name()), "T1053.003")
+		rows = append(rows, r...)
+		if inc != "" {
+			incomplete = append(incomplete, inc)
+		}
+	}
+	return rows, incomplete
 }
 
 func launchdDirectory(ctx context.Context, path string) ([]nativeStartup, []string) {

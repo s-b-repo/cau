@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -142,7 +143,7 @@ func readAt(r io.ReaderAt, size, off int64, n int) []byte {
 		return nil
 	}
 	buf := make([]byte, n)
-	if got, err := r.ReadAt(buf, off); got != n || (err != nil && err != io.EOF) {
+	if got, err := r.ReadAt(buf, off); got != n || (err != nil && !errors.Is(err, io.EOF)) {
 		return nil
 	}
 	return buf

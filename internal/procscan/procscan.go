@@ -89,6 +89,13 @@ const (
 	techProcInject = "T1055"     // Process Injection (generic)
 	techSetuid     = "T1548.001" // Abuse Elevation Control: Setuid and Setgid
 	techLineage    = "T1134.004" // Access Token Manipulation: Parent PID Spoofing
+	techSSHTunnel  = "T1572"     // Protocol Tunneling
+	techSSHService = "T1543"     // Create or Modify System Process
+	techSSHAgent   = "T1552.004" // Unsecured Credentials: Private Keys / Agent
+	techCredAccess = "T1003"     // OS Credential Dumping
+	techWinExec    = "T1204.002" // User Execution: Malicious File
+	techPowerShell = "T1059.001" // Command and Scripting Interpreter: PowerShell
+	techLOLBin     = "T1218"     // System Binary Proxy Execution
 )
 
 // Finding is one signal raised against a process.
@@ -119,6 +126,10 @@ type Process struct {
 	// holding evidence recorded earlier (an exec-guard event, say) can check
 	// the evidence is still about this process before acting on it.
 	StartTicks uint64 `json:"start_ticks,omitempty"`
+	// PayloadFiles lists guest payload paths hosted by a runtime such as Wine
+	// or Proton (e.g. a Windows .exe/.dll/.ps1 resolved to its Linux path) so
+	// higher layers can scan the real payload with every file detector.
+	PayloadFiles []string `json:"payload_files,omitempty"`
 }
 
 // Result is the whole-scan outcome.
@@ -171,29 +182,34 @@ func (o Options) procRoot() string {
 // rawProc is the set of /proc fields detect() scores. Kept separate from the
 // reading so detection is a pure, testable function.
 type rawProc struct {
-	pid         int
-	startTicks  uint64 // field 22 of /proc/<pid>/stat
-	ppid        int
-	comm        string
-	exeTarget   string // raw readlink of /proc/<pid>/exe ("" if unreadable)
-	exeErr      bool
-	cmdline     string // argv joined with spaces
-	argv0       string
-	libs        []string // file-backed pathnames from maps
-	preload     string   // LD_PRELOAD from environ
-	libpath     string   // LD_LIBRARY_PATH from environ
-	tracerPID   int
-	anonRWX     int    // anonymous rwx mappings
-	stdioPeer   string // the one TCP peer both descriptors are wired to, "" when they are not
-	parentStart uint64 // the kernel start time of the process this one names as its parent, 0 when it is not in the table
-	stdioSplit  string // the two different peers of stdin and stdout, "" when they agree
-	stdin       string // /proc/<pid>/fd/0 target
-	stdout      string // /proc/<pid>/fd/1 target
-	stdinFIFO   bool   // stdin is a pipe or a named pipe
-	pipeRelay   string // the network tool this interpreter's stdout feeds
-	hasUID      bool
-	ruid        int
-	euid        int
+	pid            int
+	startTicks     uint64 // field 22 of /proc/<pid>/stat
+	ppid           int
+	comm           string
+	exeTarget      string // raw readlink of /proc/<pid>/exe ("" if unreadable)
+	exeErr         bool
+	cmdline        string // argv joined with spaces
+	argv0          string
+	libs           []string // file-backed pathnames from maps
+	preload        string   // LD_PRELOAD from environ
+	libpath        string   // LD_LIBRARY_PATH from environ
+	tracerPID      int
+	anonRWX        int    // anonymous rwx mappings
+	stdioPeer      string // the one TCP peer both descriptors are wired to, "" when they are not
+	parentStart    uint64 // the kernel start time of the process this one names as its parent, 0 when it is not in the table
+	stdioSplit     string // the two different peers of stdin and stdout, "" when they agree
+	stdin          string // /proc/<pid>/fd/0 target
+	stdout         string // /proc/<pid>/fd/1 target
+	stdinFIFO      bool   // stdin is a pipe or a named pipe
+	pipeRelay      string // the network tool this interpreter's stdout feeds
+	hasUID         bool
+	ruid           int
+	euid           int
+	sshAuthSock    string // SSH_AUTH_SOCK from environ
+	sshAuthSockUID int
+	hasSSHSockUID  bool
+	winePrefix     string // WINEPREFIX from environ
+	homeDir        string // HOME from environ
 	// partial names the fields this process's reads hit a cap on, so the scan
 	// can report what was left unread instead of presenting the rest as whole.
 	partial map[string]bool
@@ -203,11 +219,24 @@ type rawProc struct {
 // advertising one of these whose real exe is in an unexpected place is a strong
 // masquerade signal.
 var knownSystemNames = map[string]bool{
-	"systemd": true, "sshd": true, "cron": true, "crond": true, "init": true,
+	"systemd": true, "systemd-journald": true, "systemd-journal": true,
+	"systemd-logind": true, "systemd-resolved": true, "systemd-resolve": true,
+	"systemd-udevd": true, "networkd-dispatcher": true, "networkd-dispat": true,
+	"sshd": true, "cron": true, "crond": true, "init": true,
 	"bash": true, "dbus-daemon": true, "rsyslogd": true, "nginx": true,
 	"docker": true, "containerd": true, "gnome-shell": true, "Xorg": true,
 	// common tools a user watches, whose name a miner/implant likes to borrow:
 	"btop": true, "htop": true, "top": true, "ps": true, "sshd:": true,
+}
+
+// kthreadNames are unambiguous kernel-thread name prefixes (never real
+// userspace binaries). Ambiguous names like "migration" or "kvm-pit" require
+// brackets or a "/<digit>" kernel worker suffix (see styledKthreadName) so
+// legitimate userspace binaries such as "kvm", "kvm_stat", or "migration" are
+// never flagged as kernel-thread masquerades.
+var kthreadNames = []string{
+	"kthreadd", "ksoftirqd", "kworker", "kswapd", "kdevtmpfs", "kauditd",
+	"kblockd", "ksmd", "khungtaskd", "rcu_", "kstrtab",
 }
 
 // Scan walks the process table under ProcRoot and returns the flagged processes.
@@ -245,7 +274,8 @@ func Scan(opts Options) *Result {
 	// slots keep the result in directory order whatever finishes first.
 	raw := make([]rawProc, len(pids))
 	readable := make([]bool, len(pids))
-	parallel.For(len(pids), 0, func(i int) { raw[i], readable[i] = readProc(root, pids[i]) })
+	netCache := newNetnsTCPCache()
+	parallel.For(len(pids), 0, func(i int) { raw[i], readable[i] = readProcWithNetCache(root, pids[i], netCache) })
 	procs := make([]rawProc, 0, len(pids))
 	partial := map[string]string{}
 	for i := range raw {
@@ -546,11 +576,29 @@ func detect(rp rawProc, th int) Process {
 			Evidence: strconv.Itoa(rp.anonRWX) + " mapping(s)"})
 	}
 
-	// 7) Being traced — context, low weight on its own.
+	// 7) Being traced — escalate when attached to a high-value credential or
+	// authentication target (sshd, ssh-agent, gpg-agent, sudo, passwd, login);
+	// otherwise context, low weight on its own.
 	if rp.tracerPID > 0 {
-		out = append(out, Finding{Class: "procscan.inject.traced", Score: 2, Technique: techPtrace,
-			Detail: "process is being ptrace-attached by another process", Evidence: "TracerPid=" + strconv.Itoa(rp.tracerPID)})
+		if credTargetComms[rp.comm] {
+			out = append(out, Finding{
+				Class: "procscan.inject.credential-target", Score: 8, Technique: techPtrace + "," + techCredAccess,
+				Detail:   "a credential-handling or authentication process is being ptrace-attached by another process",
+				Evidence: rp.comm + " TracerPid=" + strconv.Itoa(rp.tracerPID),
+			})
+		} else {
+			out = append(out, Finding{Class: "procscan.inject.traced", Score: 2, Technique: techPtrace,
+				Detail: "process is being ptrace-attached by another process", Evidence: "TracerPid=" + strconv.Itoa(rp.tracerPID)})
+		}
 	}
+
+	// 8) SSH covert tunnels, tunneling tools, rogue sshd, and agent hijacking.
+	out = append(out, sshFindings(rp)...)
+
+	// 9) Wine / Proton Windows-on-Linux execution and payload extraction.
+	wineOut, payloads := wineFindings(rp)
+	out = append(out, wineOut...)
+	p.PayloadFiles = payloads
 
 	for _, f := range out {
 		p.Score += f.Score
@@ -583,9 +631,9 @@ func masquerade(rp rawProc) (class string, score int, technique, detail, evidenc
 	}
 	exeBase := baseName(strings.TrimSuffix(rp.exeTarget, " (deleted)"))
 
-	// A kernel-thread-looking name ([kworker/…]) with a real userspace exe is a
-	// classic hider.
-	if strings.HasPrefix(rp.comm, "[") && strings.HasSuffix(rp.comm, "]") &&
+	// A kernel-thread-looking name with a real userspace exe is a classic
+	// hider. The brackets are optional: the kernel writes them, prctl does not.
+	if styledKthreadName(rp.comm) &&
 		rp.exeTarget != "" && !rp.exeErr && !strings.HasSuffix(rp.exeTarget, " (deleted)") {
 		return "procscan.masquerade.kthread", 8, techMasqProc,
 			"a process styled as a kernel thread (" + rp.comm + ") has a real userspace executable (" + exeBase + ")",
@@ -605,7 +653,53 @@ func masquerade(rp rawProc) (class string, score int, technique, detail, evidenc
 		return "procscan.masquerade.name-location", 8, techMasqName,
 			"process advertises the name " + name + " but its executable is " + rp.exeTarget + " (not a system path)", name + " -> " + rp.exeTarget
 	}
+	// A known system name whose binary does not carry that name — a systemd
+	// unit's worker run from an interpreter, or sshd under a versioned name —
+	// is odd, not proof: every package ships renamed binaries. It corroborates
+	// and never convicts on its own. sshd's "name:" per-connection comm is the
+	// same binary as sshd, so the trailing colon is not a mismatch, and Linux
+	// truncates /proc/<pid>/comm at 15 characters (TASK_COMM_LEN-1).
+	trimmedName := strings.TrimSuffix(name, ":")
+	sameExe := exeBase == trimmedName || (len(trimmedName) == 15 && strings.HasPrefix(exeBase, trimmedName))
+	if systemExePath(rp.exeTarget) && !sameExe {
+		return "procscan.masquerade.exe-name-mismatch", 3, techMasqName,
+			"process advertises the name " + name + " but its executable is " + exeBase, name + " -> " + rp.exeTarget
+	}
 	return "", 0, "", "", ""
+}
+
+// styledKthreadName reports whether comm is styled as a kernel thread: either
+// bracketed ("[kworker/0:1]") or carrying an unambiguous kernel-thread name
+// (with optional "/N" worker suffix) without brackets. Ambiguous names like
+// "migration" or "kvm-pit" only match unbracketed when followed by "/<digit>",
+// preventing false positives on legitimate userspace tools like "kvm" or
+// "migration".
+func styledKthreadName(comm string) bool {
+	if strings.HasPrefix(comm, "[") && strings.HasSuffix(comm, "]") && len(comm) >= 3 {
+		return true
+	}
+	base, suffix, hasSlash := strings.Cut(comm, "/")
+	if hasSlash && len(suffix) > 0 && suffix[0] >= '0' && suffix[0] <= '9' {
+		if base == "migration" || base == "kvm-pit" {
+			return true
+		}
+	}
+	for _, k := range kthreadNames {
+		if base == k {
+			return true
+		}
+		if strings.HasPrefix(base, k) {
+			// Accept "rcu_sched", "kswapd0", "ksoftirqd/0", etc.
+			if strings.HasSuffix(k, "_") || hasSlash {
+				return true
+			}
+			rest := base[len(k):]
+			if len(rest) > 0 && rest[0] >= '0' && rest[0] <= '9' {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // systemExePath reports whether a path is a normal location for a system binary.

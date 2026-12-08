@@ -44,7 +44,8 @@ type Watcher struct {
 	f       *os.File
 	maxDirs int
 
-	walks chan struct{}
+	walks  chan struct{}
+	walkWG sync.WaitGroup
 
 	mu        sync.Mutex
 	dirs      map[int32]string
@@ -146,23 +147,42 @@ func (w *Watcher) addTree(root string, found func(string), incomplete func()) {
 			return nil
 		}
 		w.mu.Lock()
-		defer w.mu.Unlock()
-		if len(w.dirs) >= w.maxDirs {
-			w.truncated, gap = true, true
+		if w.stopped {
+			w.mu.Unlock()
 			return filepath.SkipAll
 		}
-		wd, err := syscall.InotifyAddWatch(int(w.f.Fd()), p, mask)
+		if len(w.dirs) >= w.maxDirs {
+			w.truncated, gap = true, true
+			w.mu.Unlock()
+			return filepath.SkipAll
+		}
+		w.mu.Unlock()
+
+		// Use SyscallConn instead of w.f.Fd(): calling Fd() switches the
+		// os.File out of Go's non-blocking runtime poller, which breaks
+		// Close() unblocking a pending Read and races with Close().
+		wd, err := w.addWatch(p)
 		if err != nil {
 			// ENOSPC is the per-user watch limit and it lands here rather than
 			// at the count above: this subtree is unwatched, and silently so.
-			w.truncated, gap = true, true
+			w.mu.Lock()
+			if !w.stopped {
+				w.truncated, gap = true, true
+			}
+			w.mu.Unlock()
 			return nil
+		}
+		w.mu.Lock()
+		if w.stopped {
+			w.mu.Unlock()
+			return filepath.SkipAll
 		}
 		w.dirs[int32(wd)] = p
 		// A watch that is in place again is not a path the kernel took away:
 		// this is the same bookkeeping Heal relies on, whether the re-watch
 		// came from a creation under a watched parent or from Heal itself.
 		delete(w.lost, p)
+		w.mu.Unlock()
 		return nil
 	})
 	if err != nil {
@@ -222,12 +242,20 @@ func (w *Watcher) handle(ev *syscall.InotifyEvent, name string, fn func(Event)) 
 	if ev.Mask&syscall.IN_ISDIR != 0 {
 		if ev.Mask&(syscall.IN_CREATE|syscall.IN_MOVED_TO) != 0 {
 			// Not on this goroutine: the kernel's queue fills while the reader
-			// walks, and a new tree is exactly when events arrive fastest.
-			w.walks <- struct{}{}
-			go func() {
-				defer func() { <-w.walks }()
-				w.addTree(p, func(f string) { fn(Event{Path: f}) }, func() { fn(Event{Overflow: true}) })
-			}()
+			// walks, and a new tree is exactly when events arrive fastest. If
+			// all walk slots are busy, report an overflow instead of stalling
+			// the inotify reader and dropping kernel events.
+			select {
+			case w.walks <- struct{}{}:
+				w.walkWG.Add(1)
+				go func() {
+					defer w.walkWG.Done()
+					defer func() { <-w.walks }()
+					w.addTree(p, func(f string) { fn(Event{Path: f}) }, func() { fn(Event{Overflow: true}) })
+				}()
+			default:
+				fn(Event{Overflow: true})
+			}
 		}
 		return
 	}
@@ -374,6 +402,24 @@ func (w *Watcher) Heal(fn func(Event)) []string {
 	return healed
 }
 
+// addWatch installs one inotify watch through SyscallConn so the underlying
+// file stays non-blocking in Go's runtime poller and stays pinned against a
+// concurrent Close().
+func (w *Watcher) addWatch(path string) (int, error) {
+	sc, err := w.f.SyscallConn()
+	if err != nil {
+		return -1, err
+	}
+	var wd int
+	var addErr error
+	if err := sc.Control(func(fd uintptr) {
+		wd, addErr = syscall.InotifyAddWatch(int(fd), path, mask)
+	}); err != nil {
+		return -1, err
+	}
+	return wd, addErr
+}
+
 // Close stops Run and releases every watch.
 func (w *Watcher) Close() error {
 	w.mu.Lock()
@@ -383,5 +429,7 @@ func (w *Watcher) Close() error {
 	}
 	clear(w.creating)
 	w.mu.Unlock()
-	return w.f.Close()
+	err := w.f.Close()
+	w.walkWG.Wait()
+	return err
 }

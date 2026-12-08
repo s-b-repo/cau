@@ -129,16 +129,25 @@ func buildCapabilities(osName, architecture string, at time.Time) capabilityRepo
 		service = known("service_health", "windows-scm", "query the CauDefend service with Get-Service after registration")
 		posture = known("endpoint_posture", "windows-firewall-and-bitlocker", "run cau posture to inspect firewall profile settings and the system volume")
 		process = known("process_scan", "windows-cim-process", "run cau ps to inspect visible process command lines and executable paths")
-		startup = known("persistence_scan", "windows-registry-and-services", "run cau persist to inspect Run and RunOnce values, services and scheduled task actions")
-		connections = known("connection_scan", "windows-nettcpip", "run cau net to inspect TCP connections and UDP endpoints")
+		startup = known("persistence_scan", "windows-registry-and-services", "run cau persist to inspect Run/RunOnce, Startup folders, Winlogon, IFEO, WMI, services and scheduled tasks")
+		connections = known("connection_scan", "windows-nettcpip", "run cau net to inspect TCP connections, UDP endpoints and hosts file")
 		firewall = known("network_response", "wfp", "temporary peer filters require a running CAU process and Windows Filtering Platform access")
-		processResponse = known("process_response", "windows-process-handle", "explicit termination requires process query and terminate access")
+		processResponse = known("process_response", "windows-process-handle", "stop (suspend) and kill require process query and suspend/terminate access")
 	case "android":
-		// The Linux collectors that read /proc run here; Android hides other
-		// apps' entries from an app sandbox, which the reasons say.
+		// Android runs a Linux kernel with inotify and /proc, plus Android system
+		// services (/system/bin/cmd, getprop). Inside an app sandbox such as Termux
+		// cross-app surfaces are restricted and reported as partial/incomplete.
+		watch = known("file_watch", "inotify", "watch attachment, scope and accessible directories were not checked")
+		dns = known("dns_configuration", "android-properties", "run cau net dns to inspect Android DNS properties and Private DNS configuration")
+		inventory = known("software_inventory", "android-package-manager", "run cau inventory from adb shell or as root to list installed Android packages")
+		patch = known("patch_assessment", "android-security-patch-level", "run cau patches to check Android OS version and security patch level freshness")
+		service = known("service_health", "android-shell-service", "run cau defend under adb shell, root, or Termux:Boot for continuous monitoring")
+		posture = known("endpoint_posture", "android-selinux-and-verified-boot", "run cau posture to inspect SELinux enforcement, Verified Boot, bootloader lock and userdata encryption")
 		process = known("process_scan", "procfs", "run cau ps from adb shell or as root; inside an app sandbox such as Termux it sees only its own processes and reports a partial scan")
 		processResponse = known("process_response", "linux-signals", "stop and kill reach only processes the caller may signal")
-		startup = known("persistence_scan", "android-package-and-settings", "run cau persist from adb shell to check accessibility services, notification listeners and sideloaded apps")
+		startup = known("persistence_scan", "android-package-and-settings", "run cau persist from adb shell to check accessibility services, notification listeners, device admins, always-on VPN and sideloaded apps")
+		connections = known("connection_scan", "procfs", "run cau net from adb shell or as root to inspect Android sockets and /proc/net")
+		firewall = known("network_response", "nftables-or-iptables", "temporary peer blocks require root access to Android nftables or iptables")
 	case "darwin":
 		watch = known("file_watch", "fsevents", "watch attachment, scope and notification delivery were not checked")
 		dns = known("dns_configuration", "system-configuration", "run cau net dns to inspect the resolver configuration")
@@ -147,10 +156,10 @@ func buildCapabilities(osName, architecture string, at time.Time) capabilityRepo
 		service = known("service_health", "launchd", "query the org.cau.defend launch job with launchctl after registration")
 		posture = known("endpoint_posture", "application-firewall-and-filevault", "run cau posture to inspect application firewall and FileVault protection")
 		process = known("process_scan", "macos-ps", "run cau ps to inspect visible processes")
-		startup = known("persistence_scan", "macos-launchd-plists", "run cau persist to inspect shared and current-account launch jobs")
-		connections = known("connection_scan", "macos-lsof", "run cau net to inspect visible TCP and UDP sockets")
+		startup = known("persistence_scan", "macos-launchd-plists", "run cau persist to inspect launch jobs, DYLD_INSERT_LIBRARIES, cron tabs and shell rc files")
+		connections = known("connection_scan", "macos-lsof", "run cau net to inspect visible TCP/UDP sockets and /etc/hosts")
 		firewall = known("network_response", "pf", "temporary peer filters require the launchd firewall service and a configured PF anchor")
-		processResponse = known("process_response", "macos-task-control", "explicit termination requires macOS to grant task control access")
+		processResponse = known("process_response", "macos-task-control", "stop (suspend) and kill require macOS task control or signal access")
 	}
 	return capabilityReport{
 		SchemaVersion: "1", EngineVersion: version, OS: osName, Architecture: architecture,

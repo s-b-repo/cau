@@ -48,6 +48,12 @@ import (
 // version is overridden at build time: -ldflags "-X main.version=v1.2.3".
 var version = "0.1.0-dev"
 
+// contentDigest is the digest of the detection content this build ships with,
+// pinned the same way (see the Makefile). Empty means the check is off: a
+// binary built without it, or one where the tool could not run, simply does
+// not report content drift.
+var contentDigest = ""
+
 const (
 	toolName    = "CAU EDR"
 	toolTagline = "Certs Are Useless — detection that trusts no certificate"
@@ -99,7 +105,8 @@ Usage:
   cau inventory [flags]                report registered system software from local package and installer records
   cau patches   [flags]                assess cached OS update and restart readiness
   cau posture   [flags]                read firewall and disk encryption settings
-  cau notify    [flags]                show cau defend incidents as desktop notifications (KDE Plasma, GNOME)
+  cau notify    [flags]                show cau defend incidents as native OS notifications (Linux, Windows, macOS, Android)
+  cau pq-icmp   <subcommand> [flags]   post-quantum encrypted multi-channel ICMP transport & Management Dashboard API (QUIC-style 4-packet FEC)
   cau capabilities [flags]             report platform capability providers and support
   cau feed      <subcommand>           manage the abuse-intel feed (list/check/update; offline cache + opt-in fetch)
   cau intake    --format <fmt> [flags] ingest a threat-intel feed into the signature DB
@@ -107,7 +114,7 @@ Usage:
   cau selftest  [--record] [flags]     verify detection content has not been tampered with
   cau verify-self (--from|--url) [flags] verify this binary against the signed release manifest
   cau bundle    update|checksums|sbom [flags] produce signed release artifacts (CI)
-  cau completion <shell>                 print a shell completion script (bash|zsh|fish)
+  cau completion <shell>                 print a shell completion script (bash|zsh|fish|powershell)
   cau version                          print the version
 
 Scan examples:
@@ -199,6 +206,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdPosture(args[1:], stdout, stderr)
 	case "notify":
 		return cmdNotify(args[1:], stdout, stderr)
+	case "pq-icmp":
+		return cmdPQICMP(args[1:], stdout, stderr)
 	case "capabilities":
 		return cmdCapabilities(args[1:], stdout, stderr)
 	case "intake":
@@ -659,31 +668,35 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 	}
 
 	engine := &scanner.Engine{
-		DB:                  db,
-		Yara:                ys,
-		Heuristics:          !f.noHeur,
-		HeuristicThreshold:  f.heurThreshold,
-		Static:              !f.noStatic,
-		StaticThreshold:     f.staticThreshold,
-		FuzzyDB:             fuzzy,
-		StaticNoFuzzy:       f.noFuzzy,
-		SignerBlocklist:     signerBL,
-		Stego:               !f.noStego,
-		StegoThreshold:      f.stegoThreshold,
-		EncChain:            !f.noEncChain,
-		EncChainThreshold:   f.encChainThreshold,
-		LNK:                 !f.noLNK,
-		LNKThreshold:        f.lnkThreshold,
-		OLE:                 !f.noOLE,
-		OLEThreshold:        f.oleThreshold,
-		PDF:                 !f.noPDF,
-		PDFThreshold:        f.pdfThreshold,
-		ISO:                 !f.noISO,
-		ISOThreshold:        f.isoThreshold,
-		LinuxPkg:            !f.noPkg,
-		LinuxPkgThreshold:   f.pkgThreshold,
-		Intel:               feed,
-		Peel:                !f.noPeel,
+		DB:                 db,
+		Yara:               ys,
+		Heuristics:         !f.noHeur,
+		HeuristicThreshold: f.heurThreshold,
+		Static:             !f.noStatic,
+		StaticThreshold:    f.staticThreshold,
+		FuzzyDB:            fuzzy,
+		StaticNoFuzzy:      f.noFuzzy,
+		SignerBlocklist:    signerBL,
+		Stego:              !f.noStego,
+		StegoThreshold:     f.stegoThreshold,
+		EncChain:           !f.noEncChain,
+		EncChainThreshold:  f.encChainThreshold,
+		LNK:                !f.noLNK,
+		LNKThreshold:       f.lnkThreshold,
+		OLE:                !f.noOLE,
+		OLEThreshold:       f.oleThreshold,
+		PDF:                !f.noPDF,
+		PDFThreshold:       f.pdfThreshold,
+		ISO:                !f.noISO,
+		ISOThreshold:       f.isoThreshold,
+		LinuxPkg:           !f.noPkg,
+		LinuxPkgThreshold:  f.pkgThreshold,
+		Intel:              feed,
+		Peel:               !f.noPeel,
+		// The daemon rescans the peeler's decoded leaves with the rules and
+		// the indicators; a scan that did not would miss a base64'd payload
+		// behind one layer, which is the whole point of the pass.
+		PeelIndicators:      !f.noPeel,
 		PeelThreshold:       f.peelThreshold,
 		Archive:             !f.noArchive,
 		ArchiveThreshold:    f.archiveThreshold,

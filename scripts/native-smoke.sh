@@ -142,14 +142,16 @@ fi
 
 stage="$work/staged"
 installed="$work/installed"
-mkdir -p "$stage/rules" "$stage/signatures" "$installed"
+mkdir -p "$stage/rules" "$stage/signatures" "$stage/completions" "$installed"
 cp "$cau" "$mcp" LICENSE README.md "$stage/"
-cp rules/rule_list.yar "$stage/rules/"
+cp rules/*.yar "$stage/rules/"
 cp signatures/{hashes,fuzzy}.txt "$stage/signatures/"
 archive="$(cd "$out" && pwd)/cau-$version-$NATIVE_OS-$NATIVE_ARCH"
-members=( "cau$ext" "cau-mcp$ext" LICENSE README.md rules/rule_list.yar signatures/hashes.txt signatures/fuzzy.txt )
+members=( "cau$ext" "cau-mcp$ext" LICENSE README.md rules signatures/hashes.txt signatures/fuzzy.txt )
 if [[ $NATIVE_OS == windows ]]; then
-    (cd "$stage" && zip -q "$archive.zip" "${members[@]}")
+    cp completions/cau.ps1 "$stage/completions/"
+    members+=(completions/cau.ps1)
+    (cd "$stage" && zip -qr "$archive.zip" "${members[@]}")
     unzip -q "$archive.zip" -d "$installed"
     dns_provider="DnsClient connected IP interfaces"
     firewall_provider="windows-firewall-active-store"
@@ -158,7 +160,8 @@ if [[ $NATIVE_OS == windows ]]; then
     connection_provider="windows-nettcpip"
 else
     cp packaging/macos/org.cau.defend.plist packaging/macos/org.cau.peer-blocks.plist "$stage/"
-    members+=(org.cau.defend.plist org.cau.peer-blocks.plist)
+    cp completions/cau.bash completions/cau.zsh completions/cau.fish "$stage/completions/"
+    members+=(org.cau.defend.plist org.cau.peer-blocks.plist completions/cau.bash completions/cau.zsh completions/cau.fish)
     tar -czf "$archive.tar.gz" -C "$stage" "${members[@]}"
     tar -xzf "$archive.tar.gz" -C "$installed"
     dns_provider="scutil --dns"
@@ -172,6 +175,9 @@ fi
     cd "$work"
     unset CAU_SIGNATURES CAU_RULES CAU_FUZZY
     "$installed/cau$ext" rules list > installed-rules.txt
+    "$installed/cau$ext" capabilities --format json > capabilities.json
+    "$installed/cau$ext" hwid --format json > hwid.json
+    "$installed/cau$ext" completion powershell > cau.ps1
     "$installed/cau$ext" scan --quiet --format json --file control.txt > installed-scan.json
     if ! "$installed/cau$ext" net dns --format json > dns.json; then
         cat dns.json >&2

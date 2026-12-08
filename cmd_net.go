@@ -124,8 +124,8 @@ func (n *netFlags) bind(fs *flag.FlagSet) {
 
 // blocker builds a Blocker with this host's never-block list.
 func (n *netFlags) blocker() (*netblock.Blocker, error) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "windows" && runtime.GOOS != "darwin" && !n.dryRun {
-		return nil, fmt.Errorf("live network response requires Linux, Windows or macOS")
+	if runtime.GOOS != "linux" && runtime.GOOS != "android" && runtime.GOOS != "windows" && runtime.GOOS != "darwin" && !n.dryRun {
+		return nil, fmt.Errorf("live network response requires Linux, Android, Windows or macOS")
 	}
 	if runtime.GOOS == "windows" && n.backend != "" && n.backend != string(netblock.BackendWFP) && !n.dryRun {
 		return nil, fmt.Errorf("live Windows network response requires the wfp backend")

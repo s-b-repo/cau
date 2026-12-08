@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -171,7 +172,7 @@ func Encrypt(db *DB, pass []byte) ([]byte, error) {
 		return nil, err
 	}
 	salt := make([]byte, saltLen)
-	if _, err := rand.Read(salt); err != nil {
+	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
 		return nil, err
 	}
 	key, err := pbkdf2.Key(sha256.New, string(pass), salt, iters, keyLen)
@@ -187,7 +188,7 @@ func Encrypt(db *DB, pass []byte) ([]byte, error) {
 		return nil, err
 	}
 	nonce := make([]byte, gcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return nil, err
 	}
 	// Bind the header as additional data so a tampered magic/salt/nonce fails.
@@ -265,7 +266,7 @@ func Save(path string, db *DB, pass []byte) error {
 
 // Load reads and decrypts the database at path.
 func Load(path string, pass []byte) (*DB, error) {
-	blob, err := os.ReadFile(path)
+	blob, err := safefs.ReadFile(path, 256<<20)
 	if err != nil {
 		return nil, err
 	}

@@ -147,8 +147,7 @@ func Analyze(data []byte, opts Options) *Result {
 		now = time.Now()
 	}
 
-	r.Entropy = Entropy(data)
-	r.Profile = Profile(data, DefaultEntropyWindow)
+	r.Entropy, r.Profile = entropyAndProfile(data, DefaultEntropyWindow)
 	if !opts.NoFuzzy {
 		r.Fuzzy = ComputeFuzzy(data)
 	}

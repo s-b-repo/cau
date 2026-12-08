@@ -32,9 +32,9 @@ func TestCLICompletionMatchesUsage(t *testing.T) {
 	// about the shipped content, not the embedding.
 	var scripts = map[string]string{}
 	for _, shell := range completionShells {
-		raw, err := completions.ReadFile("completions/cau." + shell)
+		raw, err := completions.ReadFile(completionFile(shell))
 		if err != nil {
-			t.Fatalf("completions/cau.%s is missing: %v", shell, err)
+			t.Fatalf("%s is missing: %v", completionFile(shell), err)
 		}
 		scripts[shell] = string(raw)
 	}

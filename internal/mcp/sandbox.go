@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 // Sandbox confines the file-touching tools. An MCP client is, sooner or later,
@@ -223,7 +225,7 @@ func (s *Sandbox) ResolveDir(path string) (real string, files int, err error) {
 	}
 	count := 0
 	over := false
-	walkErr := filepath.WalkDir(real, func(p string, d os.DirEntry, err error) error {
+	walkErr := filepath.WalkDir(safefs.WalkRoot(real), func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil // skip unreadable entries; the scan reports them per-file
 		}

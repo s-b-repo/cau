@@ -142,7 +142,7 @@ func (e *ELF) relativeAddends(data []byte) map[uint64]uint64 {
 				break
 			}
 			p := base + int(i*ent)
-			if p+int(want) > len(data) {
+			if p < 0 || p > len(data) || want > uint64(len(data)-p) {
 				break
 			}
 			rOffset := e.word(data[p:])
@@ -181,7 +181,7 @@ func (e *ELF) relativeAddends(data []byte) map[uint64]uint64 {
 				break
 			}
 			p := base + int(i*ent)
-			if p+int(want) > len(data) {
+			if p < 0 || p > len(data) || want > uint64(len(data)-p) {
 				break
 			}
 			rOffset := e.word(data[p:])
@@ -239,7 +239,7 @@ func (e *ELF) resolveInitArray(data []byte) {
 	}
 	resolveSlot := func(slotVA uint64) (uint64, string) {
 		off, ok := e.vaToOffset(slotVA)
-		if !ok || off+int(ptr) > len(data) {
+		if !ok || off < 0 || off > len(data) || ptr > uint64(len(data)-off) {
 			return 0, "unresolved"
 		}
 		if v := e.word(data[off:]); v != 0 {
@@ -323,22 +323,23 @@ func (e *ELF) parseVersions(data []byte) {
 			if !ok {
 				continue
 			}
+			end := uint64(off) + uint64(sz)
 			strs := strtabOf(s.Link)
-			p := off
-			for recs := 0; recs < maxELFVersions && p >= off && p+16 <= off+sz; recs++ {
+			p := uint64(off)
+			for recs := 0; recs < maxELFVersions && p >= uint64(off) && p+16 <= end; recs++ {
 				vnCnt := int(r.Uint16(data[p+2:]))
 				vnFile := r.Uint32(data[p+4:])
-				vnAux := int(r.Uint32(data[p+8:]))
-				vnNext := int(r.Uint32(data[p+12:]))
+				vnAux := uint64(r.Uint32(data[p+8:]))
+				vnNext := uint64(r.Uint32(data[p+12:]))
 				need := ELFVersionNeed{File: str(strs, vnFile)}
 				ap := p + vnAux
-				for a := 0; a < vnCnt && a < maxELFVersions && ap >= off && ap+16 <= off+sz; a++ {
+				for a := 0; a < vnCnt && a < maxELFVersions && ap >= p && ap+16 <= end; a++ {
 					vnaName := r.Uint32(data[ap+8:])
-					vnaNext := int(r.Uint32(data[ap+12:]))
+					vnaNext := uint64(r.Uint32(data[ap+12:]))
 					if v := str(strs, vnaName); v != "" {
 						need.Versions = append(need.Versions, v)
 					}
-					if vnaNext <= 0 {
+					if vnaNext == 0 || vnaNext > end-ap {
 						break
 					}
 					ap += vnaNext
@@ -346,7 +347,7 @@ func (e *ELF) parseVersions(data []byte) {
 				if need.File != "" || len(need.Versions) > 0 {
 					e.VersionsNeeded = append(e.VersionsNeeded, need)
 				}
-				if vnNext <= 0 {
+				if vnNext == 0 || vnNext > end-p {
 					break
 				}
 				p += vnNext
@@ -356,28 +357,29 @@ func (e *ELF) parseVersions(data []byte) {
 			if !ok {
 				continue
 			}
+			end := uint64(off) + uint64(sz)
 			strs := strtabOf(s.Link)
-			p := off
-			for recs := 0; recs < maxELFVersions && p >= off && p+20 <= off+sz; recs++ {
+			p := uint64(off)
+			for recs := 0; recs < maxELFVersions && p >= uint64(off) && p+20 <= end; recs++ {
 				vdFlags := r.Uint16(data[p+2:])
 				vdCnt := int(r.Uint16(data[p+6:]))
-				vdAux := int(r.Uint32(data[p+12:]))
-				vdNext := int(r.Uint32(data[p+16:]))
+				vdAux := uint64(r.Uint32(data[p+12:]))
+				vdNext := uint64(r.Uint32(data[p+16:]))
 				// vd_flags bit 0x1 is VER_FLG_BASE: the object's own soname, not
 				// a defined version. Its first aux name is skipped.
 				ap := p + vdAux
-				for a := 0; a < vdCnt && a < maxELFVersions && ap >= off && ap+8 <= off+sz; a++ {
+				for a := 0; a < vdCnt && a < maxELFVersions && ap >= p && ap+8 <= end; a++ {
 					vdaName := r.Uint32(data[ap:])
-					vdaNext := int(r.Uint32(data[ap+4:]))
+					vdaNext := uint64(r.Uint32(data[ap+4:]))
 					if v := str(strs, vdaName); v != "" && (a > 0 || vdFlags&0x1 == 0) {
 						e.VersionsDefined = append(e.VersionsDefined, v)
 					}
-					if vdaNext <= 0 {
+					if vdaNext == 0 || vdaNext > end-ap {
 						break
 					}
 					ap += vdaNext
 				}
-				if vdNext <= 0 {
+				if vdNext == 0 || vdNext > end-p {
 					break
 				}
 				p += vdNext

@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 // A TAXII 2.1 client for one thing: polling a collection for STIX objects.
@@ -294,7 +296,7 @@ type TAXIIState struct {
 // first poll takes the whole collection). A cursor recorded for a different
 // collection is an error rather than a silent full or partial re-poll.
 func LoadTAXIIState(path, collection string) (TAXIIState, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := safefs.ReadFile(path, 4<<20)
 	if errors.Is(err, os.ErrNotExist) {
 		return TAXIIState{Collection: collection}, nil
 	}

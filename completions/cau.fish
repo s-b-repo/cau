@@ -47,6 +47,7 @@ complete -c cau -n '__fish_seen_subcommand_from notify' -l min-score -r -f -d 'i
 complete -c cau -n '__fish_seen_subcommand_from notify' -l max-per-minute -r -f -d 'notifications per minute before summarising'
 complete -c cau -n '__fish_seen_subcommand_from notify' -l once -d 'show what the log holds now and exit'
 complete -c cau -n '__fish_seen_subcommand_from notify' -l dry-run -d 'print instead of sending'
+complete -c cau -n __fish_use_subcommand -a pq-icmp -d 'post-quantum multi-channel ICMP transport & Management Dashboard API'
 complete -c cau -n __fish_use_subcommand -a capabilities -d 'report platform capability providers and support'
 complete -c cau -n '__fish_seen_subcommand_from capabilities' -l format -r -f -a 'text json' -d 'output format'
 complete -c cau -n '__fish_seen_subcommand_from capabilities' -l kernel-report -r -F -d 'saved Linux kernel drift report'
@@ -66,6 +67,7 @@ complete -c cau -n '__fish_seen_subcommand_from rules' -a 'lint list help'
 complete -c cau -n '__fish_seen_subcommand_from quarantine' -a 'add list restore verify delete help'
 complete -c cau -n '__fish_seen_subcommand_from canary' -a 'plant check help'
 complete -c cau -n '__fish_seen_subcommand_from feed' -a 'list check update help'
+complete -c cau -n '__fish_seen_subcommand_from pq-icmp' -a 'keygen acl dashboard send fetch command tunnel deploy help'
 complete -c cau -n '__fish_seen_subcommand_from bundle' -a 'update checksums sbom keygen'
 
 # The flags that are common to the scanning family.

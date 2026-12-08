@@ -110,41 +110,50 @@ then start it again. Retain or rotate logs according to the host's policy.
 
 On Windows, enabling `--netblock` in an active service starts a temporary
 Windows Filtering Platform session. macOS uses an [opt-in PF
-service](network.md#macos-pf). On both desktop platforms, an explicit
-`--respond kill` enables termination of confirmed processes with a verified
-identity and the required operating system access. Remove the report-only
-flag to enable response.
+service](network.md#macos-pf). On both desktop platforms, `--respond stop`
+freezes confirmed processes with memory intact (Windows `NtSuspendProcess` /
+macOS `task_suspend` or `SIGSTOP`) and `--respond kill` terminates them with a
+verified identity and the required operating system access. `cau notify` shows
+native Windows Toast or macOS Notification Center alerts, and `cau hwid`
+snapshots hardware identity from WMI (Windows) or IORegistry (macOS). Remove
+the report-only flag to enable response.
 
 ## Android
 
-The `android` GitHub Actions workflow builds `cau` for Android phones
-(`arm64`) and x86_64 emulators on every push and pull request, and on demand
-from the Actions tab (**Run workflow**). Download the `cau-android-arm64-…`
-artifact from the run; it holds the binary, the rules, the signatures and a
-`SHA256SUMS` file. The build is not signed: check the digests against the
-run's log before installing.
+The `android` and `release` GitHub Actions workflows build per-device Android
+releases for phones (`arm64`) and x86_64 emulators (`amd64`), shipping `cau`,
+`cau-mcp`, `rules/`, `signatures/`, `cau.conf`, `install-android.sh`, and a
+`SHA256SUMS` manifest (and covered by the release's signed `SHA256SUMS` on
+tagged releases).
 
-`adb shell` sees what an app cannot, so run it from there:
+`adb shell` sees what an app sandbox cannot, so install and run from there (or
+install into Termux on-device with `./install-android.sh termux`):
 
 ```sh
-unzip cau-android-arm64-*.zip -d cau-android && cd cau-android
-sha256sum -c SHA256SUMS
-adb push . /data/local/tmp/cau
-adb shell chmod 755 /data/local/tmp/cau/cau-*-android-arm64
-adb shell 'cd /data/local/tmp/cau && ./cau-*-android-arm64 persist'          # accessibility, notification listeners, sideloaded apps
-adb shell 'cd /data/local/tmp/cau && ./cau-*-android-arm64 ps'               # processes
-adb shell 'cd /data/local/tmp/cau && ./cau-*-android-arm64 scan --rules rules /sdcard/Download'
+tar -xzf cau-<version>-android-arm64.tar.gz -C cau-android && cd cau-android
+./install-android.sh adb /data/local/tmp/cau
+adb shell '/data/local/tmp/cau/cau capabilities'
+adb shell '/data/local/tmp/cau/cau persist'
+adb shell '/data/local/tmp/cau/cau ps'
+adb shell '/data/local/tmp/cau/cau net'
+adb shell '/data/local/tmp/cau/cau posture'
+adb shell '/data/local/tmp/cau/cau patches'
+adb shell '/data/local/tmp/cau/cau inventory'
+adb shell '/data/local/tmp/cau/cau hwid'
+adb shell '/data/local/tmp/cau/cau scan --rules /data/local/tmp/cau/rules /sdcard/Download'
 ```
 
-In Termux the same binary runs from the app's home directory, but Android
-hides other apps' processes and settings from it: `cau ps` is marked partial,
-and `cau persist` reports the package list or settings it was refused as
-incomplete rather than clean. `cau capabilities` lists what this build does on
-Android; network scanning and blocking, the Linux persistence audit and
-desktop notifications are not available there. libyara is built without
-OpenSSL, so a custom rule importing `hash`, or the signatures of `pe`, does not
-compile on this build. To build locally: `ANDROID_NDK_HOME=<ndk>
-scripts/build-android.sh arm64 android-out`.
+In Termux the same binaries run from `$PREFIX/bin`, but Android hides other
+apps' processes, sockets, and settings from an app sandbox: `cau ps` and
+`cau net` are marked partial, and `cau persist` / `cau inventory` report what
+was refused as incomplete rather than clean. `cau defend` watches Android drop
+zones (`/data/local/tmp`, `/sdcard/Download`, `/sdcard/Documents`) via kernel
+inotify, `cau net --respond block` uses `nftables`/`iptables` when rooted, and
+`cau notify` delivers alerts via `cmd notification` (adb shell/root) or
+Termux:API (`termux-notification`). libyara is built without OpenSSL, so a
+custom rule importing `hash`, or the signatures of `pe`, does not compile on
+this build. To build locally: `ANDROID_NDK_HOME=<ndk> make build-android
+ANDROID_ARCH=arm64`.
 
 ## Build from source
 
@@ -200,9 +209,10 @@ This installs:
 Print a completion script instead of installing it:
 
 ```sh
-cau completion bash   > /etc/bash_completion.d/cau
-cau completion zsh    > /usr/share/zsh/site-functions/_cau
-cau completion fish   > /usr/share/fish/vendor_completions.d/cau.fish
+cau completion bash       > /etc/bash_completion.d/cau
+cau completion zsh        > /usr/share/zsh/site-functions/_cau
+cau completion fish       > /usr/share/fish/vendor_completions.d/cau.fish
+cau completion powershell > cau.ps1
 ```
 
 The optional scheduled-scan units are not installed by default:

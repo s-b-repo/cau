@@ -32,12 +32,30 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
 
-// DefaultConfigPath is where the packages install the agent's configuration.
+// DefaultConfigPath is where the Linux packages install the agent's configuration.
 const DefaultConfigPath = "/etc/cau/cau.conf"
+
+// DefaultConfigPathForOS returns the platform-native configuration path.
+func DefaultConfigPathForOS() string {
+	switch runtime.GOOS {
+	case "windows":
+		if pf := os.Getenv("ProgramFiles"); pf != "" {
+			return filepath.Join(pf, "CAU", "cau.conf")
+		}
+		return `C:\Program Files\CAU\cau.conf`
+	case "darwin":
+		return "/Library/Application Support/CAU/cau.conf"
+	case "android":
+		return "/data/local/tmp/cau/cau.conf"
+	default:
+		return DefaultConfigPath
+	}
+}
 
 // DefaultSIEMPort is the Wazuh Manager API port, so an operator can write an
 // address with no port and mean the obvious thing.
@@ -118,7 +136,7 @@ type Config struct {
 // defaults is exactly what an attacker who made it unreadable would want.
 func LoadConfig(path string) (Config, error) {
 	if path == "" {
-		path = DefaultConfigPath
+		path = DefaultConfigPathForOS()
 	}
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		return Config{}, nil
@@ -176,18 +194,27 @@ func ResolveExclusions(paths []string) (effective, warnings []string, err error)
 	// Two things cannot be excluded at all: the filesystem root, and the trees the
 	// persistence and package layers read for what will run at boot. Excluding
 	// either turns the agent into one that reports a host it is not watching.
+	sep := string(filepath.Separator)
+	checkProtected := func(orig, candidate string) error {
+		if candidate == sep {
+			return fmt.Errorf("exclude %q would exclude everything: that is an off switch, not a setting", orig)
+		}
+		for _, protected := range protectedTrees {
+			if candidate == protected ||
+				strings.HasPrefix(candidate, protected+sep) ||
+				strings.HasPrefix(protected, candidate+sep) {
+				return fmt.Errorf("exclude %q is a system tree the persistence audit reads: it cannot be exempted", orig)
+			}
+		}
+		return nil
+	}
 	for _, p := range paths {
 		if !filepath.IsAbs(p) {
 			return nil, nil, fmt.Errorf("exclude %q is not an absolute path: an exclusion nobody can name from the agent's working directory is a mistake", p)
 		}
-		if p == string(filepath.Separator) {
-			return nil, nil, fmt.Errorf("exclude %q would exclude everything: that is an off switch, not a setting", p)
-		}
 		resolved := filepath.Clean(p)
-		for _, protected := range protectedTrees {
-			if resolved == protected || strings.HasPrefix(resolved, protected+string(filepath.Separator)) {
-				return nil, nil, fmt.Errorf("exclude %q is a system tree the persistence audit reads: it cannot be exempted", p)
-			}
+		if err := checkProtected(p, resolved); err != nil {
+			return nil, nil, err
 		}
 		info, statErr := os.Stat(p)
 		if statErr != nil {
@@ -201,6 +228,12 @@ func ResolveExclusions(paths []string) (effective, warnings []string, err error)
 		}
 		if !info.IsDir() {
 			return nil, nil, fmt.Errorf("exclude %q is not a directory: only a tree can be exempted", p)
+		}
+		if realPath, err := filepath.EvalSymlinks(resolved); err == nil {
+			realClean := filepath.Clean(realPath)
+			if err := checkProtected(p, realClean); err != nil {
+				return nil, nil, err
+			}
 		}
 		effective = append(effective, resolved)
 	}
@@ -222,6 +255,8 @@ var protectedTrees = []string{
 	"/etc/udev/rules.d", "/etc/update-motd.d", "/etc/apt/apt.conf.d",
 	"/etc/pam.d", "/etc/sudoers.d", "/root/.ssh", "/etc/profile",
 	"/etc/bash.bashrc", "/etc/environment",
+	"/etc/ssh", "/etc/ssh/sshd_config.d",
+	"/etc/NetworkManager/dispatcher.d", "/etc/polkit-1/rules.d",
 }
 
 // parseConfig reads key = value lines. '#' starts a comment.

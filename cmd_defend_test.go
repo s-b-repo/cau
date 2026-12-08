@@ -409,19 +409,21 @@ func TestDefendHealsAWatchedRootThatCameBack(t *testing.T) {
 		t.Fatal("the sweep never re-armed the deleted root's watch")
 	}
 	// The decisive half: with the watch re-armed the next file is an event,
-	// not a sweep finding — the next sweep is an hour away.
+	// not a sweep finding — the next sweep is an hour away. Snapshot the scan
+	// count BEFORE writing so a fast worker cannot finish before the baseline
+	// read.
+	before := scanned()
 	if err := os.WriteFile(filepath.Join(drop, "after.php"), []byte(fixtureShell), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	after := scanned()
 	// Fifteen seconds, not five: this chain is watch event → queue → worker →
 	// scan → publish, and the suite runs it under load, where five seconds was
 	// measured to be too tight — a slow pass is not a silent root.
 	deadline = time.Now().Add(15 * time.Second)
-	for after == scanned() && time.Now().Before(deadline) {
+	for scanned() == before && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if scanned() == after {
+	if scanned() == before {
 		t.Fatal("a file written after the heal was not seen in real time: the root is still unwatched")
 	}
 }
@@ -478,6 +480,41 @@ func TestDefendFlags(t *testing.T) {
 		if code := cmdDefend(args, &o, &e); code != 4 {
 			t.Errorf("%v: exit %d, want usage", args, code)
 		}
+	}
+}
+
+// The word `none` is offered in --help's own text for --respond, so it is the
+// spelling an operator types first — and it was the only one the check rejected.
+// The two spellings that did work were the empty string and a bare `=`, which
+// nobody reaches for. A switch that turns confirmation off is one an operator
+// reaches for under pressure, so a hidden alias there is the worst place for
+// one. `--respond none` and `--respond=` are the same switch and both must parse.
+func TestRespondNoneIsTheSameSwitchAsEmpty(t *testing.T) {
+	// --interval is validated AFTER --respond, so passing --interval -1s proves
+	// --respond itself passed validation rather than failing earlier on --format.
+	for _, spelling := range []string{"none", "  NONE  ", "", "stop ", "KILL"} {
+		var o, e bytes.Buffer
+		if code := cmdDefend([]string{"--respond", spelling, "--interval", "-1s"}, &o, &e); code != 4 {
+			t.Errorf("--respond %q: exit %d, want usage", spelling, code)
+		} else if !strings.Contains(e.String(), "--interval must be positive") {
+			t.Errorf("--respond %q did not reach --interval check: %s", spelling, e.String())
+		}
+	}
+
+	// A genuinely invalid action is rejected at the --respond check.
+	var o, e bytes.Buffer
+	if code := cmdDefend([]string{"--respond", "nuke", "--interval", "-1s"}, &o, &e); code != 4 {
+		t.Errorf("--respond nuke: exit %d, want usage", code)
+	} else if !strings.Contains(e.String(), "must be stop, kill or none") {
+		t.Errorf("--respond nuke: want respond validation error, got %q", e.String())
+	}
+
+	// applyReportOnly normalises uppercase/padded "NONE" to "".
+	r := "  NONE  "
+	q, b, n := true, true, true
+	applyReportOnly(false, &r, &q, &b, &n)
+	if r != "" {
+		t.Errorf("applyReportOnly did not normalize NONE to empty string: got %q", r)
 	}
 }
 
@@ -870,6 +907,67 @@ func TestOnceOnlyEvidenceSurvivesAFailedJoin(t *testing.T) {
 }
 
 // Overflow means events were lost, which can include a change to what runs at boot.
+// A file landing is a change to what can run and what runs at boot, so it wakes
+// the process and persistence layers. It is not a change to this host's sockets
+// or to its decoys, so it must not wake those two: answering every event in a
+// startup directory with four full host reads is the difference between hearing
+// a change and drowning in it. The two it must wake are asserted; the two it must
+// not are asserted absent, which is the half a narrower wakeup could easily lose.
+func TestAFileEventWakesOnlyWhatItCanAffect(t *testing.T) {
+	f := newFixture(t)
+
+	// A startup path is not a drop zone, so it is the case that wakes. The path
+	// is only routed — nothing is read and nothing exists — so the test does not
+	// depend on what this host actually carries in /etc.
+	target := "/etc/cron.d/newjob"
+	if isDropZone(target) {
+		t.Fatalf("%s is treated as a drop zone, so this test proves nothing", target)
+	}
+
+	f.d.enqueue(target)
+	for _, w := range []struct {
+		name string
+		ch   wakeup
+		want bool
+	}{
+		{"process", f.d.wakeProcess, true},
+		{"persistence", f.d.wakePersistence, true},
+		{"network", f.d.wakeNetwork, false},
+		{"canary", f.d.wakeCanary, false},
+	} {
+		if got := drained(w.ch); got != w.want {
+			t.Errorf("%s was woken=%v, want %v", w.name, got, w.want)
+		}
+	}
+
+	// And a path inside a drop zone — a new file to read, not a change to what
+	// runs — wakes neither, which is what keeps /tmp busy without a cost.
+	f.d.enqueue("/tmp/somewhere/newfile")
+	for _, w := range []struct {
+		name string
+		ch   wakeup
+	}{
+		{"process", f.d.wakeProcess},
+		{"persistence", f.d.wakePersistence},
+		{"network", f.d.wakeNetwork},
+		{"canary", f.d.wakeCanary},
+	} {
+		if drained(w.ch) {
+			t.Errorf("%s was woken by a drop-zone file, want silent", w.name)
+		}
+	}
+}
+
+// drained reports whether a wakeup has a pending fire, consuming it.
+func drained(w wakeup) bool {
+	select {
+	case <-w:
+		return true
+	default:
+		return false
+	}
+}
+
 func TestOverflowWakesTheHostLayers(t *testing.T) {
 	f := newFixture(t)
 	f.d.process, f.d.persistence = false, true

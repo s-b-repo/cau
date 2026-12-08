@@ -302,7 +302,7 @@ func (m *MachO) parseFat(data []byte, is64 bool) {
 // parseThin parses one thin Mach-O that starts at base and spans size bytes of
 // the underlying buffer.
 func parseThin(data []byte, base, size uint64, m *MachO) *MachOImage {
-	if base+28 > uint64(len(data)) {
+	if base > uint64(len(data)) || uint64(len(data))-base < 28 {
 		return nil
 	}
 	hdr := data[base:]
@@ -328,7 +328,12 @@ func parseThin(data []byte, base, size uint64, m *MachO) *MachOImage {
 	img.CPUSubtype = r.Uint32(hdr[8:])
 	img.FileTypeNum = r.Uint32(hdr[12:])
 	img.FileType = machoFileType(img.FileTypeNum)
-	img.NCmds = int(r.Uint32(hdr[16:]))
+	ncmdsU := r.Uint32(hdr[16:])
+	if ncmdsU > maxMachOCmds {
+		img.NCmds = maxMachOCmds
+	} else {
+		img.NCmds = int(ncmdsU)
+	}
 	img.Flags = r.Uint32(hdr[24:])
 	img.FlagNames = machoFlagNames(img.Flags)
 
@@ -391,7 +396,10 @@ func (img *MachOImage) parseLoadCommands(data []byte, base, size, hdrLen uint64)
 		case lcCodeSignature:
 			if len(b) >= 16 {
 				img.Signed = true
-				img.SignatureSize = max(0, int(r.Uint32(b[12:]))) // negative on a 32-bit int
+				sigSz := uint64(r.Uint32(b[12:]))
+				if sigSz <= uint64(len(data)) {
+					img.SignatureSize = int(sigSz)
+				}
 			}
 		case lcEncryptionInfo, lcEncryptionInfo64:
 			if len(b) >= 20 {
@@ -461,7 +469,7 @@ func (img *MachOImage) parseSegment(data []byte, base uint64, b []byte, is64 boo
 	}
 	for i := uint64(0); i < uint64(nsects); i++ {
 		off := hdr + i*secSize
-		if off+secSize > uint64(len(b)) {
+		if off > uint64(len(b)) || secSize > uint64(len(b))-off {
 			break
 		}
 		sb := b[off:]
@@ -494,13 +502,14 @@ func (img *MachOImage) parseSymtab(data []byte, base uint64, b []byte, seenImp m
 	}
 	r := img.order
 	symoff := uint64(r.Uint32(b[8:]))
-	nsyms := int(r.Uint32(b[12:]))
+	nsymsU32 := r.Uint32(b[12:])
 	stroff := uint64(r.Uint32(b[16:]))
 	strsize := uint64(r.Uint32(b[20:]))
-	if nsyms > maxMachOSyms {
+	if nsymsU32 > maxMachOSyms {
 		img.warnTo(nil)
-		nsyms = maxMachOSyms
+		nsymsU32 = maxMachOSyms
 	}
+	nsyms := int(nsymsU32)
 	nlistSize := 12
 	if img.Is64 {
 		nlistSize = 16
@@ -524,7 +533,7 @@ func (img *MachOImage) parseSymtab(data []byte, base uint64, b []byte, seenImp m
 	}
 	for i := 0; i < nsyms; i++ {
 		p := symStart + uint64(i*nlistSize)
-		if p+uint64(nlistSize) > uint64(len(data)) {
+		if p > uint64(len(data)) || uint64(nlistSize) > uint64(len(data))-p {
 			break
 		}
 		nb := data[p:]
@@ -680,11 +689,11 @@ func lcString(r binary.ByteOrder, cmd []byte, off int) string {
 	if off+4 > len(cmd) {
 		return ""
 	}
-	so := int(r.Uint32(cmd[off:]))
-	if so < 0 || so >= len(cmd) {
+	soU := uint64(r.Uint32(cmd[off:]))
+	if soU >= uint64(len(cmd)) {
 		return ""
 	}
-	return cstring(cmd, so, maxNameLen)
+	return cstring(cmd, int(soU), maxNameLen)
 }
 
 // dylibSetHash is MD5 over the sorted, lower-cased, de-duplicated dylib

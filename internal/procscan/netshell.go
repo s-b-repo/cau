@@ -2,12 +2,12 @@ package procscan
 
 import (
 	"encoding/hex"
-	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const techUnixShell = "T1059.004" // Command and Scripting Interpreter: Unix Shell
@@ -124,13 +124,54 @@ func isInterpreter(comm string) bool {
 // another, and reporting one peer as if it were both is how an innocent process
 // gets stopped. That case returns no peer plus the two endpoints, for a caller
 // that reports the split as the context it is and never as a shell.
+// netnsTCPCache memoizes /proc/<pid>/net/{tcp,tcp6} per network namespace
+// within a single Scan(), avoiding re-reading up to 8 MiB of socket tables for
+// every shell or interpreter sharing the host namespace.
+type netnsTCPCache struct {
+	mu   sync.Mutex
+	byNS map[string]map[string]string
+}
+
+func newNetnsTCPCache() *netnsTCPCache {
+	return &netnsTCPCache{byNS: map[string]map[string]string{}}
+}
+
+func (c *netnsTCPCache) lookup(base string) map[string]string {
+	if c == nil {
+		return tcpConnections(base)
+	}
+	ns, err := readlink(filepath.Join(base, "ns", "net"))
+	if err != nil || ns == "" {
+		return tcpConnections(base)
+	}
+	c.mu.Lock()
+	conns, ok := c.byNS[ns]
+	c.mu.Unlock()
+	if ok {
+		return conns
+	}
+	conns = tcpConnections(base)
+	c.mu.Lock()
+	if existing, ok := c.byNS[ns]; ok {
+		c.mu.Unlock()
+		return existing
+	}
+	c.byNS[ns] = conns
+	c.mu.Unlock()
+	return conns
+}
+
 func stdioWiring(base string) (peer, in, out string) {
+	return stdioWiringCached(base, nil)
+}
+
+func stdioWiringCached(base string, cache *netnsTCPCache) (peer, in, out string) {
 	inInode := socketInode(filepath.Join(base, "fd", "0"))
 	outInode := socketInode(filepath.Join(base, "fd", "1"))
 	if inInode == "" || outInode == "" {
 		return "", "", ""
 	}
-	conns := tcpConnections(base)
+	conns := cache.lookup(base)
 	inPeer, inOK := conns[inInode]
 	outPeer, outOK := conns[outInode]
 	switch {
@@ -197,9 +238,9 @@ func decodeEndpoint(s string) string {
 	for i := 0; i+4 <= len(raw); i += 4 {
 		raw[i], raw[i+1], raw[i+2], raw[i+3] = raw[i+3], raw[i+2], raw[i+1], raw[i]
 	}
-	var p int
-	if _, err := fmt.Sscanf(port, "%X", &p); err != nil {
+	p, err := strconv.ParseUint(port, 16, 16)
+	if err != nil {
 		return s
 	}
-	return net.JoinHostPort(net.IP(raw).String(), fmt.Sprint(p))
+	return net.JoinHostPort(net.IP(raw).String(), strconv.FormatUint(p, 10))
 }

@@ -4,6 +4,7 @@ package persist
 
 import (
 	"context"
+	"strings"
 
 	"github.com/s-b-repo/cau/internal/nativecmd"
 )
@@ -31,6 +32,7 @@ func readAndroidSnapshot(ctx context.Context) androidSnapshot {
 	}{
 		{"enabled_accessibility_services", &s.accessibility},
 		{"enabled_notification_listeners", &s.listeners},
+		{"device_admin", &s.deviceAdmins},
 	} {
 		out, warned, err := nativecmd.Unix(ctx, androidCmd, "settings", "get", "secure", setting.key)
 		if err != nil || warned {
@@ -38,6 +40,11 @@ func readAndroidSnapshot(ctx context.Context) androidSnapshot {
 			continue
 		}
 		*setting.into = parseAndroidComponents(string(out))
+	}
+	if out, warned, err := nativecmd.Unix(ctx, androidCmd, "settings", "get", "secure", "always_on_vpn_app"); err == nil && !warned {
+		s.alwaysOnVPN = strings.TrimSpace(string(out))
+	} else {
+		s.incomplete = append(s.incomplete, "secure setting always_on_vpn_app")
 	}
 	return s
 }

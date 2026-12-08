@@ -304,7 +304,9 @@ func heldoutList(args []string, stdout, stderr io.Writer) int {
 	for _, r := range d.Records {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.SHA256, r.Family, r.Added, r.URL)
 	}
-	tw.Flush()
+	if err := tw.Flush(); err != nil {
+		return fail(stderr, report.ExitRunFailed, "%v", err)
+	}
 	fmt.Fprintf(stdout, "%d sample(s)\n", len(d.Records))
 	return report.ExitOK
 }

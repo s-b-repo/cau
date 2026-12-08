@@ -3,19 +3,17 @@ package scanner
 import (
 	"bytes"
 	"debug/pe"
-	"encoding/binary"
 	"fmt"
-	"github.com/s-b-repo/cau/internal/safefs"
-	"github.com/s-b-repo/cau/scanner/static"
 	"os"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
-	"unicode/utf16"
 	"unsafe"
 
 	"github.com/s-b-repo/cau/internal/prefilter"
+	"github.com/s-b-repo/cau/internal/safefs"
+	"github.com/s-b-repo/cau/scanner/static"
 )
 
 // Heuristic scoring model
@@ -701,11 +699,11 @@ func elfImports(data []byte) ([]string, bool) {
 	if !static.IsELF(data) {
 		return nil, false
 	}
-	e, err := static.ParseELF(data)
+	imps, err := static.ParseELFImports(data)
 	if err != nil {
 		return nil, false
 	}
-	return e.Imports, true
+	return imps, true
 }
 
 // ── Raw string extractor ─────────────────────────────────────────────────────
@@ -774,9 +772,23 @@ func scanStrings(data []byte) []HeuristicMatch {
 		forEachASCII(view, func(s string) { consider(s, asciiPatterns) })
 	}
 	// UTF-16 interleaves its bytes, so the pass above says nothing about these.
-	for _, s := range extractUTF16(data) {
-		consider(s, allStringPatterns())
-	}
+	// Stream each printable UTF-16LE run into a reusable scratch buffer and
+	// prefilter it before checking individual patterns, avoiding per-string
+	// []uint16/utf16.Decode/[]string allocations and O(S*P) scanning.
+	var utf16Patterns []int
+	forEachUTF16(data, func(s string) {
+		m := filter.Scan(s)
+		utf16Patterns = utf16Patterns[:0]
+		for i := range lowerPatterns {
+			if m.May(i) {
+				utf16Patterns = append(utf16Patterns, i)
+			}
+		}
+		m.Release()
+		if len(utf16Patterns) > 0 {
+			consider(s, utf16Patterns)
+		}
+	})
 
 	out := make([]HeuristicMatch, 0, len(hits))
 	for i := range suspiciousStrings {
@@ -797,14 +809,6 @@ var stringPatterns = sync.OnceValues(func() ([]string, *prefilter.Set) {
 		exprs[i] = regexp.QuoteMeta(lower[i])
 	}
 	return lower, prefilter.New(exprs)
-})
-
-var allStringPatterns = sync.OnceValue(func() []int {
-	all := make([]int, len(suspiciousStrings))
-	for i := range all {
-		all[i] = i
-	}
-	return all
 })
 
 // forEachASCII calls fn with each printable ASCII sequence of minStringLen+ chars,
@@ -828,29 +832,28 @@ func forEachASCII(text string, fn func(string)) {
 	}
 }
 
-// extractUTF16 pulls UTF-16LE sequences of minStringLen+ chars. Both byte
-// alignments are tried so a wide string at an odd offset is not missed.
-func extractUTF16(data []byte) []string {
-	var results []string
-	for _, off := range []int{0, 1} {
-		var buf []uint16
-		flush := func() {
-			if len(buf) >= minStringLen {
-				results = append(results, string(utf16.Decode(buf)))
-			}
-			buf = buf[:0]
+// forEachUTF16 streams printable ASCII UTF-16LE sequences of minStringLen+
+// chars into a single reusable byte buffer. Both byte alignments are tried so
+// a wide string at an odd offset is not missed. Callers must clone any string
+// they retain past the callback.
+func forEachUTF16(data []byte, fn func(string)) {
+	var buf []byte
+	flush := func() {
+		if len(buf) >= minStringLen {
+			fn(unsafe.String(unsafe.SliceData(buf), len(buf))) // audit:ok consider clones every string it keeps before buf is reused
 		}
+		buf = buf[:0]
+	}
+	for _, off := range []int{0, 1} {
 		for i := off; i+1 < len(data); i += 2 {
-			v := binary.LittleEndian.Uint16(data[i : i+2])
-			if v >= 0x20 && v <= 0x7e {
-				buf = append(buf, v)
+			if data[i+1] == 0 && data[i] >= 0x20 && data[i] <= 0x7e {
+				buf = append(buf, data[i])
 			} else {
 				flush()
 			}
 		}
 		flush()
 	}
-	return results
 }
 
 func isPrintableASCII(b byte) bool {

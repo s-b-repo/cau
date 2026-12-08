@@ -19,7 +19,7 @@ _cau() {
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
     top="scan hash cluster add-hash add-fuzzy eval heldout rules coverage honesty
-quarantine canary peel evasion model firmware boot-scan hwid ps net persist defend installed inventory patches posture notify capabilities feed intake update selftest
+quarantine canary peel evasion model firmware boot-scan hwid ps net persist defend installed inventory patches posture notify pq-icmp capabilities feed intake update selftest
 verify-self bundle completion version help"
 
     # ── flags ────────────────────────────────────────────────────────────────
@@ -51,6 +51,9 @@ verify-self bundle completion version help"
                         ;;
                     notify)
                         flags="-log -from-start -min-score -max-per-minute -once -dry-run"
+                        ;;
+                    pq-icmp)
+                        flags="-out -key -http -listen -transport -token-env -acl -audit-log -totp-skew -cf-tunnel-hostname -cf-tunnel-id -cf-trusted-proxies -cf-access-aud -cf-require-access -cf-access-id-env -cf-access-secret-env -log -max-alerts -relay-target -relay-pubkey -relay-channels -relay-transport -target -pubkey -channels -message -file -url -limit -user -role -agents -cidrs -issuer -quorum -seed -seed-env -algo -totp1 -totp2 -action -targets -artifact -reason -approve -hostname -tunnel-id -service -credentials-file -systemd -dir -mode -bin -service-user -admin -admin2 -force -json"
                         ;;
                     capabilities)
                         flags="-format -kernel-report"
@@ -115,7 +118,7 @@ verify-self bundle completion version help"
                         flags="-root -format -threshold -all"
                         ;;
                     defend)
-                        flags="-once -interval -watch -no-watch -respond -quarantine -quarantine-store -block-exe -kernel-bin -kernel-events -canary-manifest -package-interval -selftest-interval -selftest-manifest -selftest-pubkey -feed-reload -rules -db -fuzzy-db -feed -format -no-process -no-persistence -no-network -packet-interface -packet-window -no-selftest -netblock -block-ttl -sever -netblock-dry-run -ingest -ingest-max-age -etc-root -wazuh-url -wazuh-user -wazuh-password-env -wazuh-ca -wazuh-insecure -wazuh-timeout -forward-queue -config -report-only -siem -persist-root -dpkg-info -pacman-local -proc-root"
+                        flags="-once -interval -watch -no-watch -respond -quarantine -quarantine-store -block-exe -kernel-bin -kernel-events -canary-manifest -package-interval -selftest-interval -selftest-manifest -selftest-pubkey -feed-reload -rules -db -fuzzy-db -feed -format -no-process -no-persistence -no-network -packet-interface -packet-window -no-selftest -netblock -block-ttl -sever -netblock-dry-run -ingest -ingest-max-age -etc-root -wazuh-url -wazuh-user -wazuh-password-env -wazuh-ca -wazuh-insecure -wazuh-timeout -forward-queue -pq-icmp-target -pq-icmp-pubkey -pq-icmp-channels -pq-icmp-transport -config -report-only -siem -persist-root -dpkg-info -pacman-local -proc-root"
                         ;;
                     installed)
                         flags="-format -threshold -feed -dpkg-info -pacman-local"
@@ -175,6 +178,7 @@ verify-self bundle completion version help"
             quarantine)  sub="add list restore verify delete help" ;;
             canary)      sub="plant check help" ;;
             feed)        sub="list check update help" ;;
+            pq-icmp)     sub="keygen acl dashboard send fetch command tunnel deploy help" ;;
             bundle)      sub="update checksums sbom keygen" ;;
             completion)  sub="bash zsh fish" ;;
             help)        sub="$top" ;;

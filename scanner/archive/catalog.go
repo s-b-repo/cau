@@ -24,6 +24,10 @@ func Classes() []Class {
 	out := baseClasses()
 	out = append(out, Class{"archive.ooxml.remote-template", techTemplateInjection, "", scoreRemoteTemplate,
 		"a Word document's attached template (word/_rels/settings.xml.rels attachedTemplate relationship) is an http/https/file URL, fetched when the document opens (remote-template injection shape); evidence is the target host"})
+	out = append(out, Class{"archive.apk.trojan-permissions", "T1056.001", "", scoreAPKTrojanPerms,
+		"an Android APK's AndroidManifest.xml requests a high-risk banking-trojan or spyware permission combination"})
+	out = append(out, Class{"archive.apk.malicious-dex", "T1620", "", scoreAPKDEXAbuse,
+		"an Android APK's classes*.dex bytecode contains dynamic DEX loading or Accessibility/SMS spyware behavior"})
 	for _, c := range ole.Classes() {
 		out = append(out, Class{ooxmlClass(c.Class), c.Technique, c.Novel, c.Weight,
 			"in an OOXML document's vbaProject.bin: " + c.Description})

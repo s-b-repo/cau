@@ -161,7 +161,7 @@ func ingestCSV(ctx context.Context, r io.Reader, db *DB, save func(*DB) error, o
 		default:
 		}
 		rec, err := cr.Read()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -274,10 +274,12 @@ func downloadResumable(ctx context.Context, url, dest string, client *http.Clien
 	backoff := 500 * time.Millisecond
 	for attempt := 0; attempt < retries; attempt++ {
 		if attempt > 0 {
+			timer := time.NewTimer(backoff) // audit:ok stopped on ctx cancel or drained on timer.C
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return 0, false, ctx.Err()
-			case <-time.After(backoff):
+			case <-timer.C:
 			}
 			backoff *= 2
 		}
@@ -326,11 +328,21 @@ func downloadOnce(ctx context.Context, url, dest string, client *http.Client) (i
 	if err != nil {
 		return 0, false, err
 	}
-	defer f.Close()
 
-	written, err := io.Copy(f, resp.Body)
+	const maxDownloadBytes int64 = 1 << 30 // 1 GiB safety cap against runaway/hostile responses
+	if have > maxDownloadBytes {
+		_ = f.Close()
+		return have, resumed, fmt.Errorf("download exceeds %d-byte limit", maxDownloadBytes)
+	}
+	remaining := maxDownloadBytes - have
+	written, err := io.Copy(f, io.LimitReader(resp.Body, remaining+1))
 	if err != nil {
+		_ = f.Close()
 		return have + written, resumed, err // partial; a retry resumes from here
 	}
-	return have + written, resumed, f.Close() // the deferred one is then a no-op
+	if written > remaining {
+		_ = f.Close()
+		return have + written, resumed, fmt.Errorf("download exceeds %d-byte limit", maxDownloadBytes)
+	}
+	return have + written, resumed, f.Close()
 }

@@ -132,7 +132,9 @@ func Dial(socket string, timeout time.Duration) (*Conn, error) {
 func (c *Conn) Close() error { return c.c.Close() }
 
 func (c *Conn) auth() error {
-	_ = c.c.SetDeadline(time.Now().Add(c.timeout))
+	if err := c.c.SetDeadline(time.Now().Add(c.timeout)); err != nil {
+		return fmt.Errorf("dbusnotify: set auth deadline: %w", err)
+	}
 	uid := hex.EncodeToString([]byte(strconv.Itoa(os.Getuid())))
 	if _, err := io.WriteString(c.c, "\x00AUTH EXTERNAL "+uid+"\r\n"); err != nil {
 		return fmt.Errorf("dbusnotify: authenticate: %w", err)
@@ -211,7 +213,9 @@ func (c *Conn) call(dest, path, iface, member, signature string, body []byte) (*
 	c.serial++
 	serial := c.serial
 	msg := marshalCall(serial, dest, path, iface, member, signature, body)
-	_ = c.c.SetDeadline(time.Now().Add(c.timeout))
+	if err := c.c.SetDeadline(time.Now().Add(c.timeout)); err != nil {
+		return nil, fmt.Errorf("dbusnotify: set deadline for %s: %w", member, err)
+	}
 	if _, err := c.c.Write(msg); err != nil {
 		return nil, fmt.Errorf("dbusnotify: send %s: %w", member, err)
 	}

@@ -23,9 +23,11 @@ import (
 
 // Mobile ATT&CK techniques.
 const (
-	techAndroidInput   = "T1516" // Input Injection (accessibility abuse)
-	techAndroidNotify  = "T1517" // Access Notifications
-	techAndroidSideApp = "T1476" // Deliver Malicious App via Other Means
+	techAndroidInput       = "T1516" // Input Injection (accessibility abuse)
+	techAndroidNotify      = "T1517" // Access Notifications
+	techAndroidSideApp     = "T1476" // Deliver Malicious App via Other Means
+	techAndroidDeviceAdmin = "T1626" // Abuse Elevation Control Mechanism (device admin)
+	techAndroidVPN         = "T1638" // Proxy / Always-on VPN traffic interception
 )
 
 // androidStores are installers that review what they distribute. An app
@@ -58,6 +60,8 @@ type androidSnapshot struct {
 	apps          map[string]androidApp // third-party apps by package name
 	accessibility []string              // enabled accessibility service components
 	listeners     []string              // enabled notification listener components
+	deviceAdmins  []string              // active device administrator components
+	alwaysOnVPN   string                // package name of always-on VPN app, if set
 	incomplete    []string
 }
 
@@ -147,6 +151,20 @@ func judgeAndroid(s androidSnapshot) []Finding {
 		techAndroidInput, "can read and control the screen through an accessibility service", 9, 4)
 	grant(s.listeners, "persist.android.notification-listener-sideloaded", "persist.android.notification-listener",
 		techAndroidNotify, "reads every notification, one-time codes included", 8, 3)
+	grant(s.deviceAdmins, "persist.android.device-admin-sideloaded", "persist.android.device-admin",
+		techAndroidDeviceAdmin, "holds Device Administrator privileges (can lock, wipe, or block uninstall)", 9, 4)
+	if vpn := strings.TrimSpace(s.alwaysOnVPN); vpn != "" && vpn != "null" {
+		if app, thirdParty := s.apps[vpn]; thirdParty {
+			granted[app.name] = true
+			if app.sideloaded() {
+				out = append(out, Finding{Class: "persist.android.vpn-sideloaded", Score: 7, Technique: techAndroidVPN, Path: app.path,
+					Detail: "an app installed outside an app store (installer " + app.installer + ") is configured as the always-on VPN", Evidence: vpn})
+			} else {
+				out = append(out, Finding{Class: "persist.android.vpn", Score: 2, Technique: techAndroidVPN, Path: app.path,
+					Detail: "an app from " + app.installer + " is configured as the always-on VPN; check you enabled it", Evidence: vpn})
+			}
+		}
+	}
 
 	names := make([]string, 0, len(s.apps))
 	for name := range s.apps {

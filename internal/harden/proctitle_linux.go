@@ -5,6 +5,7 @@ package harden
 import (
 	"crypto/rand"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -46,16 +47,16 @@ const nameAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 // resembles a specific real process on purpose: concealment from malware, not
 // masquerade against the operator.
 func randName() string {
-	b := make([]byte, 1)
-	_, _ = rand.Read(b)
-	n := 6 + int(b[0]%7) // 6..12
-	out := make([]byte, n)
-	r := make([]byte, n)
-	_, _ = rand.Read(r)
+	var b [1]byte
+	_, _ = io.ReadFull(rand.Reader, b[:]) // audit:ok crypto/rand.Reader never fails on modern Linux
+	n := 6 + int(b[0]%7)                  // 6..12
+	var out [12]byte
+	var r [12]byte
+	_, _ = io.ReadFull(rand.Reader, r[:n]) // audit:ok crypto/rand.Reader never fails on modern Linux
 	for i := 0; i < n; i++ {
 		out[i] = nameAlphabet[int(r[i])%len(nameAlphabet)]
 	}
-	return string(out)
+	return string(out[:n])
 }
 
 // setComm sets the process comm. comm is capped at 16 bytes including the
@@ -150,7 +151,7 @@ func overwriteArgv0(name string) {
 // cmdlineMasked reports whether /proc/self/cmdline now begins with name, i.e.
 // whether the argv overwrite actually took on this runtime.
 func cmdlineMasked(name string) bool {
-	data, err := os.ReadFile("/proc/self/cmdline")
+	data, err := safefs.ReadFile("/proc/self/cmdline", 64<<10)
 	if err != nil {
 		return false
 	}
@@ -204,7 +205,7 @@ func sanitizeEnv() []string {
 // none — a non-zero value means a debugger/injector is attached, which with
 // PR_SET_DUMPABLE already cleared should only be possible for the owner.
 func detectTracer() int {
-	data, err := os.ReadFile("/proc/self/status")
+	data, err := safefs.ReadFile("/proc/self/status", 64<<10)
 	if err != nil {
 		return 0
 	}

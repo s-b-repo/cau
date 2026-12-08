@@ -557,7 +557,7 @@ func convertMatches(in yara.MatchRules, data []byte) []YaraMatch {
 			}
 			// Defensive: a match can never point outside the scanned data.
 			// Report the true absolute offset rather than an out-of-range one.
-			if data != nil && ms.Offset+uint64(len(ms.Data)) > uint64(len(data)) {
+			if data != nil && (ms.Offset > uint64(len(data)) || uint64(len(ms.Data)) > uint64(len(data))-ms.Offset) {
 				continue
 			}
 			m.Strings = append(m.Strings, ms)

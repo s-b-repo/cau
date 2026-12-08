@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"sync"
 	"unsafe"
 
 	"github.com/s-b-repo/cau/internal/safefs"
@@ -53,7 +54,7 @@ func DefaultUnwrappers() []Unwrapper {
 		base32Layer{},
 		hexLayer{},
 	}
-	return append(append(layers, baseLayers()...), cipherLayer{}, carveLayer{})
+	return append(append(layers, baseLayers()...), cipherLayer{}, xorLayer{}, carveLayer{})
 }
 
 // ── bounded decode helpers ─────────────────────────────────────────────────
@@ -181,9 +182,30 @@ func (flateLayer) Detect(b []byte) bool {
 	// Raw deflate has no header; require a minimum length and let Unwrap judge.
 	return len(b) >= minLayerLen
 }
+
+// flatePool reuses raw DEFLATE decompressors across flateLayer and
+// inflatesToText calls, avoiding a ~40 KiB decompressor allocation per node.
+var flatePool = sync.Pool{
+	New: func() any {
+		return flate.NewReader(bytes.NewReader(nil))
+	},
+}
+
+func openFlate(r io.Reader) io.ReadCloser {
+	fr := flatePool.Get().(io.ReadCloser)
+	_ = fr.(flate.Resetter).Reset(r, nil)
+	return fr
+}
+
+func putFlate(fr io.ReadCloser) {
+	_ = fr.Close()
+	_ = fr.(flate.Resetter).Reset(bytes.NewReader(nil), nil)
+	flatePool.Put(fr)
+}
+
 func (flateLayer) Unwrap(b []byte, limit int64) ([]byte, error) {
-	fr := flate.NewReader(bytes.NewReader(b))
-	defer fr.Close()
+	fr := openFlate(bytes.NewReader(b))
+	defer putFlate(fr)
 	out, err := readBounded(fr, limit)
 	if err != nil {
 		if errors.Is(err, errBombCap) {

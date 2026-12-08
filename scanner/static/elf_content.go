@@ -100,7 +100,9 @@ type ELFContent struct {
 	first [mkCount]string
 }
 
-func (c *ELFContent) has(m int) bool { return c != nil && c.marks&(1<<uint(m)) != 0 }
+func (c *ELFContent) has(m int) bool {
+	return c != nil && m >= 0 && m < 32 && c.marks&(1<<uint(m)) != 0 // audit:ok m bounded to [0, 31]
+}
 
 // Marker groups. Each is one kind of evidence; the rules combine them.
 const (
@@ -398,7 +400,9 @@ func checkToken(buf []byte, i, end int, t *contentToken) (string, bool) {
 		if n < minKeyBlob {
 			return "", false
 		}
-		return t.tok[:len(t.tok)-5] + " " + printable(buf[start:start+16]) + "...", true
+		prefix := strings.TrimSuffix(t.tok, " AAAA")
+		sampleEnd := min(start+16, len(buf))
+		return prefix + " " + printable(buf[start:sampleEnd]) + "...", true
 	case ckYes:
 		p := end
 		for p < len(buf) && p-end < 4 && (buf[p] == ' ' || buf[p] == '\t') {

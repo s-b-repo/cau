@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -53,14 +54,34 @@ Exit codes: 0 ok, 1 integrity failure, 3 the run failed, 4 usage.
 }
 
 // defaultQuarantineDir resolves the vault path: $CAU_QUARANTINE_DIR, else
-// $XDG_DATA_HOME/cau/quarantine, else ~/.local/share/cau/quarantine, else a
-// ./cau-quarantine fallback when the home directory is unknown.
+// platform-appropriate application data directory ($XDG_DATA_HOME/cau/quarantine
+// or ~/.local/share/cau/quarantine on Linux, %LOCALAPPDATA%\CAU\quarantine on
+// Windows, ~/Library/Application Support/CAU/quarantine on macOS, and
+// /data/local/tmp/cau/quarantine fallback on Android).
 func defaultQuarantineDir() string {
 	if env := os.Getenv(envQuarantine); env != "" {
 		return env
 	}
 	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
 		return filepath.Join(xdg, "cau", "quarantine")
+	}
+	switch runtime.GOOS {
+	case "windows":
+		if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
+			return filepath.Join(localAppData, "CAU", "quarantine")
+		}
+		if programData := os.Getenv("ProgramData"); programData != "" {
+			return filepath.Join(programData, "CAU", "quarantine")
+		}
+	case "darwin":
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, "Library", "Application Support", "CAU", "quarantine")
+		}
+	case "android":
+		if home, err := os.UserHomeDir(); err == nil && home != "" && home != "/" {
+			return filepath.Join(home, ".local", "share", "cau", "quarantine")
+		}
+		return "/data/local/tmp/cau/quarantine"
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		return filepath.Join(home, ".local", "share", "cau", "quarantine")
@@ -169,7 +190,9 @@ func quarantineList(args []string, stdout, stderr io.Writer) int {
 	for _, e := range entries {
 		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n", e.ID, report.TermSafe(e.ThreatName), e.Size, e.QuarantinedAt.Format(time.RFC3339), report.TermSafe(e.OriginalPath))
 	}
-	tw.Flush()
+	if err := tw.Flush(); err != nil {
+		return fail(stderr, report.ExitRunFailed, "%v", err)
+	}
 	fmt.Fprintf(stdout, "\n%d entr%s in %s\n", len(entries), plural(len(entries)), s.Dir())
 	return report.ExitOK
 }

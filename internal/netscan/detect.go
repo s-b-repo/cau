@@ -25,8 +25,47 @@ const ClassDeletedExecutable = "netscan.exe.deleted"
 var handlerPorts = map[int]string{
 	1337: "handler", 4444: "metasploit default", 4445: "metasploit default",
 	5554: "handler", 6666: "handler", 7777: "handler", 9001: "handler",
-	9999: "handler", 12345: "handler", 31337: "handler", 53413: "implant",
+	9999: "handler", 12345: "handler", 31337: "handler", 50050: "cobalt-strike",
+	53413: "implant",
 }
+
+// sshServerComms are legitimate SSH daemon or port-forwarding system binaries
+// expected to bind TCP port 22.
+var sshServerComms = map[string]bool{
+	"sshd": true, "sshd-session": true, "dropbear": true, "systemd": true,
+	"docker-proxy": true, "containerd": true, "ssh": true,
+}
+
+// imdsAgentComms are cloud guest agents whose normal job is reading instance
+// metadata from 169.254.169.254 / fd00:ec2::254.
+var imdsAgentComms = map[string]bool{
+	"cloud-init": true, "waagent": true, "google_guest_ag": true,
+	"google_guest_agent": true, "amazon-ssm-agen": true, "amazon-ssm-agent": true,
+	"ecs-agent": true, "systemd-network": true, "systemd-networkd": true,
+	"dhclient": true, "NetworkManager": true,
+}
+
+// dualRoleBenignComms are system daemons, proxies, browsers, databases, and
+// development servers that routinely hold both a listener and external outbound
+// connections at the same time.
+var dualRoleBenignComms = map[string]bool{
+	"systemd": true, "sshd": true, "sshd-session": true,
+	"dockerd": true, "docker-proxy": true, "containerd": true, "tailscaled": true,
+	"nginx": true, "apache2": true, "httpd": true, "caddy": true,
+	"haproxy": true, "envoy": true, "traefik": true,
+	"postgres": true, "mysqld": true, "mariadbd": true, "redis-server": true, "mongod": true,
+	"node": true, "java": true, "beam.smp": true,
+	"firefox": true, "chrome": true, "chromium": true, "brave": true,
+	"code": true, "code-server": true, "syncthing": true, "tor": true,
+	"avahi-daemon": true, "cupsd": true, "smbd": true, "named": true,
+	"unbound": true, "dnsmasq": true, "transmission-da": true, "qbittorrent": true,
+	"kdeconnectd": true, "spotify": true, "steam": true,
+}
+
+var torPorts = map[int]bool{9050: true, 9051: true, 9150: true}
+var socksPorts = map[int]bool{1080: true, 1081: true, 9050: true, 9051: true, 9150: true}
+
+const sweepSSHPeers = 8
 
 // resolverComms are the programs whose job is DNS. One of them talking to a
 // nameserver, over any protocol, is the system working as configured.
@@ -83,6 +122,7 @@ func detect(socks []Socket, opts Options) []Finding {
 		out = append(out, socketFindings(s, ctx)...)
 	}
 	out = append(out, sweepFindings(socks)...)
+	out = append(out, tunnelFindings(socks)...)
 	return append(out, sharedPortFindings(socks)...)
 }
 
@@ -324,8 +364,201 @@ func socketFindings(s Socket, ctx detectCtx) []Finding {
 		}))
 	}
 
+	out = append(out, sshWineProxyFindings(s, ctx, at, listening, localOnly, talking, loopbackPeer)...)
+
 	if !ctx.native {
 		out = append(out, dnsFindings(s, ctx, at)...)
+	}
+	return out
+}
+
+// sshWineProxyFindings adds defensive network-plane analytics for SSH abuse,
+// Wine/Proton Windows-on-Linux network activity, cloud IMDS metadata SSRF, and
+// Tor/SOCKS proxy listeners and egress.
+func sshWineProxyFindings(s Socket, ctx detectCtx, at func(Finding) Finding, listening, localOnly, talking, loopbackPeer bool) []Finding {
+	var out []Finding
+	cleanExe := TrimDeleted(s.Exe)
+	commLower := strings.ToLower(s.Comm)
+	isTCP := strings.HasPrefix(s.Proto, "tcp")
+	isWine := procscan.IsWineRuntime(s.Comm, cleanExe)
+	nonSystem := !ctx.native && cleanExe != "" && !procscan.SystemPath(cleanExe)
+
+	// 1) Rogue SSH listener on TCP port 22.
+	if isTCP && listening && s.Local.Port == 22 && s.PID > 0 {
+		if !sshServerComms[commLower] || nonSystem {
+			out = append(out, at(Finding{
+				Class: "netscan.listen.rogue-ssh", Score: 8, Technique: techSSH,
+				Detail:   fmt.Sprintf("%s is listening on TCP port 22 (SSH) without being a system SSH daemon", s.procName()),
+				Evidence: s.Local.String() + " " + cleanExe, Port: 22,
+			}))
+		}
+	}
+
+	// 2) Unexpected outbound SSH connection (port 22) from Wine, relays, or non-system binaries.
+	if isTCP && talking && !loopbackPeer && s.Remote.Port == 22 && s.PID > 0 && !procscan.IsSSHClient(s.Comm) && !sshServerComms[commLower] {
+		switch {
+		case isWine || nonSystem || procscan.IsShellRelay(s.Comm):
+			out = append(out, at(Finding{
+				Class: "netscan.egress.ssh-nonclient", Score: 5, Technique: techSSH,
+				Detail:   fmt.Sprintf("%s (not an SSH client) is connected to SSH on %s", s.procName(), s.Remote.String()),
+				Evidence: s.Comm + " → " + s.Remote.String(), Peer: s.peerAddr(), Port: 22,
+			}))
+		case procscan.IsInterpreter(s.Comm):
+			out = append(out, at(Finding{
+				Class: "netscan.egress.ssh-nonclient", Score: 3, Technique: techSSH,
+				Detail:   fmt.Sprintf("the interpreter %s is connected directly to SSH on %s", s.procName(), s.Remote.String()),
+				Evidence: s.Comm + " → " + s.Remote.String(), Peer: s.peerAddr(), Port: 22,
+			}))
+		}
+	}
+
+	// 3) Wine / Proton Windows-on-Linux network activity.
+	if isWine && s.PID > 0 {
+		if listening && !localOnly {
+			out = append(out, at(Finding{
+				Class: "netscan.listen.wine-external", Score: 6, Technique: techNonStdPort,
+				Detail:   fmt.Sprintf("Wine process %s is listening on non-loopback address %s", s.procName(), s.Local.String()),
+				Evidence: s.Local.String(), Port: s.Local.Port,
+			}))
+		}
+		if talking && !loopbackPeer {
+			if what, ok := handlerPorts[s.Remote.Port]; ok {
+				out = append(out, at(Finding{
+					Class: "netscan.egress.wine-suspicious", Score: 6, Technique: techAppLayer,
+					Detail:   fmt.Sprintf("Wine process %s is connected to %s (%s port)", s.procName(), s.Remote.String(), what),
+					Evidence: s.Remote.String(), Peer: s.peerAddr(), Port: s.Remote.Port,
+				}))
+			} else if s.Remote.Port != 80 && s.Remote.Port != 443 && s.Remote.Port != 53 && s.Remote.Port != 8080 && s.Remote.Port != 8443 {
+				out = append(out, at(Finding{
+					Class: "netscan.egress.wine-suspicious", Score: 3, Technique: techAppLayer,
+					Detail:   fmt.Sprintf("Wine process %s holds an external connection to non-web port %s", s.procName(), s.Remote.String()),
+					Evidence: s.Remote.String(), Peer: s.peerAddr(), Port: s.Remote.Port,
+				}))
+			}
+		}
+	}
+
+	// 4) Cloud Instance Metadata Service (IMDS) SSRF / credential theft.
+	if talking && isIMDSAddress(s.Remote.IP) && !imdsAgentComms[s.Comm] {
+		score := 3
+		if nonSystem || isWine || procscan.IsInterpreter(s.Comm) || procscan.IsShellRelay(s.Comm) {
+			score = 6
+		}
+		out = append(out, at(Finding{
+			Class: "netscan.egress.imds-metadata", Score: score, Technique: techIMDS,
+			Detail:   fmt.Sprintf("%s is contacting the cloud instance metadata service (%s)", s.procName(), s.Remote.String()),
+			Evidence: s.Remote.String(), Peer: s.peerAddr(), Port: s.Remote.Port,
+		}))
+	}
+
+	// 5) Tor & SOCKS proxy listeners and egress.
+	if isTCP && talking && torPorts[s.Remote.Port] && commLower != "tor" && commLower != "tor-browser" {
+		score := 4
+		if nonSystem || isWine || procscan.IsInterpreter(s.Comm) || procscan.IsShellRelay(s.Comm) {
+			score = 5
+		}
+		out = append(out, at(Finding{
+			Class: "netscan.egress.tor-proxy", Score: score, Technique: techMultiHopProxy,
+			Detail:   fmt.Sprintf("%s is connecting to Tor SOCKS/control port %s", s.procName(), s.Remote.String()),
+			Evidence: s.Remote.String(), Peer: s.peerAddr(), Port: s.Remote.Port,
+		}))
+	}
+	if isTCP && listening && socksPorts[s.Local.Port] && commLower != "tor" && s.PID > 0 {
+		score := 4
+		if !localOnly || nonSystem || procscan.IsTunnelTool(s.Comm) || procscan.IsShellRelay(s.Comm) {
+			score = 6
+		}
+		out = append(out, at(Finding{
+			Class: "netscan.listen.socks-proxy", Score: score, Technique: techProxy,
+			Detail:   fmt.Sprintf("%s is listening on SOCKS/Tor proxy port %s", s.procName(), s.Local.String()),
+			Evidence: s.Local.String(), Port: s.Local.Port,
+		}))
+	}
+
+	return out
+}
+
+func isIMDSAddress(ip string) bool {
+	return ip == "169.254.169.254" || strings.EqualFold(ip, "fd00:ec2::254")
+}
+
+// tunnelFindings detects dual-role pivot/proxy processes: a single process
+// holding both a TCP listener and an external established TCP connection at the
+// same time, excluding known legitimate daemons/browsers/servers.
+func tunnelFindings(socks []Socket) []Finding {
+	type role struct {
+		listenAddr string
+		listenPort int
+		remoteAddr string
+		remotePeer string
+		exe, comm  string
+		startTicks uint64
+	}
+	byPID := map[int]*role{}
+	for s := range socketsByHolder(socks) {
+		if s.PID == 0 || !strings.HasPrefix(s.Proto, "tcp") {
+			continue
+		}
+		r := byPID[s.PID]
+		if r == nil {
+			r = &role{exe: s.Exe, comm: s.Comm, startTicks: s.startTicks}
+			byPID[s.PID] = r
+		}
+		if s.listening() && r.listenAddr == "" {
+			r.listenAddr = s.Local.String()
+			r.listenPort = s.Local.Port
+		}
+		if s.State == stateEstablished && r.remoteAddr == "" {
+			if ip := net.ParseIP(s.Remote.IP); ip != nil && !ip.IsLoopback() {
+				r.remoteAddr = s.Remote.String()
+				r.remotePeer = s.Remote.IP
+			}
+		}
+	}
+
+	pids := make([]int, 0, len(byPID))
+	for pid := range byPID {
+		pids = append(pids, pid)
+	}
+	sort.Ints(pids)
+
+	var out []Finding
+	for _, pid := range pids {
+		r := byPID[pid]
+		if r.listenAddr == "" || r.remoteAddr == "" {
+			continue
+		}
+		if dualRoleBenignComms[r.comm] {
+			continue
+		}
+		exe := TrimDeleted(r.exe)
+		name := r.comm + " pid " + strconv.Itoa(pid)
+		switch {
+		case procscan.IsTunnelTool(r.comm) || procscan.IsShellRelay(r.comm):
+			out = append(out, Finding{
+				Class: "netscan.tunnel.pivot-proxy", Score: 7, Technique: techProtoTunnel,
+				Detail:   fmt.Sprintf("%s holds both a listener (%s) and an external connection (%s): active tunnel/pivot proxy", name, r.listenAddr, r.remoteAddr),
+				Evidence: r.listenAddr + " <-> " + r.remoteAddr,
+				PID:      pid, Exe: exe, StartTicks: r.startTicks, ProcessExe: r.exe,
+				Peer: r.remotePeer, Port: r.listenPort,
+			})
+		case exe != "" && !procscan.SystemPath(exe):
+			out = append(out, Finding{
+				Class: "netscan.tunnel.pivot-proxy", Score: 6, Technique: techProtoTunnel,
+				Detail:   fmt.Sprintf("non-system binary %s holds both a listener (%s) and an external connection (%s)", name, r.listenAddr, r.remoteAddr),
+				Evidence: r.listenAddr + " <-> " + r.remoteAddr,
+				PID:      pid, Exe: exe, StartTicks: r.startTicks, ProcessExe: r.exe,
+				Peer: r.remotePeer, Port: r.listenPort,
+			})
+		case strings.EqualFold(r.comm, "ssh") || strings.EqualFold(r.comm, "autossh"):
+			out = append(out, Finding{
+				Class: "netscan.tunnel.ssh-forward", Score: 4, Technique: techProtoTunnel,
+				Detail:   fmt.Sprintf("%s is holding local listener %s alongside remote SSH session %s (SSH port/SOCKS forward)", name, r.listenAddr, r.remoteAddr),
+				Evidence: r.listenAddr + " <-> " + r.remoteAddr,
+				PID:      pid, Exe: exe, StartTicks: r.startTicks, ProcessExe: r.exe,
+				Peer: r.remotePeer, Port: r.listenPort,
+			})
+		}
 	}
 	return out
 }
@@ -376,9 +609,9 @@ func dnsFindings(s Socket, ctx detectCtx, at func(Finding) Finding) []Finding {
 // application opening sockets, because a sweep's targets mostly do not reply.
 func sweepFindings(socks []Socket) []Finding {
 	type fan struct {
-		pending, peers map[string]bool
-		exe, comm      string
-		startTicks     uint64
+		pending, peers, sshPeers map[string]bool
+		exe, comm                string
+		startTicks               uint64
 	}
 	by := map[int]*fan{}
 	for s := range socketsByHolder(socks) {
@@ -390,15 +623,21 @@ func sweepFindings(socks []Socket) []Finding {
 		}
 		f := by[s.PID]
 		if f == nil {
-			f = &fan{pending: map[string]bool{}, peers: map[string]bool{}, exe: s.Exe, comm: s.Comm, startTicks: s.startTicks}
+			f = &fan{pending: map[string]bool{}, peers: map[string]bool{}, sshPeers: map[string]bool{}, exe: s.Exe, comm: s.Comm, startTicks: s.startTicks}
 			by[s.PID] = f
 		}
 		switch s.State {
 		case stateSynSent:
 			f.pending[s.Remote.IP] = true
 			f.peers[s.Remote.IP] = true
+			if s.Remote.Port == 22 && strings.HasPrefix(s.Proto, "tcp") {
+				f.sshPeers[s.Remote.IP] = true
+			}
 		case stateEstablished:
 			f.peers[s.Remote.IP] = true
+			if s.Remote.Port == 22 && strings.HasPrefix(s.Proto, "tcp") {
+				f.sshPeers[s.Remote.IP] = true
+			}
 		}
 	}
 	pids := make([]int, 0, len(by))
@@ -413,6 +652,15 @@ func sweepFindings(socks []Socket) []Finding {
 		name := f.comm + " pid " + strconv.Itoa(pid)
 		exe := TrimDeleted(f.exe)
 		system := exe == "" || procscan.SystemPath(exe)
+		if len(f.sshPeers) >= sweepSSHPeers {
+			out = append(out, Finding{
+				Class: "netscan.sweep.ssh-bruteforce", Score: 7, Technique: techBruteForce + "," + techSSH,
+				Detail: fmt.Sprintf("%s is opening SSH (port 22) connections to %s at once (SSH brute-force or lateral sweep)",
+					name, plural(len(f.sshPeers), "peer", "peers")),
+				Evidence: strings.Join(firstN(sortedKeys(f.sshPeers), 8), ", "),
+				PID:      pid, Exe: exe, StartTicks: f.startTicks, ProcessExe: f.exe, Port: 22,
+			})
+		}
 		switch {
 		case len(f.pending) >= sweepPending:
 			score := 6

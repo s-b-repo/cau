@@ -178,7 +178,11 @@ func (e *Engine) fuse(res *ScanResult, h *HeuristicResult) *fusion.Verdict {
 	}
 
 	if av := res.Archive; av != nil {
-		src := fusion.Source{Name: fusion.SourceArchive, Score: av.Score, Threshold: av.EffectiveThreshold(), Skipped: av.Skipped}
+		skipped := av.Skipped
+		if skipped == "" && av.Error != nil {
+			skipped = av.Error.Error()
+		}
+		src := fusion.Source{Name: fusion.SourceArchive, Score: av.Score, Threshold: av.EffectiveThreshold(), Skipped: skipped}
 		for _, f := range av.Findings {
 			src.Evidence = append(src.Evidence, fusion.Evidence{Label: f.Class, Detail: f.Detail, Technique: f.Technique, Weight: f.Score})
 		}
@@ -186,7 +190,11 @@ func (e *Engine) fuse(res *ScanResult, h *HeuristicResult) *fusion.Verdict {
 	}
 
 	if ch := res.CHM; ch != nil {
-		src := fusion.Source{Name: fusion.SourceCHM, Score: ch.Score, Threshold: ch.EffectiveThreshold(), Skipped: ch.Skipped}
+		skipped := ch.Skipped
+		if skipped == "" && ch.Error != nil {
+			skipped = ch.Error.Error()
+		}
+		src := fusion.Source{Name: fusion.SourceCHM, Score: ch.Score, Threshold: ch.EffectiveThreshold(), Skipped: skipped}
 		for _, f := range ch.Findings {
 			src.Evidence = append(src.Evidence, fusion.Evidence{Label: f.Class, Detail: f.Detail, Technique: f.Technique, Weight: f.Score})
 		}

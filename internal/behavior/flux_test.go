@@ -118,3 +118,27 @@ func TestRepeatedRenameOfOneNameIsOneRename(t *testing.T) {
 		t.Errorf("one name hammered reported as a storm: %+v", got)
 	}
 }
+
+func TestEncryptExtensionCreationStorm(t *testing.T) {
+	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	f, c := newFluxAt(start)
+	dir := "/home/alice/Documents"
+
+	// Copy-encrypt-delete ransomware writes newly created .locked/.pdf.enc files without renaming.
+	for i := 0; i < DefaultEncryptStormThreshold; i++ {
+		if i%2 == 0 {
+			f.Record(dir+"/doc"+itoa(i)+".pdf.enc", false)
+		} else {
+			f.Record(dir+"/sheet"+itoa(i)+".locked", false)
+		}
+	}
+	got := f.Findings()
+	if len(got) != 1 || got[0].Class != ClassEncryptExtStorm || got[0].Score != StormScore || got[0].Technique != stormTechnique {
+		t.Fatalf("expected %s finding, got %+v", ClassEncryptExtStorm, got)
+	}
+	// Draining the window stops reporting.
+	c.t = start.Add(DefaultStormWindow + time.Second)
+	if got := f.Findings(); got != nil {
+		t.Fatalf("drained encrypt-ext window still reported: %+v", got)
+	}
+}

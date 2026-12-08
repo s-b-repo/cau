@@ -72,6 +72,7 @@ func ParseExpect(r io.Reader) (*Expect, error) {
 	e := &Expect{}
 	seen := map[string]int{}
 	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	for n := 1; sc.Scan(); n++ {
 		line := sc.Text()
 		if i := strings.IndexByte(line, '#'); i >= 0 {

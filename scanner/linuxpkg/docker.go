@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 )
@@ -174,7 +175,7 @@ func slurpTar(tarData []byte) map[string][]byte {
 	out := make(map[string][]byte)
 	for i := 0; i < maxMembers; i++ {
 		hdr, err := tr.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return out
 		}
 		if err != nil {

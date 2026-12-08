@@ -328,15 +328,32 @@ var osConfigPath = func() string {
 // policy the correlation layer applies before it will ask for a quarantine:
 // a cron table, PAM stack or sudoers fragment is never moved out of /etc by
 // machine, however it was reached.
+// protectedSystemPrefixes are OS trees that automated quarantine must never
+// remove files from, even when reached through a symlink under a writable path.
+var protectedSystemPrefixes = []string{
+	"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/proc", "/sys", "/dev",
+}
+
+func isProtectedQuarantinePath(path string) bool {
+	if path == osConfigPath || strings.HasPrefix(path, osConfigPath+string(os.PathSeparator)) {
+		return true
+	}
+	for _, pre := range protectedSystemPrefixes {
+		if path == pre || strings.HasPrefix(path, pre+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 func resolveQuarantinePath(abs string) (string, error) {
 	target, err := filepath.EvalSymlinks(abs)
 	if err != nil {
 		return "", fmt.Errorf("quarantine: resolve path: %w", err)
 	}
 	for _, path := range []string{abs, target} {
-		if path == "/etc" || strings.HasPrefix(path, "/etc/") ||
-			path == osConfigPath || strings.HasPrefix(path, osConfigPath+string(os.PathSeparator)) {
-			return "", fmt.Errorf("quarantine: %s is system configuration, which stays an alert for a human", path)
+		if isProtectedQuarantinePath(path) {
+			return "", fmt.Errorf("quarantine: %s is system configuration or a system tree, which stays an alert for a human", path)
 		}
 	}
 	return target, nil

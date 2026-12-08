@@ -3,7 +3,9 @@ package netscan
 import (
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -104,7 +106,24 @@ func resolverFindings(opts Options) []Finding {
 	return append(out, hostsFindings(etc, opts)...)
 }
 
-// hostsFindings reads /etc/hosts. Two things there matter: an entry that points
+func nativeHostsDir() string {
+	switch runtime.GOOS {
+	case "windows":
+		if root := os.Getenv("SystemRoot"); root != "" {
+			return filepath.Join(root, "System32", "drivers", "etc")
+		}
+		return `C:\Windows\System32\drivers\etc`
+	case "android":
+		if _, err := os.Stat("/etc/hosts"); err == nil {
+			return "/etc"
+		}
+		return "/system/etc"
+	default:
+		return "/etc"
+	}
+}
+
+// hostsFindings reads the host's hosts file. Two things there matter: an entry that points
 // a security vendor's or a distribution's update domain at an address that
 // cannot serve it, which is how malware stops a host from healing itself, and an
 // entry pointing any name at an address the feed knows.

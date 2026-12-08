@@ -232,3 +232,18 @@ func TestNotifyCLIOnceDryRun(t *testing.T) {
 		t.Errorf("missing log exit %d", code)
 	}
 }
+
+func TestDefaultIncidentLogPerOS(t *testing.T) {
+	if got := defaultIncidentLogForOS("linux"); got != "/var/log/cau/defend.jsonl" {
+		t.Errorf("linux default log = %q", got)
+	}
+	if got := defaultIncidentLogForOS("darwin"); got != "/var/log/cau/incidents.jsonl" {
+		t.Errorf("darwin default log = %q", got)
+	}
+	if got := defaultIncidentLogForOS("android"); got != "/data/local/tmp/cau/incidents.jsonl" {
+		t.Errorf("android default log = %q", got)
+	}
+	if got := defaultIncidentLogForOS("windows"); !strings.HasSuffix(got, `CAU\Logs\incidents.jsonl`) {
+		t.Errorf("windows default log = %q", got)
+	}
+}

@@ -16,6 +16,7 @@
 package behavior
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -55,6 +56,10 @@ const (
 	ClassGenerator = "behavior.systemd-generator"
 	// ClassBPFProgram is a pinned BPF program that no package owns.
 	ClassBPFProgram = "behavior.bpf-program"
+	// ClassHiddenKernelModule is a live loadable kernel module present in
+	// /sys/module (with a refcnt) yet absent from /proc/modules — the classic
+	// LKM rootkit module-list unlinking discrepancy (T1014).
+	ClassHiddenKernelModule = "behavior.rootkit.hidden-module"
 )
 
 // Finding is one observation about the host's behaviour.
@@ -298,6 +303,9 @@ func Check(opts Options) *Result {
 		})
 	}
 
+	// ── LKM rootkit hidden-module discrepancy (T1014) ──
+	checkHiddenKernelModules(opts.ProcRoot, opts.Root, r)
+
 	sort.SliceStable(r.Findings, func(i, j int) bool {
 		a, b := r.Findings[i], r.Findings[j]
 		if a.Score != b.Score {
@@ -371,9 +379,11 @@ func readProcess(procRoot string, pid int) procInfo {
 		p.exe = strings.TrimSuffix(link, " (deleted)")
 	}
 	if data, err := safefs.ReadFile(filepath.Join(base, "environ"), maxEnvironBytes); err == nil {
-		for _, env := range strings.Split(string(data), "\x00") {
-			if env != "" {
-				p.environment = append(p.environment, env)
+		if bytes.Contains(data, []byte("LD_AUDIT=")) || bytes.Contains(data, []byte("LD_PRELOAD=")) {
+			for _, env := range strings.Split(string(data), "\x00") {
+				if strings.HasPrefix(env, "LD_AUDIT=") || strings.HasPrefix(env, "LD_PRELOAD=") {
+					p.environment = append(p.environment, env)
+				}
 			}
 		}
 	}
@@ -392,6 +402,14 @@ func readFanotify(base string) []fanotifyInfo {
 	}
 	var out []fanotifyInfo
 	for _, fd := range fds {
+		// On live /proc, every fd entry is a symlink whose target identifies
+		// the descriptor type. Checking readlink skips opening fdinfo/* for
+		// the 99.999% of descriptors that are regular files, pipes, or sockets.
+		// Synthetic test fixtures using plain files return EINVAL and still
+		// fall through to fdinfo.
+		if target, err := os.Readlink(filepath.Join(base, "fd", fd.Name())); err == nil && target != "anon_inode:[fanotify]" {
+			continue
+		}
 		data, err := safefs.ReadFile(filepath.Join(base, "fdinfo", fd.Name()), 8<<10)
 		if err != nil { // audit:ok one descriptor that cannot be read is one descriptor with no fanotify line in it
 			continue
@@ -565,4 +583,55 @@ func listDir(path string) ([]string, error) {
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// checkHiddenKernelModules compares live loadable kernel modules visible under
+// /sys/module/<name> (those with a refcnt file and live initstate) against
+// /proc/modules. An LKM rootkit that unlinks itself from the kernel's module
+// list via list_del(&THIS_MODULE->list) vanishes from /proc/modules while its
+// kobject often remains under /sys/module.
+func checkHiddenKernelModules(procRoot, root string, r *Result) {
+	procModsRaw, err := safefs.ReadFile(filepath.Join(procRoot, "modules"), 2<<20)
+	if err != nil || len(procModsRaw) == 0 {
+		return
+	}
+	listed := make(map[string]bool)
+	for _, line := range bytes.Split(procModsRaw, []byte{'\n'}) {
+		fields := bytes.Fields(line)
+		if len(fields) > 0 {
+			listed[string(fields[0])] = true
+		}
+	}
+	if len(listed) == 0 {
+		return
+	}
+	sysModDir := filepath.Join(root, "sys/module")
+	mods, err := listDir(sysModDir)
+	if err != nil || len(mods) == 0 {
+		return
+	}
+	for _, name := range mods {
+		if listed[name] {
+			continue
+		}
+		modDir := filepath.Join(sysModDir, name)
+		// Built-in kernel modules live in /sys/module too, but only loadable
+		// kernel modules (.ko) expose a refcnt file.
+		if _, err := os.Lstat(filepath.Join(modDir, "refcnt")); err != nil { // audit:ok built-in kernel modules have no refcnt file; only loadable modules (.ko) do
+			continue
+		}
+		// Skip modules that are currently loading or unloading to avoid races.
+		if initRaw, err := safefs.ReadFile(filepath.Join(modDir, "initstate"), 64); err == nil {
+			if strings.TrimSpace(string(initRaw)) != "live" {
+				continue
+			}
+		}
+		r.Findings = append(r.Findings, Finding{
+			Class:     ClassHiddenKernelModule,
+			Score:     9,
+			Technique: "T1014",
+			Detail:    "loadable kernel module " + name + " has a live sysfs entry (/sys/module/" + name + "/refcnt) but is hidden from /proc/modules",
+			Evidence:  filepath.Join("/sys/module", name),
+		})
+	}
 }

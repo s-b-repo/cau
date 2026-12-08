@@ -10,6 +10,7 @@ import (
 
 	"github.com/s-b-repo/cau/internal/release"
 	"github.com/s-b-repo/cau/internal/report"
+	"github.com/s-b-repo/cau/internal/safefs"
 	"github.com/s-b-repo/cau/internal/updater"
 )
 
@@ -131,7 +132,7 @@ func bundleUpdate(args []string, stdout, stderr io.Writer) int {
 	if code != report.ExitOK {
 		return code
 	}
-	payload, err := os.ReadFile(*db)
+	payload, err := safefs.ReadFile(*db, 256<<20)
 	if err != nil {
 		return fail(stderr, report.ExitRunFailed, "reading %s: %v", *db, err)
 	}

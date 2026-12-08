@@ -212,10 +212,14 @@ const parallelFrom = 64 << 10
 func scanScripts(scripts []scriptSource) []Finding {
 	size := 0
 	hits := make([]prefilter.Hits, len(scripts))
+	defer func() {
+		for i := range hits {
+			hits[i].Release()
+		}
+	}()
 	for i, s := range scripts {
 		size += len(s.body)
 		hits[i] = scriptFilter().Scan(s.body)
-		defer hits[i].Release()
 	}
 	slots := make([]*Finding, len(scriptVectors))
 	if size >= parallelFrom {

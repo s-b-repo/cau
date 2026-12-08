@@ -167,7 +167,7 @@ func (s *Server) Serve(in io.Reader, out io.Writer) error {
 			return err
 		}
 		if len(trimSpace(line)) == 0 {
-			if err == io.EOF {
+			if errors.Is(err, io.EOF) {
 				return nil
 			}
 			continue
@@ -178,7 +178,7 @@ func (s *Server) Serve(in io.Reader, out io.Writer) error {
 			if werr := s.write(rpcResponse{JSONRPC: "2.0", Error: errf(codeParseError, "parse error: %v", jerr)}); werr != nil {
 				return werr
 			}
-			if err == io.EOF {
+			if errors.Is(err, io.EOF) {
 				return nil
 			}
 			continue
@@ -187,7 +187,7 @@ func (s *Server) Serve(in io.Reader, out io.Writer) error {
 		if werr := s.handle(&req); werr != nil {
 			return werr
 		}
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return nil
 		}
 	}

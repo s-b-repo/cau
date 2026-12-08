@@ -8,50 +8,57 @@ import (
 )
 
 // pattern is a byte sequence with wildcards: -1 matches any byte.
-type pattern []int16
+// anchor holds the leading literal prefix precomputed once at init time.
+type pattern struct {
+	seq    []int16
+	anchor []byte
+}
 
 func hexPattern(s string) pattern {
 	f := strings.Fields(s)
-	out := make(pattern, len(f))
+	seq := make([]int16, len(f))
 	for i, tok := range f {
 		if tok == "??" {
-			out[i] = -1
+			seq[i] = -1
 			continue
 		}
 		var v int16
 		if _, err := fmt.Sscanf(tok, "%x", &v); err != nil {
 			panic("tradecraft: bad byte pattern " + s)
 		}
-		out[i] = v
+		seq[i] = v
 	}
-	return out
+	n := 0
+	for n < len(seq) && seq[n] >= 0 {
+		n++
+	}
+	anchor := make([]byte, n)
+	for i := 0; i < n; i++ {
+		anchor[i] = byte(seq[i])
+	}
+	return pattern{seq: seq, anchor: anchor}
 }
 
 // find returns the offsets of p in data. The leading literal run is the anchor,
 // so a wildcard costs nothing until the literal prefix has matched.
 func (p pattern) find(data []byte, limit int) []int {
-	n := 0
-	for n < len(p) && p[n] >= 0 {
-		n++
-	}
-	anchor := make([]byte, n)
-	for i := 0; i < n; i++ {
-		anchor[i] = byte(p[i])
-	}
+	seq := p.seq
+	anchor := p.anchor
+	n := len(anchor)
 	var out []int
-	for off := 0; off+len(p) <= len(data); {
+	for off := 0; off+len(seq) <= len(data); {
 		i := bytes.Index(data[off:], anchor)
 		if i < 0 {
 			break
 		}
 		at := off + i
 		off = at + 1
-		if at+len(p) > len(data) {
+		if at+len(seq) > len(data) {
 			break
 		}
 		ok := true
-		for j := n; j < len(p); j++ {
-			if p[j] >= 0 && byte(p[j]) != data[at+j] {
+		for j := n; j < len(seq); j++ {
+			if seq[j] >= 0 && byte(seq[j]) != data[at+j] {
 				ok = false
 				break
 			}
@@ -307,6 +314,8 @@ var movabsShell = hexPattern("48 ?? 2F 62 69 6E 2F 73 68 00")
 const maxSyscallBlob = 64 << 10
 
 func (w *walker) scanBytes(data []byte, origin string) {
+	w.scanAIModelBytes(data, origin)
+	w.scanBinaryFormats(data, origin)
 	for _, p := range pebWalks {
 		for _, at := range p.find(data, 16) {
 			if hashLoopNear(data, at, 512) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"sort"
 	"sync"
 )
@@ -406,8 +407,8 @@ func (zipLayer) UnwrapContainer(b []byte, env containerEnv) ([]Decoded, containe
 	more := zipMembers(dir, func(m zipMember) bool {
 		rep.stats.Members++
 		// Saturating: a directory can declare sizes whose sum does not fit.
-		declared += min(m.usize, ^uint64(0)-declared)
-		packed += min(m.csize, ^uint64(0)-packed)
+		declared += min(m.usize, math.MaxUint64-declared)
+		packed += min(m.csize, math.MaxUint64-packed)
 		return true
 	})
 	if more {

@@ -3,9 +3,52 @@
 All notable changes to CAU EDR. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
+## [0.7.0] - 2026-12-08
 
 ### Added
+
+- **Post-quantum encrypted transport and Zero-Trust Management Dashboard (`cau pq-icmp`).**
+  Adds hybrid ML-KEM-1024 + X25519 key agreement with HKDF-SHA256 and
+  AES-256-GCM across multi-channel ICMP Echo, UDP-ICMP, HTTPS, and Cloudflare
+  Tunnel (`cloudflared`) with QUIC-style 3+1 XOR forward error correction
+  (`internal/pqicmp`, `cmd_pqicmp.go`). Operator control uses deny-by-default
+  role and agent-scoped ACLs, Double 8-Digit TOTP passwordless verification
+  with optional 2-admin quorum (`mass_quarantine`, `mass_allow`, `quarantine`,
+  `allow`, `isolate`, `kill`), and fail-closed first-time deployment automation
+  (`cau pq-icmp deploy`, `packaging/deploy/deploy-dashboard.sh`,
+  `packaging/deploy/deploy-agent.sh`, `packaging/deploy/deploy-agent.ps1`).
+- **Expanded Android device assessment and release packaging.** Adds Android
+  software inventory (`internal/inventory/inventory_android.go`), security patch
+  level readiness (`internal/patches/android.go`), SELinux/Verified Boot/encryption
+  posture (`internal/posture/read_android.go`), Android DNS and Private DNS
+  posture (`internal/netscan/dns_posture_android.go`), hardware anchor capture
+  (`internal/hwanchor/capture_android.go`), device-admin and always-on VPN
+  persistence checks, Android APK manifest/DEX inspection (`scanner/archive/apk.go`),
+  native notifications (`notify_sender_android.go`), `cau-mcp` Android
+  cross-builds (`scripts/build-android.sh`), and `packaging/android/{install-android.sh,cau.conf}`.
+- **Single-byte XOR peeling, expanded tradecraft vectors, and hidden LKM detection.**
+  Adds single-byte XOR payload peeling (`internal/peeler/xor.go`),
+  `behavior.rootkit.hidden-module` comparing `/sys/module/<name>/refcnt`
+  against `/proc/modules` (`internal/behavior/behavior.go`), and tradecraft
+  detectors for AI/MCP prompt injection and model backdoors, LOOBins, HTML
+  smuggling and ClickFix web delivery, container/K8s/CI supply-chain abuse,
+  advanced evasion/eBPF/clipper patterns, and binary format checks
+  (`scanner/tradecraft/*_vectors.go`, `binary_formats.go`).
+- **SSH, Wine/Proton, AI config, and cross-platform persistence and network analytics.**
+  Adds OpenSSH config/`sshrc` persistence auditing (`internal/persist/ssh.go`),
+  Wine/Proton prefix registry and Startup audits (`internal/persist/wine.go`),
+  AI tool configuration poisoning checks (`internal/persist/ai_configs.go`),
+  expanded macOS/Windows native persistence (`internal/persist/native_{darwin,windows}.go`),
+  SSH/Wine process and network analytics (including IMDS SSRF, Tor/SOCKS, and
+  dual-role listener+outbound tunnel detection in `internal/netscan/detect.go`,
+  `packet_detect.go`), and Windows `NtSuspendProcess` support for `cau ps --respond stop`.
+- **Content digest pinning, directory signature loading, threat-intel hashes, and PowerShell completion.**
+  Adds `tools/contentdigest` wired into `Makefile` (`CONTENT_DIGEST`) so builds
+  record their detection-content digest, directory and ClamAV `.hdb`/`.hsb`
+  loading in a compact pointer-free `SignatureDB` (`scanner/scanner.go`), new
+  threat-intel entries in `signatures/hashes.txt` (SUNBURST, SUPERNOVA, XZ Utils
+  CVE-2024-3094, BPFDoor, ALPHV/BlackCat, WhisperGate, HermeticWiper, and
+  LOLDrivers), and `cau completion powershell` (`completions/cau.ps1`).
 
 - **The bundled YARA ruleset covers sixty-one families, every one measured.**
   Fifty new rules, each carrying a labeled synthetic sample in the smoke corpus
@@ -67,6 +110,12 @@ All notable changes to CAU EDR. The format follows
 
 
 ### Fixed
+
+- **Modularized `cau defend` and cross-platform notification senders.** Split
+  the daemon implementation into `defend_core.go`, `defend_files.go`,
+  `defend_layers.go`, `defend_respond.go`, and `defend_trust.go`, added
+  platform-specific notification senders (`notify_sender_*.go`), and hardened
+  peeler zip/reveal/cipher handling.
 
 - **`--respond none` is accepted.** The flag's own help text has always offered
   three spellings — `stop`, `kill` and `none` — but the validation compared the

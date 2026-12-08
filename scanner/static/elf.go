@@ -382,8 +382,53 @@ func IsELF(data []byte) bool {
 // bytes or the header are unusable; every later inconsistency is tolerated
 // and recorded in Warnings.
 func ParseELF(data []byte) (*ELF, error) {
+	e, shstrndx, err := parseELFHeader(data)
+	if err != nil {
+		return nil, err
+	}
+
+	e.parseSegments(data, true)
+	e.parseSections(data, shstrndx, true)
+	e.Static = e.Interp == "" && !e.HasDynamic && e.Type != etRel
+	e.parseDynamic(data)
+	e.parseSymbols(data)
+	e.parseNotes(data)
+	e.locateEntry()
+	e.parseModule(data)
+	if len(data) >= 11 && data[8] == 'A' && data[9] == 'I' && (data[10] == 1 || data[10] == 2) {
+		e.AppImage = int(data[10])
+	}
+	e.computeOverlay(data)
+	e.Packer = identifyELFPacker(e, data)
+	e.ImportHash = importSetHash(e.Imports)
+	e.Telfhash, e.TelfhashNote = telfhash(e.telf)
+	e.resolveInitArray(data)
+	e.parseVersions(data)
+	e.scanSyscalls(data)
+	e.scanContent(data)
+	e.resolveSyscalls()
+	return e, nil
+}
+
+// ParseELFImports extracts only the undefined dynamic symbol names from an ELF
+// image without running segment/section entropy, telfhash, relocation, syscall,
+// or content passes. Used by heuristics so ELF binaries are not fully analyzed
+// twice when both static and heuristic passes run.
+func ParseELFImports(data []byte) ([]string, error) {
+	e, shstrndx, err := parseELFHeader(data)
+	if err != nil {
+		return nil, err
+	}
+	e.parseSegments(data, false)
+	e.parseSections(data, shstrndx, false)
+	e.parseDynamic(data)
+	e.parseSymbols(data)
+	return e.Imports, nil
+}
+
+func parseELFHeader(data []byte) (*ELF, int, error) {
 	if !IsELF(data) {
-		return nil, fmt.Errorf("not an ELF image")
+		return nil, 0, fmt.Errorf("not an ELF image")
 	}
 	e := &ELF{size: len(data), EntrySegment: -1}
 	e.is64 = data[4] == elfClass64
@@ -405,7 +450,7 @@ func ParseELF(data []byte) (*ELF, error) {
 		hdrLen = 64
 	}
 	if len(data) < hdrLen {
-		return nil, fmt.Errorf("file is %d bytes, shorter than the %d byte ELF header", len(data), hdrLen)
+		return nil, 0, fmt.Errorf("file is %d bytes, shorter than the %d byte ELF header", len(data), hdrLen)
 	}
 	r := e.order
 	e.Type = r.Uint16(data[16:])
@@ -430,33 +475,12 @@ func ParseELF(data []byte) (*ELF, error) {
 		e.shnum = int(r.Uint16(data[48:]))
 	}
 	shstrndx := int(r.Uint16(data[hdrLen-2:]))
-
-	e.parseSegments(data)
-	e.parseSections(data, shstrndx)
-	e.Static = e.Interp == "" && !e.HasDynamic && e.Type != etRel
-	e.parseDynamic(data)
-	e.parseSymbols(data)
-	e.parseNotes(data)
-	e.locateEntry()
-	e.parseModule(data)
-	if len(data) >= 11 && data[8] == 'A' && data[9] == 'I' && (data[10] == 1 || data[10] == 2) {
-		e.AppImage = int(data[10])
-	}
-	e.computeOverlay(data)
-	e.Packer = identifyELFPacker(e, data)
-	e.ImportHash = importSetHash(e.Imports)
-	e.Telfhash, e.TelfhashNote = telfhash(e.telf)
-	e.resolveInitArray(data)
-	e.parseVersions(data)
-	e.scanSyscalls(data)
-	e.scanContent(data)
-	e.resolveSyscalls()
-	return e, nil
+	return e, shstrndx, nil
 }
 
 // ── program headers ──────────────────────────────────────────────────────────
 
-func (e *ELF) parseSegments(data []byte) {
+func (e *ELF) parseSegments(data []byte, wantEntropy bool) {
 	minEnt := 32
 	if e.is64 {
 		minEnt = 56
@@ -516,7 +540,7 @@ func (e *ELF) parseSegments(data []byte) {
 		}
 		switch s.TypeNum {
 		case ptLoad:
-			if ok && sz > 0 {
+			if wantEntropy && ok && sz > 0 {
 				s.Entropy = Entropy(data[off : off+sz])
 			}
 		case ptInterp:
@@ -545,7 +569,7 @@ func (e *ELF) parseSegments(data []byte) {
 // fileRange bounds (offset, size) against the buffer. ok is false when any
 // part of the range lies outside the file.
 func (e *ELF) fileRange(off, size uint64) (int, int, bool) {
-	if off > uint64(e.size) || size > uint64(e.size) || off+size > uint64(e.size) {
+	if e.size < 0 || off > uint64(e.size) || size > uint64(e.size)-off {
 		return 0, 0, false
 	}
 	return int(off), int(size), true
@@ -581,7 +605,7 @@ func (e *ELF) segmentIndexForVA(va uint64) int {
 
 // ── section headers ──────────────────────────────────────────────────────────
 
-func (e *ELF) parseSections(data []byte, shstrndx int) {
+func (e *ELF) parseSections(data []byte, shstrndx int, wantEntropy bool) {
 	minEnt := 40
 	if e.is64 {
 		minEnt = 64
@@ -701,7 +725,7 @@ func (e *ELF) parseSections(data []byte, shstrndx int) {
 			s.Truncated = true
 			continue
 		}
-		if s.Executable() && sz >= 1024 {
+		if wantEntropy && s.Executable() && sz >= 1024 {
 			s.Entropy = Entropy(data[off : off+sz])
 		}
 	}
@@ -911,7 +935,13 @@ func (e *ELF) parseDynamic(data []byte) {
 	}
 	if count < 0 && hash != 0 {
 		if off, ok := e.vaToOffset(hash); ok && off+8 <= len(data) {
-			count = int(r.Uint32(data[off+4:])) // nchain
+			nchain := r.Uint32(data[off+4:]) // nchain
+			if nchain > maxELFDynSyms {
+				e.warn("%d dynamic symbols declared; reading the first %d", nchain, maxELFDynSyms)
+				count = maxELFDynSyms
+			} else {
+				count = int(nchain)
+			}
 		}
 	}
 	if count < 0 && gnuHash != 0 {
@@ -936,13 +966,13 @@ func (e *ELF) gnuHashSymbolCount(data []byte, va uint64) int {
 		return -1
 	}
 	r := e.order
-	nbuckets := int(r.Uint32(data[off:]))
-	symoffset := int(r.Uint32(data[off+4:]))
-	bloomSize := int(r.Uint32(data[off+8:]))
-	if nbuckets <= 0 || nbuckets > 1<<20 || bloomSize < 0 || bloomSize > 1<<20 ||
-		symoffset < 0 || symoffset > 1<<24 {
+	nbucketsU := r.Uint32(data[off:])
+	symoffsetU := r.Uint32(data[off+4:])
+	bloomSizeU := r.Uint32(data[off+8:])
+	if nbucketsU == 0 || nbucketsU > 1<<20 || bloomSizeU > 1<<20 || symoffsetU > 1<<24 {
 		return -1
 	}
+	nbuckets, symoffset, bloomSize := int(nbucketsU), int(symoffsetU), int(bloomSizeU)
 	wordSize := 4
 	if e.is64 {
 		wordSize = 8
@@ -951,12 +981,16 @@ func (e *ELF) gnuHashSymbolCount(data []byte, va uint64) int {
 	if bucketsOff+nbuckets*4 > len(data) {
 		return -1
 	}
-	maxIdx := 0
+	var maxIdxU uint32
 	for i := 0; i < nbuckets; i++ {
-		if v := int(r.Uint32(data[bucketsOff+i*4:])); v > maxIdx {
-			maxIdx = v
+		if v := r.Uint32(data[bucketsOff+i*4:]); v > maxIdxU {
+			maxIdxU = v
 		}
 	}
+	if maxIdxU > 1<<28 {
+		return -1
+	}
+	maxIdx := int(maxIdxU)
 	if maxIdx < symoffset {
 		return symoffset
 	}
@@ -1116,14 +1150,15 @@ func (e *ELF) parseNotes(data []byte) {
 	for _, rg := range ranges {
 		p, end := rg[0], rg[0]+rg[1]
 		for p+12 <= end && len(e.Notes) < maxELFNotes {
-			namesz := int(r.Uint32(data[p:]))
-			descsz := int(r.Uint32(data[p+4:]))
+			nameszU := r.Uint32(data[p:])
+			descszU := r.Uint32(data[p+4:])
 			typ := r.Uint32(data[p+8:])
 			p += 12
-			if namesz < 0 || descsz < 0 || namesz > maxELFNoteName || descsz > 1<<20 {
-				e.warn("note with implausible sizes (name %d, desc %d) ends the note walk", namesz, descsz)
+			if nameszU > maxELFNoteName || descszU > 1<<20 {
+				e.warn("note with implausible sizes (name %d, desc %d) ends the note walk", nameszU, descszU)
 				break
 			}
+			namesz, descsz := int(nameszU), int(descszU)
 			nameEnd := p + namesz
 			descStart := align4(nameEnd)
 			descEnd := descStart + descsz
@@ -1248,11 +1283,11 @@ func moduleSignatureSize(data []byte) int {
 		return 0
 	}
 	hdr := data[len(data)-mk-12 : len(data)-mk]
-	sigLen := int(binary.BigEndian.Uint32(hdr[8:]))
-	if sigLen <= 0 || sigLen > len(data)-mk-12 { // subtraction: the sum can wrap a 32-bit int
+	sigLenU := uint64(binary.BigEndian.Uint32(hdr[8:]))
+	if sigLenU == 0 || sigLenU > uint64(len(data)-mk-12) {
 		return mk + 12
 	}
-	return mk + 12 + sigLen
+	return mk + 12 + int(sigLenU)
 }
 
 // ── overlay ──────────────────────────────────────────────────────────────────

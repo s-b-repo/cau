@@ -22,6 +22,7 @@ type nativeStartup struct {
 	Technique  string `json:"technique"`
 	Command    string `json:"command"`
 	Executable string `json:"executable"`
+	DyldInsert string `json:"dyld_insert,omitempty"`
 }
 
 type startupSnapshot struct {
@@ -52,6 +53,10 @@ func scanDesktop(opts Options, threshold int) *Result {
 			result.Findings = append(result.Findings, f)
 		}
 	}
+	aiFindings, aiChecked, aiIncomplete := scanDesktopAIAgentConfigs()
+	result.Checked += aiChecked
+	result.Findings = append(result.Findings, aiFindings...)
+	result.Incomplete = append(result.Incomplete, aiIncomplete...)
 	sortFindings(result.Findings)
 	slices.Sort(result.Incomplete)
 	result.Incomplete = slices.Compact(result.Incomplete)
@@ -75,6 +80,17 @@ func windowsStartupImage(command string) string {
 }
 
 func startupFinding(row nativeStartup) (Finding, bool) {
+	if row.DyldInsert != "" {
+		return Finding{
+			Path:       row.Path,
+			Technique:  "T1574.006",
+			Class:      "persist.native.dyld-insert",
+			Score:      8,
+			Executable: cleanAbsPath(row.Executable),
+			Detail:     "a launch job sets DYLD_INSERT_LIBRARIES to inject a library at startup",
+			Evidence:   trunc("DYLD_INSERT_LIBRARIES="+row.DyldInsert, 240),
+		}, true
+	}
 	if row.Command == "" {
 		return Finding{}, false
 	}
@@ -89,21 +105,44 @@ func startupFinding(row nativeStartup) (Finding, bool) {
 		}
 	}
 	if result.Score == 0 {
-		for _, temp := range []string{"/tmp/", "/var/tmp/", "/private/tmp/", "/private/var/tmp/"} {
-			if strings.HasPrefix(result.Executable, temp) {
-				result.Class, result.Score = "persist.native.temporary-executable", 6
-				result.Detail = "a startup job points to an executable in a shared temporary directory"
-				break
-			}
+		if isNativeTempExecutable(row.Executable) {
+			result.Class, result.Score = "persist.native.temporary-executable", 6
+			result.Detail = "a startup job points to an executable in a shared temporary directory"
 		}
 	}
 	return result, result.Score > 0
 }
 
+func cleanAbsPath(p string) string {
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return ""
+}
+
+func isNativeTempExecutable(exe string) bool {
+	if exe == "" {
+		return false
+	}
+	for _, temp := range []string{"/tmp/", "/var/tmp/", "/private/tmp/", "/private/var/tmp/"} {
+		if strings.HasPrefix(exe, temp) {
+			return true
+		}
+	}
+	lower := strings.ToLower(strings.ReplaceAll(exe, `\`, "/"))
+	for _, marker := range []string{"/appdata/local/temp/", "/windows/temp/", "/users/public/"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func parseLaunchJob(data []byte) (nativeStartup, error) {
 	var job struct {
-		Program          string
-		ProgramArguments []string
+		Program              string
+		ProgramArguments     []string
+		EnvironmentVariables map[string]string
 	}
 	if err := json.Unmarshal(data, &job); err != nil {
 		return nativeStartup{}, err
@@ -116,5 +155,10 @@ func parseLaunchJob(data []byte) (nativeStartup, error) {
 	if job.Program != "" {
 		command = strings.TrimSpace(job.Program + " " + command)
 	}
-	return nativeStartup{Technique: "T1543.001", Executable: exe, Command: command}, nil
+	return nativeStartup{
+		Technique:  "T1543.001",
+		Executable: exe,
+		Command:    command,
+		DyldInsert: strings.TrimSpace(job.EnvironmentVariables["DYLD_INSERT_LIBRARIES"]),
+	}, nil
 }

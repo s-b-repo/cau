@@ -105,6 +105,7 @@ var catalog = map[string]Technique{
 	"T1134":     {"T1134", "Access Token Manipulation", []string{DefenseEvasion, PrivEsc}},
 	"T1140":     {"T1140", "Deobfuscate/Decode Files or Information", []string{DefenseEvasion}},
 	"T1218":     {"T1218", "System Binary Proxy Execution", []string{DefenseEvasion}},
+	"T1219":     {"T1219", "Remote Access Software", []string{C2}},
 	"T1486":     {"T1486", "Data Encrypted for Impact", []string{Impact}},
 	"T1490":     {"T1490", "Inhibit System Recovery", []string{Impact}},
 	"T1497.001": {"T1497.001", "Virtualization/Sandbox Evasion: System Checks", []string{DefenseEvasion, Discovery}},

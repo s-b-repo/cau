@@ -4,9 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
+
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 // WriteJSON persists the report. The document is byte-stable across two runs
@@ -39,7 +40,7 @@ func (r *Run) WriteJSON(w io.Writer, indent bool) error {
 
 // LoadReport reads a persisted report (a baseline) from disk.
 func LoadReport(path string) (*Report, error) {
-	data, err := os.ReadFile(path)
+	data, err := safefs.ReadFile(path, 64<<20)
 	if err != nil {
 		return nil, fmt.Errorf("eval: read report: %w", err)
 	}
@@ -64,7 +65,7 @@ func ParseReport(data []byte) (*Report, error) {
 
 // LoadRun reads a persisted raw run.
 func LoadRun(path string) (*Run, error) {
-	data, err := os.ReadFile(path)
+	data, err := safefs.ReadFile(path, 64<<20)
 	if err != nil {
 		return nil, fmt.Errorf("eval: read run: %w", err)
 	}

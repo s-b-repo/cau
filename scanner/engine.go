@@ -249,95 +249,57 @@ func (e *Engine) jobs() int {
 	return runtime.GOMAXPROCS(0) // unlike NumCPU, this respects a CPU quota
 }
 
-func (e *Engine) threshold() int {
-	if e.HeuristicThreshold > 0 {
-		return e.HeuristicThreshold
+// NewDefaultEngine returns an Engine with the full standard detector suite
+// enabled (heuristics, static, stego, encchain, LNK, OLE, PDF, ISO, linuxpkg,
+// peeler + leaf rescan, archive, CHM, tradecraft). Callers can override
+// individual detectors or attach YARA, hash/fuzzy DBs, intel feeds, and signer
+// blocklists on the returned Engine.
+func NewDefaultEngine() *Engine {
+	return &Engine{
+		Heuristics:     true,
+		Static:         true,
+		Stego:          true,
+		EncChain:       true,
+		LNK:            true,
+		OLE:            true,
+		PDF:            true,
+		ISO:            true,
+		LinuxPkg:       true,
+		Peel:           true,
+		PeelIndicators: true,
+		Archive:        true,
+		CHM:            true,
+		Tradecraft:     true,
 	}
-	return HeuristicThreshold
 }
 
-func (e *Engine) staticThreshold() int {
-	if e.StaticThreshold > 0 {
-		return e.StaticThreshold
+func resolveThreshold(override, def int) int {
+	if override > 0 {
+		return override
 	}
-	return static.Threshold
+	return def
 }
 
-func (e *Engine) stegoThreshold() int {
-	if e.StegoThreshold > 0 {
-		return e.StegoThreshold
-	}
-	return stego.Threshold
-}
-
+func (e *Engine) threshold() int       { return resolveThreshold(e.HeuristicThreshold, HeuristicThreshold) }
+func (e *Engine) staticThreshold() int { return resolveThreshold(e.StaticThreshold, static.Threshold) }
+func (e *Engine) stegoThreshold() int  { return resolveThreshold(e.StegoThreshold, stego.Threshold) }
 func (e *Engine) encChainThreshold() int {
-	if e.EncChainThreshold > 0 {
-		return e.EncChainThreshold
-	}
-	return encchain.Threshold
+	return resolveThreshold(e.EncChainThreshold, encchain.Threshold)
 }
-
-func (e *Engine) lnkThreshold() int {
-	if e.LNKThreshold > 0 {
-		return e.LNKThreshold
-	}
-	return lnk.Threshold
-}
-
-func (e *Engine) oleThreshold() int {
-	if e.OLEThreshold > 0 {
-		return e.OLEThreshold
-	}
-	return ole.Threshold
-}
-
-func (e *Engine) pdfThreshold() int {
-	if e.PDFThreshold > 0 {
-		return e.PDFThreshold
-	}
-	return pdf.Threshold
-}
-
-func (e *Engine) isoThreshold() int {
-	if e.ISOThreshold > 0 {
-		return e.ISOThreshold
-	}
-	return iso.Threshold
-}
-
+func (e *Engine) lnkThreshold() int { return resolveThreshold(e.LNKThreshold, lnk.Threshold) }
+func (e *Engine) oleThreshold() int { return resolveThreshold(e.OLEThreshold, ole.Threshold) }
+func (e *Engine) pdfThreshold() int { return resolveThreshold(e.PDFThreshold, pdf.Threshold) }
+func (e *Engine) isoThreshold() int { return resolveThreshold(e.ISOThreshold, iso.Threshold) }
 func (e *Engine) linuxPkgThreshold() int {
-	if e.LinuxPkgThreshold > 0 {
-		return e.LinuxPkgThreshold
-	}
-	return linuxpkg.Threshold
+	return resolveThreshold(e.LinuxPkgThreshold, linuxpkg.Threshold)
 }
-
-func (e *Engine) peelThreshold() int {
-	if e.PeelThreshold > 0 {
-		return e.PeelThreshold
-	}
-	return peeler.Threshold
-}
-
+func (e *Engine) peelThreshold() int { return resolveThreshold(e.PeelThreshold, peeler.Threshold) }
 func (e *Engine) archiveThreshold() int {
-	if e.ArchiveThreshold > 0 {
-		return e.ArchiveThreshold
-	}
-	return archive.Threshold
+	return resolveThreshold(e.ArchiveThreshold, archive.Threshold)
 }
-
-func (e *Engine) chmThreshold() int {
-	if e.CHMThreshold > 0 {
-		return e.CHMThreshold
-	}
-	return chm.Threshold
-}
-
+func (e *Engine) chmThreshold() int { return resolveThreshold(e.CHMThreshold, chm.Threshold) }
 func (e *Engine) tradecraftThreshold() int {
-	if e.TradecraftThreshold > 0 {
-		return e.TradecraftThreshold
-	}
-	return tradecraft.Threshold
+	return resolveThreshold(e.TradecraftThreshold, tradecraft.Threshold)
 }
 
 // ScanFile runs every configured detector over one file. The heuristic result
@@ -728,12 +690,13 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 				// costs its Huffman tables on every reader, so the memo is
 				// shared: one decode per file, whichever detector gets there
 				// first.
-				p := peeler.New(peeler.WithDecoded(decoded))
+				opts := []peeler.Option{peeler.WithDecoded(decoded)}
 				if e.PeelIndicators {
 					// The leaves are what the rescan below reads; without
 					// them the peel pays nothing for it.
-					p = peeler.New(peeler.WithDecoded(decoded), peeler.WithLeaves(maxLeafRescanBytes))
+					opts = append(opts, peeler.WithLeaves(maxLeafRescanBytes))
 				}
+				p := peeler.New(opts...)
 				// The engine's ScanFile takes no context, so the peel cannot
 				// be cancelled from here; its own budget (nodes, bytes, depth,
 				// wall clock) is what bounds the work.
@@ -741,7 +704,7 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 				pr.FilePath = path
 				pr.Threshold = e.peelThreshold()
 				if e.PeelIndicators {
-					e.rescanLeaves(&pr, path, &res)
+					e.rescanLeaves(&pr, path, note)
 				}
 				res.Peel = &pr
 			} else {

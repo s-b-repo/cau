@@ -230,10 +230,11 @@ func IsPE(data []byte) bool {
 	if len(data) < 0x40 || data[0] != 'M' || data[1] != 'Z' {
 		return false
 	}
-	off := int(binary.LittleEndian.Uint32(data[0x3c:]))
-	if off < 0x40 || off+4 > len(data) {
+	offU := uint64(binary.LittleEndian.Uint32(data[0x3c:]))
+	if offU < 0x40 || offU > uint64(len(data)) || uint64(len(data))-offU < 4 {
 		return false
 	}
+	off := int(offU)
 	return data[off] == 'P' && data[off+1] == 'E' && data[off+2] == 0 && data[off+3] == 0
 }
 
@@ -246,7 +247,7 @@ func ParsePE(data []byte) (*PE, error) {
 		return nil, fmt.Errorf("not a PE image")
 	}
 	p := &PE{size: len(data)}
-	peOff := int(binary.LittleEndian.Uint32(data[0x3c:]))
+	peOff := int(uint64(binary.LittleEndian.Uint32(data[0x3c:]))) // IsPE verified offU <= len(data)-4
 	coff := peOff + 4
 	if coff+20 > len(data) {
 		return nil, fmt.Errorf("truncated COFF header")

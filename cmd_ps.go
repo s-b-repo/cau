@@ -42,8 +42,8 @@ execution, a masquerade, a reverse-shell or miner command line) or a combined
 score of at least --respond-score. Everything else is reported and left running
 for a human. PID 1, the responder and its ancestors are never touched.
 
-  stop  SIGSTOP: the process freezes with its memory and sockets intact for
-        forensics on Linux. Resume it with 'kill -CONT <pid>'.
+  stop  SIGSTOP / NtSuspendProcess: the process freezes with its memory and
+        sockets intact for forensics. On Unix, resume with 'kill -CONT <pid>'.
   kill  terminate a confirmed process. macOS requires task control access.
 
 Without root most other users' processes are only partly readable; those fields
@@ -104,8 +104,8 @@ func cmdPs(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, report.ExitUsage, "--block-exe needs --respond")
 	}
 	native := runtime.GOOS != "linux" && runtime.GOOS != "android" && (*procRoot == "" || *procRoot == "/proc")
-	if native && (*kernelEvents != "" || *blockExe || (action != "" && ((runtime.GOOS != "windows" && runtime.GOOS != "darwin") || action != procscan.ActionKill))) {
-		return fail(stderr, report.ExitUsage, "desktop process response supports --respond kill; stop, kernel events and executable blocking require Linux")
+	if native && (*kernelEvents != "" || *blockExe || (action != "" && runtime.GOOS != "windows" && runtime.GOOS != "darwin")) {
+		return fail(stderr, report.ExitUsage, "desktop process response supports --respond stop or kill; kernel events and executable blocking require Linux")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM) // audit:ok standalone CLI context cancelled by signals

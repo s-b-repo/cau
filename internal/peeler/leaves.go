@@ -2,6 +2,8 @@ package peeler
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
 	"sort"
 	"strings"
 )
@@ -93,6 +95,57 @@ func (st *peel) keepLeaf(blob []byte, hash [32]byte, path []string, depth int, t
 		st.leaves = st.leaves[:maxLeaves]
 	}
 }
+
+// keepCarrierRuns decodes the base64 runs a text carrier hides and keeps each
+// plausible decode as a leaf, at the root only. Bounded the way the rest of
+// the walk is: the longest few runs, the run's own budget, and the same
+// plausibility gate the base layers use — a run that decodes to a known format
+// or to clean text is content, and anything else is a PGP armor block in a
+// README.
+func (st *peel) keepCarrierRuns(path []string, blob []byte) {
+	if st.p.leafBytes <= 0 || len(blob) < minCarveRun || printableFraction(window(blob)) < 0.85 {
+		return
+	}
+	runs := base64Runs(blob)
+	if len(runs) == 0 {
+		return
+	}
+	carved := append(append([]string(nil), path...), "carve>base64")
+	budget := min(st.budget.remainingOutput(), int64(st.p.leafBytes)*maxLeaves)
+	for i, run := range runs {
+		if i >= maxCarveRuns || st.halted() || budget <= 0 {
+			break
+		}
+		data, err := decodeCarrierRun(run, budget)
+		if err != nil || len(data) < minLayerLen/2 || !plausible(data) {
+			continue
+		}
+		budget -= int64(len(data))
+		st.keepLeaf(data, hashOf(data), carved, 1, "")
+	}
+}
+
+// decodeCarrierRun decodes one base64 run (standard or URL-safe, padded or raw)
+// within limit bytes, without copying the run to a string.
+func decodeCarrierRun(run []byte, limit int64) ([]byte, error) {
+	maxOut := base64.StdEncoding.DecodedLen(len(run))
+	if int64(maxOut) > limit {
+		return nil, errBombCap
+	}
+	dst := make([]byte, maxOut)
+	for _, enc := range []*base64.Encoding{
+		base64.StdEncoding, base64.RawStdEncoding,
+		base64.URLEncoding, base64.RawURLEncoding,
+	} {
+		if n, err := enc.Decode(dst, run); err == nil {
+			return dst[:n], nil
+		}
+	}
+	return nil, ErrNotThisLayer
+}
+
+// hashOf is the walk's blob hash, for a leaf that did not come from a node.
+func hashOf(b []byte) [32]byte { return sha256.Sum256(b) }
 
 // finishLeaves copies the kept leaves out, sharing the byte allowance evenly.
 func (st *peel) finishLeaves() []Leaf {

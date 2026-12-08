@@ -243,7 +243,30 @@ func decodeBase64Bounded(encoded []byte, max int) ([]byte, bool) {
 			s = s[:end]
 		}
 	}
-	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.RawURLEncoding} {
+	// Choose the matching alphabet first so a URL-safe run does not allocate
+	// and fail a full standard-alphabet decode before succeeding.
+	hasURL := false
+	hasStd := false
+	for _, c := range s {
+		if c == '-' || c == '_' {
+			hasURL = true
+		} else if c == '+' || c == '/' {
+			hasStd = true
+		}
+		if hasURL && hasStd {
+			break
+		}
+	}
+	var order []*base64.Encoding
+	switch {
+	case hasURL && !hasStd:
+		order = []*base64.Encoding{base64.URLEncoding, base64.RawURLEncoding}
+	case hasStd && !hasURL:
+		order = []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding}
+	default:
+		order = []*base64.Encoding{base64.StdEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.RawURLEncoding}
+	}
+	for _, enc := range order {
 		if out, ok := tryBase64(enc, s, max); ok && len(out) > 0 {
 			return out, true
 		}
@@ -261,8 +284,16 @@ func indexByte(b []byte, c byte) int {
 }
 
 func tryBase64(enc *base64.Encoding, s []byte, max int) ([]byte, bool) {
-	// Work on a 4-aligned prefix for padded encodings.
+	if max <= 0 {
+		return nil, false
+	}
+	// Bound the encoded prefix before allocating the decoded buffer so a large
+	// run never allocates more than the caller's remaining budget.
 	trimmed := s
+	if maxEnc := ((max + 2) / 3) * 4; maxEnc > 0 && len(trimmed) > maxEnc {
+		trimmed = trimmed[:maxEnc]
+	}
+	// Work on a 4-aligned prefix for padded encodings.
 	if enc == base64.StdEncoding || enc == base64.URLEncoding {
 		// drop a trailing partial quad unless it carries '='
 		if n := len(trimmed) % 4; n != 0 {
@@ -284,7 +315,13 @@ func tryBase64(enc *base64.Encoding, s []byte, max int) ([]byte, bool) {
 }
 
 func decodeHexBounded(encoded []byte, max int) ([]byte, bool) {
+	if max <= 0 {
+		return nil, false
+	}
 	s := encoded
+	if maxEnc := max * 2; maxEnc > 0 && len(s) > maxEnc {
+		s = s[:maxEnc]
+	}
 	if len(s)%2 != 0 {
 		s = s[:len(s)-1]
 	}

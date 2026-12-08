@@ -95,3 +95,10 @@ func (c *Collection) fail(err error, reason string) {
 func validInventoryField(s string) bool {
 	return s != "" && len(s) <= maxFieldBytes && utf8.ValidString(s) && strings.IndexFunc(s, unicode.IsControl) < 0
 }
+
+func validPackageField(s string) bool {
+	return validInventoryField(s) &&
+		!strings.ContainsAny(s, `/\`) && strings.IndexFunc(s, func(r rune) bool {
+		return unicode.IsSpace(r)
+	}) < 0
+}

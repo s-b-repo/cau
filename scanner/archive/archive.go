@@ -497,6 +497,7 @@ func (r *Result) analyzeZip(data []byte, opts Options) {
 		return
 	}
 	var office ooxml
+	var apk apkInfo
 	peeked := 0
 	for _, f := range zr.File {
 		if c.members >= maxMembers {
@@ -510,6 +511,7 @@ func (r *Result) analyzeZip(data []byte, opts Options) {
 			continue
 		}
 		office.note(f)
+		apk.note(f)
 		var content []byte
 		if !encrypted && peeked < maxMembersPeeked {
 			peeked++
@@ -522,6 +524,8 @@ func (r *Result) analyzeZip(data []byte, opts Options) {
 	if format := office.format(); format != "" {
 		c.format = format
 		office.inspect(r, c, opts.OLEThreshold)
+	} else if apk.isAPK() {
+		apk.inspect(c)
 	}
 }
 

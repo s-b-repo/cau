@@ -811,7 +811,7 @@ func writeBootScanText(w io.Writer, res *bootscan.Result) {
 		}
 		fmt.Fprintf(w, "    %s\n", detail)
 		if f.Evidence != "" {
-			fmt.Fprintf(w, "    %s\n", safe(f.Evidence))
+			fmt.Fprintf(w, "    %s\n", report.TermSafe(f.Evidence))
 		}
 	}
 	if len(res.Notes) > 0 {

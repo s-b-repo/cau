@@ -102,6 +102,8 @@ func Assess(ctx context.Context, online bool) Assessment {
 		}
 	case "windows":
 		collectWindows(ctx, &result)
+	case "android":
+		collectAndroid(ctx, &result)
 	default:
 		result.Warnings = append(result.Warnings, "no local patch provider on this operating system")
 	}

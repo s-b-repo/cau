@@ -117,7 +117,7 @@ func decompressChunk(in []byte, out *[]byte, chunkStart, limit int) {
 					return // a copy cannot be the first thing in a chunk
 				}
 				bitCount := 4
-				for (1 << uint(bitCount)) < diff {
+				for bitCount < 12 && (1<<uint(bitCount)) < diff { // audit:ok bitCount is strictly bounded to [4, 12]
 					bitCount++
 				}
 				lengthMask := uint16(0xFFFF) >> uint(bitCount)

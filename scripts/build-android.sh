@@ -61,34 +61,43 @@ test -s "$prefix/lib/libyara.a"
 
 mkdir -p "$out"
 bin="$out/cau-$version-android-$arch"
+mcp="$out/cau-mcp-$version-android-$arch"
 # The pkg-config route would ask the build host's pkg-config about a library
 # built for another system; the include and library paths are given directly.
 CGO_ENABLED=1 GOOS=android GOARCH="$arch" CC="$cc" \
     CGO_CFLAGS="-O2 -I$prefix/include" CGO_LDFLAGS="-O2 -L$prefix/lib" \
     go build -mod=vendor -tags yara_no_pkg_config -trimpath -buildmode=pie \
     -ldflags "-s -w -X main.version=$version" -o "$bin" "$repo"
+CGO_ENABLED=1 GOOS=android GOARCH="$arch" CC="$cc" \
+    CGO_CFLAGS="-O2 -I$prefix/include" CGO_LDFLAGS="-O2 -L$prefix/lib" \
+    go build -mod=vendor -tags yara_no_pkg_config -trimpath -buildmode=pie \
+    -ldflags "-s -w -X main.version=$version" -o "$mcp" "$repo/cmd/cau-mcp"
 
-# The binary must load with nothing but the platform's own libraries: a
+# Both binaries must load with nothing but the platform's own libraries: a
 # dependency on anything else would fail on the phone, not here.
-interp=$("$toolchain/llvm-readelf" --program-headers "$bin" | sed -n 's/.*Requesting program interpreter: \(.*\)]/\1/p')
-if [[ $interp != /system/bin/linker64 ]]; then
-    echo "unexpected program interpreter: $interp" >&2
-    exit 1
-fi
-needed=$("$toolchain/llvm-readelf" --dynamic "$bin" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort -u)
-for lib in $needed; do
-    case $lib in
-        libc.so | libm.so | libdl.so | liblog.so) ;;
-        *)
-            echo "the Android binary needs $lib, which a phone does not provide" >&2
-            exit 1
-            ;;
-    esac
+for target_bin in "$bin" "$mcp"; do
+    interp=$("$toolchain/llvm-readelf" --program-headers "$target_bin" | sed -n 's/.*Requesting program interpreter: \(.*\)]/\1/p')
+    if [[ $interp != /system/bin/linker64 ]]; then
+        echo "unexpected program interpreter for $target_bin: $interp" >&2
+        exit 1
+    fi
+    needed=$("$toolchain/llvm-readelf" --dynamic "$target_bin" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort -u)
+    for lib in $needed; do
+        case $lib in
+            libc.so | libm.so | libdl.so | liblog.so) ;;
+            *)
+                echo "the Android binary $target_bin needs $lib, which a phone does not provide" >&2
+                exit 1
+                ;;
+        esac
+    done
+    echo "linked $target_bin against: $(echo $needed)"
 done
-echo "linked against: $(echo $needed)"
 
 cp -R "$repo/rules" "$out/rules"
 mkdir -p "$out/signatures"
 cp "$repo/signatures/hashes.txt" "$repo/signatures/fuzzy.txt" "$out/signatures/"
+cp "$repo/packaging/android/install-android.sh" "$repo/packaging/android/cau.conf" "$out/"
+chmod 755 "$out/install-android.sh"
 (cd "$out" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
-echo "built $bin"
+echo "built $bin and $mcp"

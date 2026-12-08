@@ -113,7 +113,7 @@ func textTable(b *strings.Builder, rows [][]string) {
 	for _, r := range rows {
 		fmt.Fprintln(tw, "    "+strings.Join(r, "\t"))
 	}
-	tw.Flush()
+	_ = tw.Flush() // audit:ok strings.Builder never returns a write error
 }
 
 // WriteText renders the index for a terminal.

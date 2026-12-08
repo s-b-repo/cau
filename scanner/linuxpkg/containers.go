@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/bzip2"
 	"compress/gzip"
+	"errors"
 	"io"
 	"regexp"
 	"strings"
@@ -412,7 +413,7 @@ func (c *container) extractTarScripts(tarData []byte, pick func(name string) (st
 			return
 		}
 		hdr, err := tr.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return
 		}
 		if err != nil {
@@ -430,7 +431,7 @@ func (c *container) extractTarScripts(tarData []byte, pick func(name string) (st
 		}
 		buf := make([]byte, 0, min64(hdr.Size, maxScriptBytes))
 		w := bytes.NewBuffer(buf)
-		if _, err := io.CopyN(w, tr, min64(hdr.Size, maxScriptBytes)); err != nil && err != io.EOF {
+		if _, err := io.CopyN(w, tr, min64(hdr.Size, maxScriptBytes)); err != nil && !errors.Is(err, io.EOF) {
 			continue
 		}
 		c.scripts = append(c.scripts, scriptSource{name: label, body: w.String()})

@@ -79,3 +79,22 @@ func TestScanAndroidIsIncompleteOffDevice(t *testing.T) {
 		t.Fatalf("off-device Android scan looked complete: %+v", r)
 	}
 }
+
+func TestJudgeAndroidDeviceAdminAndVPN(t *testing.T) {
+	apps, _ := parseAndroidPackages(androidPackageList)
+	s := androidSnapshot{
+		apps:         apps,
+		deviceAdmins: []string{"com.bank.helper/com.bank.helper.AdminReceiver"},
+		alwaysOnVPN:  "com.wallet.sms",
+	}
+	got := map[string]Finding{}
+	for _, f := range judgeAndroid(s) {
+		got[f.Class+" "+f.Evidence] = f
+	}
+	if f, ok := got["persist.android.device-admin-sideloaded com.bank.helper/com.bank.helper.AdminReceiver"]; !ok || f.Score != 9 || f.Technique != techAndroidDeviceAdmin {
+		t.Errorf("missing device-admin-sideloaded finding: %+v", got)
+	}
+	if f, ok := got["persist.android.vpn-sideloaded com.wallet.sms"]; !ok || f.Score != 7 || f.Technique != techAndroidVPN {
+		t.Errorf("missing vpn-sideloaded finding: %+v", got)
+	}
+}

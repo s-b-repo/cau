@@ -117,9 +117,9 @@ func likelihood(name string, p profile) int {
 	case "flate":
 		// Raw deflate has no header; try it only after everything else.
 		return speculative / 2
-	case "cipher", "carve":
-		// Thirty trial transforms, or a scan of the whole blob. Everything
-		// cheaper and more specific goes first.
+	case "cipher", "carve", "xor":
+		// Trial transforms, single-byte XOR, or a scan of the whole blob.
+		// Everything cheaper and more specific goes first.
 		return speculative
 	default:
 		return 50

@@ -17,6 +17,10 @@ import (
 // A field longer than its cap is read up to the cap and recorded as truncated
 // in rp.partial, so the scan can say which processes were only partly read.
 func readProc(root string, pid int) (rawProc, bool) {
+	return readProcWithNetCache(root, pid, nil)
+}
+
+func readProcWithNetCache(root string, pid int, netCache *netnsTCPCache) (rawProc, bool) {
 	base := filepath.Join(root, strconv.Itoa(pid))
 	if _, err := os.Stat(base); err != nil {
 		return rawProc{}, false
@@ -54,7 +58,7 @@ func readProc(root string, pid int) (rawProc, bool) {
 	if isInterpreter(rp.comm) {
 		// One peer on both descriptors is a shell; two different ones is
 		// reported as the split it is and never as the shell it is not.
-		if peer, in, out := stdioWiring(base); peer != "" {
+		if peer, in, out := stdioWiringCached(base, netCache); peer != "" {
 			rp.stdioPeer = peer
 		} else if in != "" && out != "" {
 			rp.stdioSplit = in + " -> " + out
@@ -74,10 +78,19 @@ func readProc(root string, pid int) (rawProc, bool) {
 			rp.preload = v
 		} else if v, ok := strings.CutPrefix(kv, "LD_LIBRARY_PATH="); ok {
 			rp.libpath = v
+		} else if v, ok := strings.CutPrefix(kv, "SSH_AUTH_SOCK="); ok {
+			rp.sshAuthSock = v
+		} else if v, ok := strings.CutPrefix(kv, "WINEPREFIX="); ok {
+			rp.winePrefix = v
+		} else if v, ok := strings.CutPrefix(kv, "HOME="); ok {
+			rp.homeDir = v
 		}
 	}
 	if envHit {
 		rp.truncated("environ")
+	}
+	if rp.sshAuthSock != "" && root == "/proc" {
+		rp.sshAuthSockUID, rp.hasSSHSockUID = fileOwnerUID(rp.sshAuthSock)
 	}
 
 	parseStatus(filepath.Join(base, "status"), &rp)
@@ -163,27 +176,27 @@ func mappedFiles(path string) (libs []string, anonRWX int, truncated bool) {
 	}
 	seen := make(map[string]bool)
 	var out []string
-	for _, line := range strings.Split(raw, "\n") {
-		// address perms offset dev inode pathname — the pathname is the sixth
-		// field and may contain spaces (e.g. " (deleted)"), so the line is cut
-		// after the first five fields rather than split on every space.
-		//
-		// The pathname is not located by searching for the inode number: the
-		// address range in front of it is hexadecimal and often contains the
-		// inode's decimal digits (a tmpfs inode is 1, 2, 3…), so the search
-		// finds the wrong place and the "path" that comes out is the tail of
-		// the line. A library mapped from /dev/shm then no longer looks like
-		// one, and the injection check that exists for that case never fires.
-		fields := strings.Fields(line)
-		if len(fields) == 5 && strings.HasPrefix(fields[1], "rwx") {
-			anonRWX++
+	for len(raw) > 0 {
+		var line string
+		if nl := strings.IndexByte(raw, '\n'); nl >= 0 {
+			line = raw[:nl]
+			raw = raw[nl+1:]
+		} else {
+			line = raw
+			raw = ""
 		}
-		parts := strings.SplitN(line, " ", 6)
-		if len(parts) < 6 {
+		if line == "" {
 			continue
 		}
-		rest := strings.TrimSpace(parts[5])
-		if rest == "" || strings.HasPrefix(rest, "[") {
+		// address perms offset dev inode [pathname] — parse the first five
+		// whitespace-delimited fields in-place without allocating two slices
+		// per VMA line. The pathname (if any) may contain spaces (e.g.
+		// " (deleted)"), so everything after the fifth field is kept verbatim.
+		perms, rest, fields := parseMapsLine(line)
+		if fields == 5 && strings.HasPrefix(perms, "rwx") {
+			anonRWX++
+		}
+		if rest == "" || rest[0] == '[' {
 			continue // anonymous or special ([heap], [stack], [vdso]…)
 		}
 		if !seen[rest] {
@@ -196,6 +209,35 @@ func mappedFiles(path string) (libs []string, anonRWX int, truncated bool) {
 		}
 	}
 	return out, anonRWX, truncated || hit
+}
+
+// parseMapsLine extracts the permissions field (field 2), the trimmed pathname
+// tail (field 6+, if present), and the number of fields up to 6 without heap
+// allocations.
+func parseMapsLine(line string) (perms, path string, fields int) {
+	i, n := 0, len(line)
+	for f := 0; f < 5; f++ {
+		for i < n && (line[i] == ' ' || line[i] == '\t') {
+			i++
+		}
+		if i >= n {
+			return perms, "", f
+		}
+		start := i
+		for i < n && line[i] != ' ' && line[i] != '\t' {
+			i++
+		}
+		if f == 1 {
+			perms = line[start:i]
+		}
+	}
+	for i < n && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	if i >= n {
+		return perms, "", 5
+	}
+	return perms, strings.TrimSpace(line[i:]), 6
 }
 
 func readlink(path string) (string, error) { return os.Readlink(path) }

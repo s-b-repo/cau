@@ -281,7 +281,7 @@ func parsePEHeader(r io.ReaderAt, size int64, bin *EFIBinary) {
 	if dirs > len(b) {
 		return
 	}
-	numDirs := int(binary.LittleEndian.Uint32(b[dirs-4:]))
+	numDirs := binary.LittleEndian.Uint32(b[dirs-4:])
 	certDir := dirs + 4*8
 	if numDirs > 4 && certDir+8 <= len(b) && certDir+8 <= opt+optSize {
 		// The directory names a file offset and a size, and both are attacker

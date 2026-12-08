@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -217,43 +218,157 @@ func ValidateHash(hashType, digest string) (normType, normHash string, err error
 	return normType, normHash, nil
 }
 
-// SignatureDB holds all loaded signatures, indexed by hash value for fast lookup.
+// sigEntry is the compact, pointer-free value stored in the per-algorithm hash
+// maps. Storing raw byte arrays as keys and interned uint32 name indices keeps
+// memory overhead low and eliminates GC pointer scanning across hundreds of
+// thousands of threat-intelligence hashes.
+type sigEntry struct {
+	nameIdx uint32
+	line    uint32
+}
+
+// SignatureDB holds all loaded signatures, indexed by raw binary digest per
+// algorithm for fast, low-memory lookup.
 //
 // Every entry has been validated (known type, hex, exact length) and is unique:
 // a duplicate hash is reported as a warning instead of silently overwriting the
 // earlier entry, so Count() is the number of hashes that can actually match.
 type SignatureDB struct {
-	entries  map[string]Signature // key: lowercase hash value
-	byType   map[string]int
-	warnings []string
-	source   string
-	skipped  int
+	md5Map    map[[md5.Size]byte]sigEntry
+	sha1Map   map[[sha1.Size]byte]sigEntry
+	sha256Map map[[sha256.Size]byte]sigEntry
+	names     []string
+	nameToIdx map[string]uint32
+	warnings  []string
+	source    string
+	skipped   int
 }
 
 // NewSignatureDB returns an empty database.
 func NewSignatureDB() *SignatureDB {
-	return &SignatureDB{entries: make(map[string]Signature), byType: make(map[string]int)}
+	return &SignatureDB{
+		md5Map:    make(map[[md5.Size]byte]sigEntry),
+		sha1Map:   make(map[[sha1.Size]byte]sigEntry),
+		sha256Map: make(map[[sha256.Size]byte]sigEntry),
+		nameToIdx: make(map[string]uint32),
+	}
 }
 
-// LoadSignatures reads the pipe-delimited hashes.txt file into a SignatureDB.
+func isSignatureFile(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".txt", ".hdb", ".hsb", ".sha256", ".sha1", ".md5":
+		return true
+	}
+	return false
+}
+
+// LoadSignatures reads either a single signature file or a directory of
+// signature files (.txt, .hdb, .hsb, .sha256, .sha1, .md5) into a SignatureDB.
 // Lines starting with '#' or that are blank are skipped.
-// Expected format: HASH_TYPE|HASH|THREAT_NAME
+// Supported line formats:
+//   - CAU pipe-delimited: HASH_TYPE|HASH|THREAT_NAME
+//   - ClamAV .hdb/.hsb:   HEXHASH:SIZE:THREAT_NAME[:MINFLEVEL]
 //
 // Malformed, invalid and duplicate lines are skipped and recorded in
 // Warnings(); they are not fatal because one bad line must not disable hash
 // detection entirely. An unreadable file is fatal.
 func LoadSignatures(path string) (*SignatureDB, error) {
-	f, _, err := safefs.Open(path)
+	info, err := os.Stat(path)
 	if err != nil {
 		return nil, fmt.Errorf("could not open signature database: %w", err)
 	}
-	defer f.Close()
-	return ParseSignatures(f, path)
+	if !info.IsDir() {
+		f, _, err := safefs.Open(path)
+		if err != nil {
+			return nil, fmt.Errorf("could not open signature database: %w", err)
+		}
+		defer f.Close()
+		return ParseSignatures(f, path)
+	}
+
+	walkRoot := safefs.WalkRoot(path)
+	var files []string
+	err = filepath.WalkDir(walkRoot, func(p string, d fs.DirEntry, werr error) error { // audit:ok walkRoot is resolved with safefs.WalkRoot above
+		if werr != nil {
+			return werr
+		}
+		if d.IsDir() {
+			if p != walkRoot && p != path && strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if isSignatureFile(d.Name()) {
+			files = append(files, p)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("could not walk signature directory: %w", err)
+	}
+	sort.Strings(files)
+
+	db := NewSignatureDB()
+	for _, fp := range files {
+		f, _, oerr := safefs.Open(fp)
+		if oerr != nil {
+			return nil, fmt.Errorf("could not open signature file %s: %w", fp, oerr)
+		}
+		perr := db.parseReader(f, fp)
+		f.Close()
+		if perr != nil {
+			return nil, perr
+		}
+	}
+	db.source = path
+	return db, nil
 }
 
 // ParseSignatures is LoadSignatures over an io.Reader. source labels warnings.
 func ParseSignatures(r io.Reader, source string) (*SignatureDB, error) {
 	db := NewSignatureDB()
+	if err := db.parseReader(r, source); err != nil {
+		return nil, err
+	}
+	return db, nil
+}
+
+// parseClamAVLine recognises ClamAV .hdb/.hsb entries:
+// hexhash:size:ThreatName[:minflevel]
+func parseClamAVLine(line string, lineNum int) (Signature, bool) {
+	parts := strings.Split(line, ":")
+	if len(parts) < 3 {
+		return Signature{}, false
+	}
+	rawHash := strings.TrimSpace(parts[0])
+	hashType, ok := HashTypeFor(rawHash)
+	if !ok {
+		return Signature{}, false
+	}
+	sizeField := strings.TrimSpace(parts[1])
+	if sizeField != "*" {
+		if sizeField == "" {
+			return Signature{}, false
+		}
+		for i := 0; i < len(sizeField); i++ {
+			if sizeField[i] < '0' || sizeField[i] > '9' {
+				return Signature{}, false
+			}
+		}
+	}
+	name := strings.TrimSpace(parts[2])
+	return Signature{
+		HashType:   hashType,
+		Hash:       rawHash,
+		ThreatName: name,
+		Line:       lineNum,
+	}, true
+}
+
+func (db *SignatureDB) parseReader(r io.Reader, source string) error {
 	db.source = source
 
 	sc := bufio.NewScanner(r)
@@ -267,27 +382,35 @@ func ParseSignatures(r io.Reader, source string) (*SignatureDB, error) {
 			continue
 		}
 
-		parts := strings.SplitN(line, "|", 3)
-		if len(parts) != 3 {
+		var sig Signature
+		if strings.ContainsRune(line, '|') {
+			parts := strings.SplitN(line, "|", 3)
+			if len(parts) != 3 {
+				db.skip(lineNum, "malformed line (want HASH_TYPE|HASH|THREAT_NAME)")
+				continue
+			}
+			sig = Signature{
+				HashType:   parts[0],
+				Hash:       parts[1],
+				ThreatName: strings.TrimSpace(parts[2]),
+				Line:       lineNum,
+			}
+		} else if clamSig, ok := parseClamAVLine(line, lineNum); ok {
+			sig = clamSig
+		} else {
 			db.skip(lineNum, "malformed line (want HASH_TYPE|HASH|THREAT_NAME)")
 			continue
 		}
 
-		sig := Signature{
-			HashType:   parts[0],
-			Hash:       parts[1],
-			ThreatName: strings.TrimSpace(parts[2]),
-			Line:       lineNum,
-		}
 		if err := db.Add(sig); err != nil {
 			db.skip(lineNum, err.Error())
 		}
 	}
 
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("error reading signature database: %w", err)
+		return fmt.Errorf("error reading signature database: %w", err)
 	}
-	return db, nil
+	return nil
 }
 
 func (db *SignatureDB) skip(line int, why string) {
@@ -302,18 +425,45 @@ func (db *SignatureDB) label() string {
 	return db.source
 }
 
+func (db *SignatureDB) internName(name string) uint32 {
+	if db.nameToIdx == nil {
+		db.nameToIdx = make(map[string]uint32)
+	}
+	if idx, ok := db.nameToIdx[name]; ok {
+		return idx
+	}
+	idx := uint32(len(db.names))
+	db.names = append(db.names, name)
+	db.nameToIdx[name] = idx
+	return idx
+}
+
+func (db *SignatureDB) entryToSig(hashType, hexHash string, e sigEntry) Signature {
+	var name string
+	if uint64(e.nameIdx) < uint64(len(db.names)) {
+		name = db.names[e.nameIdx]
+	}
+	return Signature{
+		HashType:   hashType,
+		Hash:       hexHash,
+		ThreatName: name,
+		Line:       int(e.line),
+	}
+}
+
+func duplicateErr(t, h string, prev Signature, name string) error {
+	if prev.ThreatName == name {
+		return fmt.Errorf("duplicate %s %s (already listed as %q at line %d)", t, h, prev.ThreatName, prev.Line)
+	}
+	return fmt.Errorf("conflicting %s %s: already listed as %q at line %d, keeping the first entry",
+		t, h, prev.ThreatName, prev.Line)
+}
+
 // Add validates sig and inserts it. It returns an error for an invalid hash,
 // an empty or pipe-containing threat name, and for a hash that is already in
 // the database (the error says which threat name the existing entry carries,
 // so a conflicting re-labelling is visible rather than silently applied).
 func (db *SignatureDB) Add(sig Signature) error {
-	if db.entries == nil {
-		db.entries = make(map[string]Signature)
-	}
-	if db.byType == nil {
-		db.byType = make(map[string]int)
-	}
-
 	t, h, err := ValidateHash(sig.HashType, sig.Hash)
 	if err != nil {
 		return err
@@ -326,16 +476,49 @@ func (db *SignatureDB) Add(sig Signature) error {
 		return fmt.Errorf("threat name %q must not contain '|' or line breaks", name)
 	}
 
-	if prev, dup := db.entries[h]; dup {
-		if prev.ThreatName == name {
-			return fmt.Errorf("duplicate %s %s (already listed as %q at line %d)", t, h, prev.ThreatName, prev.Line)
-		}
-		return fmt.Errorf("conflicting %s %s: already listed as %q at line %d, keeping the first entry",
-			t, h, prev.ThreatName, prev.Line)
+	line := uint32(0)
+	if sig.Line > 0 {
+		line = uint32(sig.Line)
 	}
 
-	db.entries[h] = Signature{HashType: t, Hash: h, ThreatName: name, Line: sig.Line}
-	db.byType[t]++
+	switch t {
+	case "MD5":
+		var key [md5.Size]byte
+		if _, err := hex.Decode(key[:], []byte(h)); err != nil {
+			return err
+		}
+		if db.md5Map == nil {
+			db.md5Map = make(map[[md5.Size]byte]sigEntry)
+		}
+		if prev, dup := db.md5Map[key]; dup {
+			return duplicateErr(t, h, db.entryToSig(t, h, prev), name)
+		}
+		db.md5Map[key] = sigEntry{nameIdx: db.internName(name), line: line}
+	case "SHA1":
+		var key [sha1.Size]byte
+		if _, err := hex.Decode(key[:], []byte(h)); err != nil {
+			return err
+		}
+		if db.sha1Map == nil {
+			db.sha1Map = make(map[[sha1.Size]byte]sigEntry)
+		}
+		if prev, dup := db.sha1Map[key]; dup {
+			return duplicateErr(t, h, db.entryToSig(t, h, prev), name)
+		}
+		db.sha1Map[key] = sigEntry{nameIdx: db.internName(name), line: line}
+	case "SHA256":
+		var key [sha256.Size]byte
+		if _, err := hex.Decode(key[:], []byte(h)); err != nil {
+			return err
+		}
+		if db.sha256Map == nil {
+			db.sha256Map = make(map[[sha256.Size]byte]sigEntry)
+		}
+		if prev, dup := db.sha256Map[key]; dup {
+			return duplicateErr(t, h, db.entryToSig(t, h, prev), name)
+		}
+		db.sha256Map[key] = sigEntry{nameIdx: db.internName(name), line: line}
+	}
 	return nil
 }
 
@@ -344,8 +527,43 @@ func (db *SignatureDB) Lookup(hashValue string) (Signature, bool) {
 	if db == nil {
 		return Signature{}, false
 	}
-	sig, found := db.entries[strings.ToLower(strings.TrimSpace(hashValue))]
-	return sig, found
+	h := strings.ToLower(strings.TrimSpace(hashValue))
+	switch len(h) {
+	case md5.Size * 2:
+		if len(db.md5Map) == 0 {
+			return Signature{}, false
+		}
+		var key [md5.Size]byte
+		if _, err := hex.Decode(key[:], []byte(h)); err != nil {
+			return Signature{}, false
+		}
+		if e, ok := db.md5Map[key]; ok {
+			return db.entryToSig("MD5", h, e), true
+		}
+	case sha1.Size * 2:
+		if len(db.sha1Map) == 0 {
+			return Signature{}, false
+		}
+		var key [sha1.Size]byte
+		if _, err := hex.Decode(key[:], []byte(h)); err != nil {
+			return Signature{}, false
+		}
+		if e, ok := db.sha1Map[key]; ok {
+			return db.entryToSig("SHA1", h, e), true
+		}
+	case sha256.Size * 2:
+		if len(db.sha256Map) == 0 {
+			return Signature{}, false
+		}
+		var key [sha256.Size]byte
+		if _, err := hex.Decode(key[:], []byte(h)); err != nil {
+			return Signature{}, false
+		}
+		if e, ok := db.sha256Map[key]; ok {
+			return db.entryToSig("SHA256", h, e), true
+		}
+	}
+	return Signature{}, false
 }
 
 // Count returns the number of unique, valid signatures loaded.
@@ -353,14 +571,23 @@ func (db *SignatureDB) Count() int {
 	if db == nil {
 		return 0
 	}
-	return len(db.entries)
+	return len(db.md5Map) + len(db.sha1Map) + len(db.sha256Map)
 }
 
 // CountByType returns the number of signatures per hash type.
 func (db *SignatureDB) CountByType() map[string]int {
-	out := make(map[string]int, len(db.byType))
-	for k, v := range db.byType {
-		out[k] = v
+	out := make(map[string]int, 3)
+	if db == nil {
+		return out
+	}
+	if n := len(db.md5Map); n > 0 {
+		out["MD5"] = n
+	}
+	if n := len(db.sha1Map); n > 0 {
+		out["SHA1"] = n
+	}
+	if n := len(db.sha256Map); n > 0 {
+		out["SHA256"] = n
 	}
 	return out
 }
@@ -378,9 +605,18 @@ func (db *SignatureDB) Source() string { return db.source }
 
 // Signatures returns every entry sorted by hash type, then hash.
 func (db *SignatureDB) Signatures() []Signature {
-	out := make([]Signature, 0, len(db.entries))
-	for _, s := range db.entries {
-		out = append(out, s)
+	if db == nil {
+		return nil
+	}
+	out := make([]Signature, 0, db.Count())
+	for k, e := range db.md5Map {
+		out = append(out, db.entryToSig("MD5", hex.EncodeToString(k[:]), e))
+	}
+	for k, e := range db.sha1Map {
+		out = append(out, db.entryToSig("SHA1", hex.EncodeToString(k[:]), e))
+	}
+	for k, e := range db.sha256Map {
+		out = append(out, db.entryToSig("SHA256", hex.EncodeToString(k[:]), e))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].HashType != out[j].HashType {
@@ -427,7 +663,6 @@ func AddSignature(dbPath, hashType, hashValue, threatName string) error {
 	if err != nil {
 		return fmt.Errorf("could not open signature database for writing: %w", err)
 	}
-	defer f.Close()
 
 	// Make sure the new entry starts on its own line even if the file does not
 	// end with a newline.
@@ -443,9 +678,10 @@ func AddSignature(dbPath, hashType, hashValue, threatName string) error {
 	}
 
 	if _, err = fmt.Fprintf(f, "%s%s|%s|%s\n", prefix, t, h, name); err != nil {
+		_ = f.Close()
 		return err
 	}
-	return f.Close() // the deferred one is then a no-op; this one reports the flush
+	return f.Close()
 }
 
 // ── Hashing ──────────────────────────────────────────────────────────────────
@@ -495,8 +731,10 @@ func hashReader(r io.Reader) (digests, error) {
 				// is recycled anyway: a helper that died quietly would leave
 				// the reader waiting for this buffer for ever.
 				broke <- p
+				back <- chunk[:cap(chunk)]
+				return
 			}
-			back <- chunk
+			back <- chunk[:cap(chunk)]
 		}
 	}()
 
@@ -511,10 +749,12 @@ func hashReader(r io.Reader) (digests, error) {
 		}
 		select {
 		case p := <-broke:
+			close(ready)
+			<-done
 			panic(p) // audit:ok the worker's panic is re-raised here on purpose; the caller's recover turns it into a per-file error
 		default:
 		}
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {

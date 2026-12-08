@@ -30,21 +30,27 @@ const (
 // The evidence is attributed to the peel result as peel.rule-match and
 // peel.indicator-match: the content only appears after the layers are peeled,
 // and that is what the finding says.
-func (e *Engine) rescanLeaves(pr *peeler.Result, path string, res *ScanResult) {
+func (e *Engine) rescanLeaves(pr *peeler.Result, path string, note func(string)) {
 	leaves := pr.Leaves
 	if len(leaves) > maxLeafRescan {
 		leaves = leaves[:maxLeafRescan]
-		res.Warnings = append(res.Warnings, fmt.Sprintf(
+		note(fmt.Sprintf(
 			"the decoded layers were not all rescanned: %d of %d leaves were, under the %d leaf cap",
 			len(leaves), len(pr.Leaves), maxLeafRescan))
 	}
 	budget := int64(maxLeafRescanBytes)
 	for _, leaf := range leaves {
-		if leaf.Terminal != peeler.OutcomeRevealedScript && leaf.Terminal != peeler.OutcomeRevealedExecutable {
-			// Only what the peeler took for code is rescanned. A decoded
-			// document is not a script, and a rule that matches a document's
-			// prose is a false positive about the document, not about the
-			// sample.
+		// A dead-end leaf (Terminal "") is the walk's single-layer decode: base64'd
+		// strings, an XOR'd module list, a hex'd config — content the terminal
+		// classifier does not name, kept by the walk precisely because nothing
+		// further decodes it. Those are rescanned too: the only copy of the content
+		// is the decode, and the rules name content, not carriers.
+		if leaf.Terminal != peeler.OutcomeRevealedScript && leaf.Terminal != peeler.OutcomeRevealedExecutable &&
+			leaf.Terminal != "" {
+			// Only what the peeler took for code, or a dead-end decode, is
+			// rescanned. A decoded document that decodes on is not one of
+			// those, and a rule that matches a document's prose is a false
+			// positive about the document, not about the sample.
 			continue
 		}
 		if !leaf.Encoded() {
@@ -55,27 +61,30 @@ func (e *Engine) rescanLeaves(pr *peeler.Result, path string, res *ScanResult) {
 			continue
 		}
 		if budget <= 0 {
-			res.Warnings = append(res.Warnings, fmt.Sprintf(
+			note(fmt.Sprintf(
 				"the decoded layers were not all rescanned: the %d byte rescan budget was spent", maxLeafRescanBytes))
 			return
 		}
 		data := leaf.Data
-		if int64(len(data)) > maxLeafRescanLeafBytes {
-			data = data[:maxLeafRescanLeafBytes]
+		capBytes := min(int64(maxLeafRescanLeafBytes), budget)
+		if int64(len(data)) > capBytes {
+			data = data[:capBytes]
 		}
 		budget -= int64(len(data))
-		e.rescanLeaf(pr, path, leaf.Signature, data)
+		e.rescanLeaf(pr, path, leaf.Signature, data, note)
 	}
 }
 
 // rescanLeaf runs one leaf's content past the rules and the indicators.
-func (e *Engine) rescanLeaf(pr *peeler.Result, path, signature string, data []byte) {
+func (e *Engine) rescanLeaf(pr *peeler.Result, path, signature string, data []byte, note func(string)) {
 	if len(data) == 0 {
 		return
 	}
 	if e.Yara != nil {
 		hits, err := e.Yara.ScanMemYara(data)
-		if err == nil {
+		if err != nil {
+			note(fmt.Sprintf("YARA rescan of layer decoded through %s failed: %v", signature, err))
+		} else {
 			for _, h := range hits {
 				f := peeler.Finding{
 					Class: "peel.rule-match",

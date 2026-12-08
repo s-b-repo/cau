@@ -48,24 +48,29 @@ const (
 
 // ATT&CK technique ids.
 const (
-	techPreload  = "T1574.006" // Dynamic Linker Hijacking
-	techCron     = "T1053.003" // Scheduled Task: Cron
-	techSystemd  = "T1543.002" // Create or Modify System Process: Systemd Service
-	techShellCfg = "T1546.004" // Event Triggered Execution: Unix Shell Configuration
-	techRCScript = "T1037.004" // Boot or Logon Initialization Scripts: RC Scripts
-	techXDG      = "T1547.013" // Boot or Logon Autostart: XDG Autostart Entries
-	techSSHKeys  = "T1098.004" // Account Manipulation: SSH Authorized Keys
-	techLocalAcc = "T1136.001" // Create Account: Local Account
-	techValidAcc = "T1078.003" // Valid Accounts: Local Accounts
-	techSudo     = "T1548.003" // Abuse Elevation Control: Sudo and Sudo Caching
-	techUdev     = "T1546"     // Event Triggered Execution
-	techPAM      = "T1556.003" // Modify Authentication Process: PAM
-	techSUID     = "T1548.001" // Abuse Elevation Control: Setuid and Setgid
-	techFilePerm = "T1222.002" // File and Directory Permissions Modification: Linux
-	techModules  = "T1547.006" // Boot or Logon Autostart: Kernel Modules
-	techMOTD     = "T1037"     // Boot or Logon Initialization Scripts
-	techBootInit = "T1037"     // the same technique, for a path of no one kind
-	techHidden   = "T1564.001" // Hide Artifacts: Hidden Files and Directories
+	techPreload   = "T1574.006" // Dynamic Linker Hijacking
+	techCron      = "T1053.003" // Scheduled Task: Cron
+	techSystemd   = "T1543.002" // Create or Modify System Process: Systemd Service
+	techShellCfg  = "T1546.004" // Event Triggered Execution: Unix Shell Configuration
+	techRCScript  = "T1037.004" // Boot or Logon Initialization Scripts: RC Scripts
+	techXDG       = "T1547.013" // Boot or Logon Autostart: XDG Autostart Entries
+	techSSHKeys   = "T1098.004" // Account Manipulation: SSH Authorized Keys
+	techLocalAcc  = "T1136.001" // Create Account: Local Account
+	techValidAcc  = "T1078.003" // Valid Accounts: Local Accounts
+	techSudo      = "T1548.003" // Abuse Elevation Control: Sudo and Sudo Caching
+	techUdev      = "T1546"     // Event Triggered Execution
+	techPAM       = "T1556.003" // Modify Authentication Process: PAM
+	techSUID      = "T1548.001" // Abuse Elevation Control: Setuid and Setgid
+	techFilePerm  = "T1222.002" // File and Directory Permissions Modification: Linux
+	techModules   = "T1547.006" // Boot or Logon Autostart: Kernel Modules
+	techMOTD      = "T1037"     // Boot or Logon Initialization Scripts
+	techBootInit  = "T1037"     // the same technique, for a path of no one kind
+	techHidden    = "T1564.001" // Hide Artifacts: Hidden Files and Directories
+	techSSHTunnel = "T1572"     // Protocol Tunneling
+	techAuthMod   = "T1556"     // Modify Authentication Process
+	techWinRun    = "T1547.001" // Boot or Logon Autostart Execution: Registry Run Keys / Startup Folder
+	techAtJob     = "T1053.002" // Scheduled Task/Job: At
+	techPolkit    = "T1548"     // Abuse Elevation Control Mechanism
 )
 
 // execMagics are the bytes a file that is meant to be run starts with. The
@@ -179,7 +184,13 @@ func Scan(opts Options) *Result {
 		func() { a.checkAutostart(accounts) },
 		func() { a.checkHiddenExecutables(accounts) },
 		func() { a.checkDesktopSession(accounts) },
+		func() { a.checkAIAgentConfigs(accounts) },
 		func() { a.checkAuthorizedKeys(accounts) },
+		func() { a.checkSSHConfig(accounts) },
+		func() { a.checkWine(accounts) },
+		a.checkAtJobs,
+		a.checkNetworkManager,
+		a.checkPolkit,
 		a.checkSudoers,
 		a.checkUdev,
 		a.checkPAM,
@@ -224,6 +235,15 @@ func sortFindings(findings []Finding) {
 // too large to be a configuration file. A symlink is judged by noteSymlink and
 // not read. A path that exists but cannot be opened or scanned is recorded as
 // unreadable: no result from it is a coverage gap, not a clean file.
+// scanBufPool reuses 64 KiB scanner buffers across the hundreds of small
+// config files read per persistence audit.
+var scanBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 64<<10)
+		return &b
+	},
+}
+
 func (a *audit) read(rel string) []string {
 	p := filepath.Join(a.root, rel)
 	if fi, err := os.Lstat(p); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
@@ -252,9 +272,16 @@ func (a *audit) read(rel string) []string {
 	a.mu.Unlock()
 	var lines []string
 	s := bufio.NewScanner(f)
-	s.Buffer(make([]byte, 64<<10), maxFileBytes)
+	bp := scanBufPool.Get().(*[]byte)
+	buf := *bp
+	s.Buffer(buf, maxFileBytes)
 	for s.Scan() {
 		lines = append(lines, s.Text())
+	}
+	// Only return unmodified-size buffers so an expanded 1 MiB buffer is not
+	// pinned in the pool forever.
+	if cap(buf) == 64<<10 {
+		scanBufPool.Put(bp)
 	}
 	// A read that stopped early leaves the rest of the file unseen, so the
 	// lines returned are not the file.
@@ -289,11 +316,12 @@ func (a *audit) list(rel string) []string {
 // criticalFiles are never symlinks on a stock system, so one is a finding wherever
 // it points. The value is the technique it would serve.
 var criticalFiles = map[string]string{
-	"etc/ld.so.preload": techPreload,
-	"etc/sudoers":       techSudo,
-	"etc/passwd":        techLocalAcc,
-	"etc/shadow":        techValidAcc,
-	"etc/crontab":       techCron,
+	"etc/ld.so.preload":   techPreload,
+	"etc/sudoers":         techSudo,
+	"etc/passwd":          techLocalAcc,
+	"etc/shadow":          techValidAcc,
+	"etc/crontab":         techCron,
+	"etc/ssh/sshd_config": techSSHKeys,
 }
 
 // systemTrees hold what packages install. Every link at an audited path on the
@@ -492,25 +520,29 @@ func (a *audit) checkSystemd(accounts []account) {
 		dirs = append(dirs, filepath.Join(u.home, ".config/systemd/user"))
 	}
 	for _, d := range dirs {
-		for _, rel := range a.list(d) {
-			if strings.HasSuffix(rel, ".service") || strings.HasSuffix(rel, ".timer") || strings.HasSuffix(rel, ".path") {
-				a.scanExec(rel, a.read(rel), "persist.systemd", techSystemd, execLine)
-			}
-		}
 		entries, err := os.ReadDir(filepath.Join(a.root, d))
 		if err != nil {
-			// The drop-in directories below it stay unseen, so this is the same
-			// coverage gap a.list reports.
 			if !errors.Is(err, fs.ErrNotExist) {
 				a.noteUnreadable(d)
 			}
 			continue
 		}
 		for _, e := range entries {
-			if e.IsDir() && strings.HasSuffix(e.Name(), ".d") {
-				for _, rel := range a.list(filepath.Join(d, e.Name())) {
-					a.scanExec(rel, a.read(rel), "persist.systemd", techSystemd, execLine)
+			rel := filepath.Join(d, e.Name())
+			if e.Type()&fs.ModeSymlink != 0 {
+				a.noteSymlink(rel)
+				continue
+			}
+			if e.IsDir() {
+				if strings.HasSuffix(e.Name(), ".d") {
+					for _, drop := range a.list(rel) {
+						a.scanExec(drop, a.read(drop), "persist.systemd", techSystemd, execLine)
+					}
 				}
+				continue
+			}
+			if e.Type().IsRegular() && (strings.HasSuffix(rel, ".service") || strings.HasSuffix(rel, ".timer") || strings.HasSuffix(rel, ".path")) {
+				a.scanExec(rel, a.read(rel), "persist.systemd", techSystemd, execLine)
 			}
 		}
 	}

@@ -513,13 +513,13 @@ func (b *Blocker) record(e Entry) {
 	if err != nil {
 		return
 	}
-	defer f.Close()
 	exp := "never"
 	if !e.Expires.IsZero() {
 		exp = e.Expires.Format(time.RFC3339)
 	}
-	fmt.Fprintf(f, "%s\t%s\texpires=%s\t%s\n", time.Now().UTC().Format(time.RFC3339), e.Addr, exp,
+	_, _ = fmt.Fprintf(f, "%s\t%s\texpires=%s\t%s\n", time.Now().UTC().Format(time.RFC3339), e.Addr, exp,
 		strings.ReplaceAll(e.Reason, "\t", " "))
+	_ = f.Close()
 }
 
 // maxLedgerBytes bounds the read of the ledger, which only supplies reasons: if

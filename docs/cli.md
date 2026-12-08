@@ -11,6 +11,7 @@ cau inventory [flags]                list registered system software and collect
 cau patches   [flags]                assess cached OS update and restart readiness
 cau posture   [flags]                read firewall and disk encryption settings
 cau notify    [flags]                show cau defend incidents as desktop notifications
+cau pq-icmp   <subcommand> [flags]   post-quantum multi-channel ICMP / Cloudflare Tunnel transport & Zero-Trust Management Dashboard API
 cau capabilities [flags]             report platform capability providers and support
 cau firmware  [flags] <image>        parse a UEFI firmware image: inventory, FV integrity, rules
 cau boot-scan [flags]                read the boot chain, read-only: MBR/GPT, the ESP, Secure Boot, firmware tables

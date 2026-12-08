@@ -1,3 +1,5 @@
+//go:build linux && !android
+
 package inventory
 
 import (
@@ -11,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/s-b-repo/cau/internal/safefs"
 )
@@ -125,13 +126,6 @@ func parseQuery(c Collection, data []byte) Collection {
 		c.fail(s.Err(), "invalid package manager output")
 	}
 	return c
-}
-
-func validPackageField(s string) bool {
-	return validInventoryField(s) &&
-		!strings.ContainsAny(s, `/\`) && strings.IndexFunc(s, func(r rune) bool {
-		return unicode.IsSpace(r)
-	}) < 0
 }
 
 func pacmanPackages(ctx context.Context, path string) Collection {

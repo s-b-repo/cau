@@ -280,6 +280,9 @@ func (s *Server) summarize(r scanner.ScanResult, h *scanner.HeuristicResult) fil
 	if r.Peel != nil {
 		fs.Scores["peel"] = scoreView{r.Peel.Score, r.Peel.EffectiveThreshold(), r.Peel.Detected()}
 	}
+	if r.Tradecraft != nil && r.Tradecraft.Skipped == "" {
+		fs.Scores["tradecraft"] = scoreView{r.Tradecraft.Score, r.Tradecraft.EffectiveThreshold(), r.Tradecraft.Detected()}
+	}
 	if len(fs.Scores) == 0 {
 		fs.Scores = nil
 	}

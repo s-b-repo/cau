@@ -23,7 +23,7 @@ func TestCapabilitiesPlatformMatrix(t *testing.T) {
 		{"windows", "read-directory-changes", "machine-uninstall-registry", "windows-update-agent-cache", "windows-scm", "windows-dns-client", "windows-firewall-and-bitlocker"},
 		{"darwin", "fsevents", "installer-receipts-and-app-bundles", "macos-softwareupdate", "launchd", "system-configuration", "application-firewall-and-filevault"},
 		{"freebsd", "none", "none", "none", "none", "none", "none"},
-		{"android", "none", "none", "none", "none", "none", "none"},
+		{"android", "inotify", "android-package-manager", "android-security-patch-level", "android-shell-service", "android-properties", "android-selinux-and-verified-boot"},
 	}
 	for _, test := range tests {
 		t.Run(test.os, func(t *testing.T) {
@@ -49,7 +49,8 @@ func TestCapabilitiesPlatformMatrix(t *testing.T) {
 				want["network_response"] = "wfp"
 				want["process_response"] = "windows-process-handle"
 			case "android":
-				want["process_scan"], want["persistence_scan"] = "procfs", "android-package-and-settings"
+				want["process_scan"], want["persistence_scan"], want["connection_scan"] = "procfs", "android-package-and-settings", "procfs"
+				want["network_response"] = "nftables-or-iptables"
 				want["process_response"] = "linux-signals"
 			case "darwin":
 				want["process_scan"], want["persistence_scan"], want["connection_scan"] = "macos-ps", "macos-launchd-plists", "macos-lsof"

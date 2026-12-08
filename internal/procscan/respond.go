@@ -168,7 +168,7 @@ func respondDesktop(res *Result, opts RespondOptions) []Response {
 	for _, p := range res.Flagged {
 		response := Response{PID: p.PID, Comm: p.Comm, Action: opts.Action}
 		switch {
-		case (res.Source != "windows-cim-process" && res.Source != "macos-ps") || opts.Action != ActionKill:
+		case (res.Source != "windows-cim-process" && res.Source != "macos-ps") || (opts.Action != ActionKill && opts.Action != ActionStop):
 			response.Reason = "the desktop provider cannot apply this process action"
 		case !Confirmed(p, opts.MinScore):
 			response.Reason = "process findings did not meet the response threshold"
@@ -178,9 +178,15 @@ func respondDesktop(res *Result, opts RespondOptions) []Response {
 			// Without the whole chain the responder cannot rule out that this
 			// process is something it depends on, so one kind of evidence is
 			// not enough to act on alone.
-			response.Reason = "responder ancestry is not fully visible, so a kill needs two independent kinds of malicious evidence"
+			response.Reason = "responder ancestry is not fully visible, so a " + string(opts.Action) + " needs two independent kinds of malicious evidence"
 		default:
-			if err := terminateDesktop(p); err != nil {
+			var err error
+			if opts.Action == ActionStop {
+				err = suspendDesktop(p)
+			} else {
+				err = terminateDesktop(p)
+			}
+			if err != nil {
 				response.Reason = err.Error()
 			} else {
 				response.Applied = true

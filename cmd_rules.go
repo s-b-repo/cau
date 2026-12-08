@@ -161,7 +161,9 @@ func rulesList(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\n", r.Namespace, r.Name, r.Meta["threat_level"], r.Meta["family"],
 			strings.Join(r.Technique, ","), r.Strings, r.Meta["description"])
 	}
-	tw.Flush()
+	if err := tw.Flush(); err != nil {
+		return fail(stderr, report.ExitRunFailed, "%v", err)
+	}
 	fmt.Fprintf(stdout, "\n%d rule(s) from %s\n", len(listing), rulesPath)
 	return report.ExitOK
 }

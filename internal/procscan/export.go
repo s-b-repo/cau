@@ -44,3 +44,12 @@ var shellRelays = map[string]bool{
 	"nc": true, "ncat": true, "netcat": true, "nc.openbsd": true, "nc.traditional": true,
 	"socat": true, "telnet": true, "rcat": true,
 }
+
+// IsWineRuntime reports whether comm/exe represents a Wine or Proton process.
+func IsWineRuntime(comm, exe string) bool { return isWineRuntime(comm, exe) }
+
+// IsTunnelTool reports whether comm names a known covert tunneling binary.
+func IsTunnelTool(comm string) bool { return isTunnelTool(comm) }
+
+// IsSSHClient reports whether comm names a legitimate SSH client utility.
+func IsSSHClient(comm string) bool { return isSSHClient(comm) }

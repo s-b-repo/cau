@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"strings"
+
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 // SignerEntry is one known-abused code-signing certificate. A binary whose
@@ -100,7 +101,7 @@ func (b *SignerBlocklist) Match(certs []CertInfo) (SignerEntry, CertInfo, bool) 
 // a JSON array of SignerEntry objects, or a line format
 // "<thumbprint-or-serial>|<issuer-or-empty>|<reason>" with '#' comments.
 func LoadSignerBlocklist(path string) (*SignerBlocklist, error) {
-	data, err := os.ReadFile(path)
+	data, err := safefs.ReadFile(path, 32<<20)
 	if err != nil {
 		return nil, fmt.Errorf("static: read signer blocklist: %w", err)
 	}

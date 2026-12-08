@@ -14,6 +14,15 @@ GOFLAGS  ?=
 # the same bytes.
 VERSION  ?= $(shell command git describe --tags --always --dirty 2>/dev/null || git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS  := -X main.version=$(VERSION)
+
+# CONTENT_DIGEST pins what detection content this build ships with, so the
+# agent can tell an installed ruleset that drifted from its release. An empty
+# value (no toolchain, no content) leaves the check off rather than failing
+# the build: freshness is reported, never a build gate.
+CONTENT_DIGEST := $(shell go run ./tools/contentdigest rules signatures/hashes.txt signatures/fuzzy.txt 2>/dev/null)
+ifneq ($(CONTENT_DIGEST),)
+LDFLAGS += -X main.contentDigest=$(CONTENT_DIGEST)
+endif
 # SELFTEST_PUBKEY pins the integrity-baseline signing key into the binary:
 #
 #   make build SELFTEST_PUBKEY=$$(cat pub.hex)
@@ -49,7 +58,7 @@ export CGO_ENABLED=1
 .PHONY: regex-audit vm-respond all build test test-race vet fmt fmt-check lint bench clean install install-kde \
          install-systemd install-logrotate install-config \
          eval eval-validate eval-run eval-gate eval-recall eval-specificity eval-lab baseline lint-rules coverage \
-         coverage-gate coverage-record fuzz ci build-mcp temporal-gate
+         coverage-gate coverage-record fuzz ci build-mcp temporal-gate build-android check-cross
 
 all: build build-mcp
 
@@ -335,6 +344,23 @@ install-logrotate:
 install-config:
 	install -d $(DESTDIR)/etc/cau
 	install -m 0644 packaging/cau.conf $(DESTDIR)/etc/cau/cau.conf
+
+# Cross-build the Android per-device release bundle (arm64 or amd64).
+ANDROID_ARCH ?= arm64
+ANDROID_OUT  ?= dist/android-$(ANDROID_ARCH)
+build-android:
+	bash scripts/build-android.sh $(ANDROID_ARCH) $(ANDROID_OUT)
+
+# Type-check all non-cgo internal packages across Linux, Windows, macOS, and
+# Android (amd64 + arm64) so platform-specific regressions fail fast on any host.
+check-cross:
+	@set -eu; \
+	pkgs=$$(go list ./internal/... | grep -v -E 'internal/(mcp|eval|evasion|rulelint|coverage|honesty|intake|report|forward)'); \
+	for target in linux/amd64 linux/arm64 windows/amd64 windows/arm64 darwin/arm64 darwin/amd64 android/arm64 android/amd64; do \
+		os=$${target%/*}; arch=$${target#*/}; \
+		echo "== cross-check $$os/$$arch"; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build $(GOFLAGS) $$pkgs; \
+	done
 
 clean:
 	rm -rf $(BINARY) $(BINARY).exe $(EVAL_OUT) coverage.out

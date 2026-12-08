@@ -99,13 +99,29 @@ type Set struct {
 	// known and the expression always runs.
 	cond []rcond
 
+	// noSpan[i] is true when expression i uses text-start/end anchors (\A, \z,
+	// or non-multiline ^/$), so slicing the input would change its meaning.
+	noSpan []bool
+	// lead[i] and trail[i], when non-empty, name the needle ids that every
+	// match of expression i must begin or end at. They narrow regex execution
+	// to the line-aligned byte range where a match can actually occur.
+	lead  []rset
+	trail []rset
+
 	class   [256]uint8
 	classes int32
 	next    []int32   // premultiplied; negative means the state has outputs
 	out     [][]int32 // needle ids that end at this state
 
 	needles []needle // needle id -> literal and its bounds
-	bools   sync.Pool
+	bufs    sync.Pool
+}
+
+type hitBuf struct {
+	seen     []bool
+	minStart []int32
+	maxEnd   []int32
+	dirty    []int32
 }
 
 // rset is one needle-set at run time, by automaton id.
@@ -119,14 +135,15 @@ type rcond []rclause
 
 // Hits says which expressions may match one text.
 type Hits struct {
-	set  *Set
-	seen []bool // which needles the text holds, indexed as s.needles
+	set    *Set
+	buf    *hitBuf
+	folded bool
 }
 
 // May reports whether expression i can match the text. False is a proof that it
 // can't. True says nothing.
 func (h Hits) May(i int) bool {
-	if h.seen == nil || h.set.cond[i] == nil {
+	if h.buf == nil || h.set.cond[i] == nil {
 		return true // no expression known, or no condition known: it always runs
 	}
 	for _, c := range h.set.cond[i] {
@@ -140,10 +157,11 @@ func (h Hits) May(i int) bool {
 // holds reports whether every set of the clause has a needle the text holds. A
 // clause with no sets holds trivially: it was built with no constraint.
 func (h Hits) holds(c rclause) bool {
+	seen := h.buf.seen
 	for _, g := range c {
 		found := false
 		for _, id := range g {
-			if h.seen[id] {
+			if seen[id] {
 				found = true
 				break
 			}
@@ -157,7 +175,7 @@ func (h Hits) holds(c rclause) bool {
 
 // MayAll reports whether every expression in [from, from+n) can match.
 func (h Hits) MayAll(from, n int) bool {
-	if h.seen == nil {
+	if h.buf == nil {
 		return true
 	}
 	for i := from; i < from+n; i++ {
@@ -168,10 +186,79 @@ func (h Hits) MayAll(from, n int) bool {
 	return true
 }
 
+// Span returns a line-aligned byte range [lo, hi) of text guaranteed to contain
+// every match of expression i, or ok=false when the observed needle positions
+// prove no match is possible. When no narrowing is safe (or the text had
+// non-ASCII fold runes), it returns (0, len(text), true).
+func (h Hits) Span(i int, text string) (lo, hi int, ok bool) {
+	n := len(text)
+	if h.folded || h.buf == nil || i < 0 || i >= len(h.set.noSpan) || h.set.noSpan[i] {
+		return 0, n, true
+	}
+	lo, hi = 0, n
+	seen := h.buf.seen
+	if lead := h.set.lead[i]; len(lead) > 0 {
+		minS := n
+		found := false
+		for _, id := range lead {
+			if seen[id] {
+				if s := int(h.buf.minStart[id]); !found || s < minS {
+					minS = s
+					found = true
+				}
+			}
+		}
+		if !found {
+			return 0, 0, false
+		}
+		if minS > 0 {
+			lo = minS
+		}
+	}
+	if trail := h.set.trail[i]; len(trail) > 0 {
+		maxE := 0
+		found := false
+		for _, id := range trail {
+			if seen[id] {
+				if e := int(h.buf.maxEnd[id]); !found || e > maxE {
+					maxE = e
+					found = true
+				}
+			}
+		}
+		if !found {
+			return 0, 0, false
+		}
+		if maxE < n {
+			hi = maxE
+		}
+	}
+	if lo >= hi {
+		return 0, 0, false
+	}
+	// Align to full line boundaries so (?m)^, (?m)$ and \b behave identically
+	// on text[lo:hi] as on text.
+	if lo > 0 {
+		if prev := strings.LastIndexByte(text[:lo], '\n'); prev >= 0 {
+			lo = prev + 1
+		} else {
+			lo = 0
+		}
+	}
+	if hi < n {
+		if next := strings.IndexByte(text[hi:], '\n'); next >= 0 {
+			hi += next
+		} else {
+			hi = n
+		}
+	}
+	return lo, hi, true
+}
+
 // Release returns the Hits to the Set. It must not be used afterwards.
 func (h Hits) Release() {
-	if h.seen != nil {
-		h.set.bools.Put(&h.seen)
+	if h.buf != nil {
+		h.set.bufs.Put(h.buf)
 	}
 }
 
@@ -192,30 +279,60 @@ func New(exprs []string) *Set {
 		return id
 	}
 	s.cond = make([]rcond, len(exprs))
+	s.noSpan = make([]bool, len(exprs))
+	s.lead = make([]rset, len(exprs))
+	s.trail = make([]rset, len(exprs))
 	for i, expr := range exprs {
-		c := conditionOf(expr)
-		if c == nil {
+		re, err := syntax.Parse(expr, syntax.Perl)
+		if err != nil {
+			s.noSpan[i] = true
 			continue // no condition: the expression always runs
 		}
-		cs := make(rcond, 0, len(c))
-		for _, cl := range c {
-			rc := make(rclause, 0, len(cl))
-			for _, st := range cl {
-				ids := make(rset, 0, len(st))
-				for _, n := range st {
+		simp := re.Simplify()
+		c := clausesOf(simp)
+		if c != nil {
+			cs := make(rcond, 0, len(c))
+			for _, cl := range c {
+				rc := make(rclause, 0, len(cl))
+				for _, st := range cl {
+					ids := make(rset, 0, len(st))
+					for _, n := range st {
+						ids = append(ids, needleID(n))
+					}
+					rc = append(rc, ids)
+				}
+				cs = append(cs, rc)
+			}
+			s.cond[i] = cs
+		}
+		if hasTextAnchor(simp) {
+			s.noSpan[i] = true
+		} else {
+			if ls, ok := leadingNeedles(simp, false, false); ok && len(ls) > 0 {
+				ids := make(rset, 0, len(ls))
+				for _, n := range ls {
 					ids = append(ids, needleID(n))
 				}
-				rc = append(rc, ids)
+				s.lead[i] = ids
 			}
-			cs = append(cs, rc)
+			if ts, ok := trailingNeedles(simp, false, false); ok && len(ts) > 0 {
+				ids := make(rset, 0, len(ts))
+				for _, n := range ts {
+					ids = append(ids, needleID(n))
+				}
+				s.trail[i] = ids
+			}
 		}
-		s.cond[i] = cs
 	}
 	s.needles = lit
 	s.build()
-	s.bools.New = func() any {
-		b := make([]bool, len(lit))
-		return &b
+	s.bufs.New = func() any {
+		return &hitBuf{
+			seen:     make([]bool, len(lit)),
+			minStart: make([]int32, len(lit)),
+			maxEnd:   make([]int32, len(lit)),
+			dirty:    make([]int32, 0, 64),
+		}
 	}
 	return s
 }
@@ -226,6 +343,142 @@ func conditionOf(expr string) condition {
 		return nil
 	}
 	return clausesOf(re.Simplify())
+}
+
+func hasTextAnchor(re *syntax.Regexp) bool {
+	if re.Op == syntax.OpBeginText || re.Op == syntax.OpEndText {
+		return true
+	}
+	for _, sub := range re.Sub {
+		if hasTextAnchor(sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAllASCII(rs []rune) bool {
+	for _, r := range rs {
+		if r >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func exactEdgeNeedle(re *syntax.Regexp, left, right bool) (set, bool) {
+	if !isAllASCII(re.Rune) || len(re.Rune) < minNeedle {
+		return nil, false
+	}
+	n := needle{text: longestASCII(re.Rune)}
+	if left && decidableEdge(n.text[0]) {
+		n.leftBound = true
+	}
+	if right && decidableEdge(n.text[len(n.text)-1]) {
+		n.rightBound = true
+	}
+	return set{n}, true
+}
+
+func leadingNeedles(re *syntax.Regexp, left, right bool) (set, bool) {
+	switch re.Op {
+	case syntax.OpLiteral:
+		return exactEdgeNeedle(re, left, right)
+	case syntax.OpCapture:
+		return leadingNeedles(re.Sub[0], left, right)
+	case syntax.OpPlus:
+		return leadingNeedles(re.Sub[0], left, false)
+	case syntax.OpRepeat:
+		if re.Min >= 1 {
+			r := right && re.Max == 1
+			return leadingNeedles(re.Sub[0], left, r)
+		}
+		return nil, false
+	case syntax.OpConcat:
+		pieces := concatPieces(re)
+		if len(pieces) == 0 {
+			return nil, false
+		}
+		if left {
+			pieces[0].leftBound = true
+		}
+		if right {
+			pieces[len(pieces)-1].rightBound = true
+		}
+		for _, p := range pieces {
+			switch p.re.Op {
+			case syntax.OpBeginLine, syntax.OpWordBoundary, syntax.OpNoWordBoundary, syntax.OpEmptyMatch:
+				continue
+			}
+			return leadingNeedles(p.re, p.leftBound, p.rightBound)
+		}
+		return nil, false
+	case syntax.OpAlternate:
+		var out set
+		for _, sub := range re.Sub {
+			st, ok := leadingNeedles(sub, left, right)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, st...)
+			if len(out) > maxTerms {
+				return nil, false
+			}
+		}
+		return dedupe(out), len(out) > 0
+	}
+	return nil, false
+}
+
+func trailingNeedles(re *syntax.Regexp, left, right bool) (set, bool) {
+	switch re.Op {
+	case syntax.OpLiteral:
+		return exactEdgeNeedle(re, left, right)
+	case syntax.OpCapture:
+		return trailingNeedles(re.Sub[0], left, right)
+	case syntax.OpPlus:
+		return trailingNeedles(re.Sub[0], false, right)
+	case syntax.OpRepeat:
+		if re.Min >= 1 {
+			l := left && re.Max == 1
+			return trailingNeedles(re.Sub[0], l, right)
+		}
+		return nil, false
+	case syntax.OpConcat:
+		pieces := concatPieces(re)
+		if len(pieces) == 0 {
+			return nil, false
+		}
+		if left {
+			pieces[0].leftBound = true
+		}
+		if right {
+			pieces[len(pieces)-1].rightBound = true
+		}
+		for i := len(pieces) - 1; i >= 0; i-- {
+			p := pieces[i]
+			switch p.re.Op {
+			case syntax.OpEndLine, syntax.OpWordBoundary, syntax.OpNoWordBoundary, syntax.OpEmptyMatch:
+				continue
+			}
+			return trailingNeedles(p.re, p.leftBound, p.rightBound)
+		}
+		return nil, false
+	case syntax.OpAlternate:
+		var out set
+		for _, sub := range re.Sub {
+			st, ok := trailingNeedles(sub, left, right)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, st...)
+			if len(out) > maxTerms {
+				return nil, false
+			}
+		}
+		return dedupe(out), len(out) > 0
+	}
+	return nil, false
 }
 
 // piece is one part of a concatenation with what sits beside it. The bounds
@@ -353,19 +606,99 @@ func concatPieces(re *syntax.Regexp) []piece {
 		// of an alternation is the parser's factored prefix, not a part of its
 		// own: flushing first would leave the prefix as a one-rune literal,
 		// which is below minNeedle and contributes nothing.
-		if len(run) > 0 && sub.Op == syntax.OpAlternate {
-			if merged, ok := prependToBranches(run, sub, runLeft, runRight); ok {
+		if len(run) > 0 && !left && sub.Op == syntax.OpAlternate {
+			if merged, ok := prependToBranches(run, sub, runLeft, right); ok {
 				out = append(out, merged)
 				run = nil
 				runLeft, runRight = false, false
 				continue
 			}
 		}
+		// A tiny ASCII character class right after a short literal (such as
+		// `/[?*]{1,3}` or `-[ec]`) expands into a small alternation of 2-byte
+		// literals (`/?`, `/*` or `-e`, `-c`) that gates expressions which
+		// would otherwise have no condition at all.
+		if len(run) > 0 && !left {
+			if alt, exact, ok := smallCharClassAlt(sub); ok {
+				r := right && exact
+				if merged, ok := prependToBranches(run, alt, runLeft, r); ok {
+					out = append(out, merged)
+					run = nil
+					runLeft, runRight = false, false
+					continue
+				}
+			}
+		}
 		flush()
+		// Suffix folding: `(?:pcalua|...|at|sc)\.exe` or `(?:version|...)\.dll`
+		// otherwise requires the two-letter branch ("at") and ".exe" anywhere in
+		// the file; pushing the trailing literal into every branch requires the
+		// joined literal ("at.exe", "version.dll") instead.
+		if sub.Op == syntax.OpLiteral && !left && len(out) > 0 &&
+			out[len(out)-1].re.Op == syntax.OpAlternate && !out[len(out)-1].rightBound {
+			if merged, ok := appendToBranches(out[len(out)-1].re, sub.Rune, right); ok {
+				out[len(out)-1].re = merged
+				out[len(out)-1].rightBound = false
+				continue
+			}
+		}
 		out = append(out, piece{sub, left, right})
 	}
 	flush()
 	return out
+}
+
+const maxFoldBranches = 64
+
+// smallCharClassAlt converts an ASCII character class of at most 4 distinct
+// folded bytes (or a >=1 repetition of one) into an equivalent OpAlternate of
+// single-rune OpLiterals. exact is true only for a single character match.
+func smallCharClassAlt(re *syntax.Regexp) (alt *syntax.Regexp, exact bool, ok bool) {
+	exact = true
+	target := re
+	switch re.Op {
+	case syntax.OpCharClass:
+	case syntax.OpPlus:
+		exact = false
+		target = re.Sub[0]
+	case syntax.OpRepeat:
+		if re.Min < 1 {
+			return nil, false, false
+		}
+		exact = re.Min == 1 && re.Max == 1
+		target = re.Sub[0]
+	default:
+		return nil, false, false
+	}
+	if target.Op != syntax.OpCharClass || len(target.Rune) == 0 {
+		return nil, false, false
+	}
+	var seen [128]bool
+	var bytes []byte
+	for i := 0; i+1 < len(target.Rune); i += 2 {
+		lo, hi := target.Rune[i], target.Rune[i+1]
+		if lo < 0 || hi >= 0x80 || hi-lo > 8 {
+			return nil, false, false
+		}
+		for r := lo; r <= hi; r++ {
+			b := lowerASCII(byte(r))
+			if !seen[b] {
+				seen[b] = true
+				bytes = append(bytes, b)
+				if len(bytes) > 4 {
+					return nil, false, false
+				}
+			}
+		}
+	}
+	if len(bytes) == 0 {
+		return nil, false, false
+	}
+	subs := make([]*syntax.Regexp, len(bytes))
+	for i, b := range bytes {
+		subs[i] = &syntax.Regexp{Op: syntax.OpLiteral, Flags: target.Flags, Rune: []rune{rune(b)}}
+	}
+	return &syntax.Regexp{Op: syntax.OpAlternate, Flags: target.Flags, Sub: subs}, exact, true
 }
 
 // prependToBranches prefixes alt's branches with lit, or reports that a branch
@@ -374,6 +707,9 @@ func concatPieces(re *syntax.Regexp) []piece {
 // The bounds travel with the prefix because the bytes they constrain are now
 // inside the merged literal.
 func prependToBranches(lit []rune, alt *syntax.Regexp, left, right bool) (piece, bool) {
+	if len(alt.Sub) == 0 || len(alt.Sub) > maxFoldBranches {
+		return piece{}, false
+	}
 	wordBoundary := func() *syntax.Regexp { return &syntax.Regexp{Op: syntax.OpWordBoundary} }
 	branches := make([]*syntax.Regexp, 0, len(alt.Sub))
 	for _, b := range alt.Sub {
@@ -382,6 +718,15 @@ func prependToBranches(lit []rune, alt *syntax.Regexp, left, right bool) (piece,
 		switch {
 		case b.Op == syntax.OpLiteral:
 			lead = &syntax.Regexp{Op: syntax.OpLiteral, Flags: b.Flags, Rune: append(append([]rune{}, lit...), b.Rune...)}
+		case b.Op == syntax.OpEmptyMatch:
+			lead = &syntax.Regexp{Op: syntax.OpLiteral, Flags: b.Flags, Rune: append([]rune{}, lit...)}
+		case b.Op == syntax.OpAlternate:
+			nested, ok := prependToBranches(lit, b, left, right)
+			if !ok {
+				return piece{}, false
+			}
+			branches = append(branches, nested.re)
+			continue
 		case b.Op == syntax.OpConcat && len(b.Sub) > 0 && b.Sub[0].Op == syntax.OpLiteral:
 			first := b.Sub[0]
 			lead = &syntax.Regexp{Op: syntax.OpLiteral, Flags: first.Flags, Rune: append(append([]rune{}, lit...), first.Rune...)}
@@ -396,13 +741,69 @@ func prependToBranches(lit []rune, alt *syntax.Regexp, left, right bool) (piece,
 			subs = append(subs, wordBoundary())
 		}
 		subs = append(subs, lead)
-		if right {
+		if right && len(rest) == 0 {
 			subs = append(subs, wordBoundary())
 		}
 		subs = append(subs, rest...)
 		branches = append(branches, &syntax.Regexp{Op: syntax.OpConcat, Flags: b.Flags, Sub: subs})
 	}
 	return piece{&syntax.Regexp{Op: syntax.OpAlternate, Flags: alt.Flags, Sub: branches}, false, false}, true
+}
+
+// appendToBranches appends lit to the end of every branch of alt when every
+// branch ends with a literal (or a nested alternation of literals).
+func appendToBranches(alt *syntax.Regexp, lit []rune, right bool) (*syntax.Regexp, bool) {
+	if len(alt.Sub) == 0 || len(alt.Sub) > maxFoldBranches {
+		return nil, false
+	}
+	branches := make([]*syntax.Regexp, 0, len(alt.Sub))
+	for _, b := range alt.Sub {
+		merged, ok := appendToNode(b, lit, right)
+		if !ok {
+			return nil, false
+		}
+		branches = append(branches, merged)
+	}
+	return &syntax.Regexp{Op: syntax.OpAlternate, Flags: alt.Flags, Sub: branches}, true
+}
+
+func appendToNode(b *syntax.Regexp, lit []rune, right bool) (*syntax.Regexp, bool) {
+	wordBoundary := func() *syntax.Regexp { return &syntax.Regexp{Op: syntax.OpWordBoundary} }
+	wrapRight := func(n *syntax.Regexp) *syntax.Regexp {
+		if !right {
+			return n
+		}
+		return &syntax.Regexp{Op: syntax.OpConcat, Flags: n.Flags, Sub: []*syntax.Regexp{n, wordBoundary()}}
+	}
+	switch b.Op {
+	case syntax.OpLiteral:
+		joined := &syntax.Regexp{Op: syntax.OpLiteral, Flags: b.Flags, Rune: append(append([]rune{}, b.Rune...), lit...)}
+		return wrapRight(joined), true
+	case syntax.OpEmptyMatch:
+		joined := &syntax.Regexp{Op: syntax.OpLiteral, Flags: b.Flags, Rune: append([]rune{}, lit...)}
+		return wrapRight(joined), true
+	case syntax.OpCapture:
+		return appendToNode(b.Sub[0], lit, right)
+	case syntax.OpAlternate:
+		return appendToBranches(b, lit, right)
+	case syntax.OpConcat:
+		if len(b.Sub) == 0 {
+			return nil, false
+		}
+		last := b.Sub[len(b.Sub)-1]
+		if last.Op == syntax.OpWordBoundary {
+			return nil, false
+		}
+		mergedLast, ok := appendToNode(last, lit, right)
+		if !ok {
+			return nil, false
+		}
+		subs := make([]*syntax.Regexp, len(b.Sub))
+		copy(subs, b.Sub[:len(b.Sub)-1])
+		subs[len(subs)-1] = mergedLast
+		return &syntax.Regexp{Op: syntax.OpConcat, Flags: b.Flags, Sub: subs}, true
+	}
+	return nil, false
 }
 
 // conditionsOf is the condition of a bare literal, bounds aside.
@@ -601,7 +1002,7 @@ func (s *Set) build() {
 
 	// One flat table, with each entry a row offset, negated when that state has
 	// outputs. State 0 has none, so an offset of 0 is never negative.
-	s.next = make([]int32, int32(len(trie))*s.classes)
+	s.next = make([]int32, len(trie)*int(s.classes)) // audit:ok trie size is bounded by compiled rule literals
 	s.out = outs
 	for st, row := range trie {
 		for c, t := range row {
@@ -657,37 +1058,43 @@ func fold(text string) string {
 	return text
 }
 
+func (s *Set) getBuf() *hitBuf {
+	buf := s.bufs.Get().(*hitBuf)
+	for _, id := range buf.dirty {
+		buf.seen[id] = false
+	}
+	buf.dirty = buf.dirty[:0]
+	return buf
+}
+
 // Scan finds which expressions may match text.
 func (s *Set) Scan(text string) Hits {
-	p := s.bools.Get().(*[]bool)
-	seen := *p
-	clear(seen)
+	buf := s.getBuf()
 	// fold only ever compresses — two runes' bytes become one — so a length
 	// change is exactly "the text was folded", and the word bounds are not
 	// decided on it.
 	before := len(text)
 	text = fold(text)
-	s.walk(text, seen, len(text) != before)
-	return Hits{set: s, seen: seen}
+	folded := len(text) != before
+	s.walk(text, buf, folded)
+	return Hits{set: s, buf: buf, folded: folded}
 }
 
 // ScanBytes is Scan over the bytes of a text. A detector holds a file as bytes
 // and runs one filter pass per file, and converting a multi-megabyte head to a
 // string for the automaton to read would allocate a copy of it every time.
 func (s *Set) ScanBytes(b []byte) Hits {
-	p := s.bools.Get().(*[]bool)
-	seen := *p
-	clear(seen)
+	buf := s.getBuf()
 	if !bytes.ContainsRune(b, firstRune(longS)) && !bytes.ContainsRune(b, firstRune(kelvin)) {
-		s.walkBytes(b, seen, false)
-		return Hits{set: s, seen: seen}
+		s.walkBytes(b, buf, false)
+		return Hits{set: s, buf: buf, folded: false}
 	}
 	// The two runes that fold to ASCII but do not lowercase to it. Almost no
 	// text holds either, so this is two fast searches and a return. The folded
 	// text's byte positions no longer match the caller's, so the word bounds
 	// are not decided on it.
-	s.walkBytes(foldByteFolds(b), seen, true)
-	return Hits{set: s, seen: seen}
+	s.walkBytes(foldByteFolds(b), buf, true)
+	return Hits{set: s, buf: buf, folded: true}
 }
 
 // longS and kelvin are the two runes that fold to ASCII but do not lowercase to
@@ -706,11 +1113,15 @@ const (
 // already been replaced, so the byte positions no longer match the text the
 // caller's regexp would see: a `\b` beside one of them cannot be decided here,
 // and the needle is accepted unbounded rather than wrongly refused.
-func (s *Set) walk(text string, seen []bool, folded bool) {
+func (s *Set) walk(text string, buf *hitBuf, folded bool) {
 	var (
-		next  = s.next
-		class = &s.class
-		state int32
+		next     = s.next
+		class    = &s.class
+		seen     = buf.seen
+		minStart = buf.minStart
+		maxEnd   = buf.maxEnd
+		needles  = s.needles
+		state    int32
 	)
 	for i := 0; i < len(text); i++ {
 		state = next[state+int32(class[text[i]])]
@@ -718,7 +1129,13 @@ func (s *Set) walk(text string, seen []bool, folded bool) {
 			state = -state
 			for _, id := range s.out[state/s.classes] {
 				if s.occursStr(text, id, i, folded) {
-					seen[id] = true
+					end := int32(i + 1)
+					if !seen[id] {
+						seen[id] = true
+						buf.dirty = append(buf.dirty, id)
+						minStart[id] = int32(i - len(needles[id].text) + 1)
+					}
+					maxEnd[id] = end
 				}
 			}
 		}
@@ -745,11 +1162,15 @@ func (s *Set) occursStr(text string, id int32, end int, folded bool) bool {
 }
 
 // walkBytes is walk over bytes.
-func (s *Set) walkBytes(text []byte, seen []bool, folded bool) {
+func (s *Set) walkBytes(text []byte, buf *hitBuf, folded bool) {
 	var (
-		next  = s.next
-		class = &s.class
-		state int32
+		next     = s.next
+		class    = &s.class
+		seen     = buf.seen
+		minStart = buf.minStart
+		maxEnd   = buf.maxEnd
+		needles  = s.needles
+		state    int32
 	)
 	for i := 0; i < len(text); i++ {
 		state = next[state+int32(class[text[i]])]
@@ -757,7 +1178,13 @@ func (s *Set) walkBytes(text []byte, seen []bool, folded bool) {
 			state = -state
 			for _, id := range s.out[state/s.classes] {
 				if s.occursBytes(text, id, i, folded) {
-					seen[id] = true
+					end := int32(i + 1)
+					if !seen[id] {
+						seen[id] = true
+						buf.dirty = append(buf.dirty, id)
+						minStart[id] = int32(i - len(needles[id].text) + 1)
+					}
+					maxEnd[id] = end
 				}
 			}
 		}

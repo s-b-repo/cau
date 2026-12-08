@@ -118,6 +118,14 @@ var saasChannelVectors = []vector{
 	// ── AI / LLM APIs used for C2 (prompt-as-channel) ──
 	v(classC2Service, "openai", `\bapi\.openai\.com/v\d+/(?:chat/completions|completions|files|assistants|threads|responses)\b`),
 	v(classC2Service, "anthropic", `\bapi\.anthropic\.com/v\d+/(?:messages|complete|batches)\b`),
+	v(classC2Service, "generativelanguage", `\bgenerativelanguage\.googleapis\.com/v\d+(?:beta)?/models/`),
+	v(classC2Service, "groq", `\bapi\.groq\.com/openai/v\d+/(?:chat/completions|completions)\b`),
+	v(classC2Service, "openrouter", `\bopenrouter\.ai/api/v\d+/(?:chat/completions|completions)\b`),
+	v(classC2Service, "deepseek", `\bapi\.deepseek\.com/(?:v\d+/)?(?:chat/completions|completions)\b`),
+	v(classC2Service, "mistral", `\bapi\.mistral\.ai/v\d+/(?:chat/completions|agents/completions)\b`),
+	v(classC2Service, "api.x.ai", `\bapi\.x\.ai/v\d+/(?:chat/completions|completions)\b`),
+	v(classC2Service, "together.xyz", `\bapi\.together\.xyz/v\d+/(?:chat/completions|completions)\b`),
+	v(classC2Service, "fireworks.ai", `\bapi\.fireworks\.ai/inference/v\d+/(?:chat/completions|completions)\b`),
 
 	// ── Blockchain RPC (LOLC2: smart-contract C2) ──
 	// Blockchain RPC endpoints used by smart-contract C2. Two hints cover the
@@ -170,6 +178,32 @@ var saasChannelVectors = []vector{
 	v(classC2Service, "ssh-j", `\bssh-j\.com\b`),
 	v(classC2Service, "bore.", `\bbore\.(?:digital|pub)\b`),
 	v(classC2Service, "localto.net", `\blocalto\.net\b|\blocaltonet\.com\b`),
+	v(classC2Service, "trycloudflare", `\.trycloudflare\.com\b`),
+	v(classC2Service, "devtunnels", `\.devtunnels\.ms\b`),
+	v(classC2Service, "vscode.dev/tunnel", `\bvscode\.dev/tunnel/`),
+	v(classC2Service, "serveo", `\.serveo\.net\b|\bserveo\.net\b`),
+	v(classC2Service, "localhost.run", `\.localhost\.run\b|\blocalhost\.run\b`),
+	v(classC2Service, "pinggy", `\.pinggy\.(?:io|link)\b`),
+	v(classC2Service, "loca.lt", `\.loca\.lt\b`),
+	v(classC2Service, "localtunnel.me", `\.localtunnel\.me\b`),
+	v(classC2Service, "playit.gg", `\.playit\.gg\b`),
+	v(classC2Service, "zrok", `\.share\.zrok\.io\b`),
+	v(classC2Service, "ngrok-free.dev", `\.ngrok-free\.dev\b`),
+	v(classC2Service, "webhook.site", `\bwebhook\.site/[0-9a-f-]{8,}\b`),
+	v(classC2Service, "pipedream", `\.m\.pipedream\.net\b`),
+	v(classC2Service, "interact.sh", `\b[\w.-]+\.interact\.sh\b`),
+	v(classC2Service, ".oast.", `\b[\w.-]+\.oast\.(?:pro|live|site|online|fun|me)\b`),
+	v(classC2Service, "burpcollaborator", `\.burpcollaborator\.net\b`),
+	v(classC2Service, "canarytokens", `\bcanarytokens\.(?:com|org)/`),
+	v(classC2Service, "transfer.sh", `\btransfer\.sh/[\w./-]+`),
+	v(classC2Service, "0x0.st", `\b0x0\.st/[\w.-]+`),
+	v(classC2Service, "temp.sh", `\btemp\.sh/[\w./-]+`),
+	v(classC2Service, "catbox.moe", `\bfiles\.catbox\.moe/[\w.-]+`),
+	v(classC2Service, "gofile.io", `\b(?:api\.)?gofile\.io/(?:d/|uploadFile|contents/)`),
+	v(classC2Service, "pixeldrain", `\bpixeldrain\.com/(?:u|api/file)/[\w-]+`),
+	v(classC2Service, "paste.rs", `\bpaste\.rs/[\w.-]+`),
+	v(classC2Service, "termbin", `\btermbin\.com\b`),
+	v(classC2Service, "rentry.co", `\brentry\.co/[\w-]+/raw\b`),
 }
 
 // saasAPIVectors: specific abusable API-path shapes from LOLC2's catalogue

@@ -202,7 +202,7 @@ func (s *sysfs) attr(rel string) Field {
 	}
 	buf := make([]byte, maxAttrBytes+1)
 	n, err := io.ReadFull(in, buf)
-	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return failed(err)
 	}
 	if n > maxAttrBytes {
@@ -233,7 +233,7 @@ func (s *sysfs) list(rel string, max int) (names []string, truncated bool, err e
 	}
 	defer dir.Close()
 	entries, err := dir.ReadDir(max + 1)
-	if err != nil && err != io.EOF {
+	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, false, err
 	}
 	if len(entries) > max {

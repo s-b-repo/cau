@@ -27,6 +27,22 @@ import (
 
 const defaultIncidentLog = "/var/log/cau/defend.jsonl"
 
+func defaultIncidentLogForOS(goos string) string {
+	switch goos {
+	case "windows":
+		if pf := os.Getenv("ProgramFiles"); pf != "" {
+			return pf + `\CAU\Logs\incidents.jsonl`
+		}
+		return `C:\Program Files\CAU\Logs\incidents.jsonl`
+	case "darwin":
+		return "/var/log/cau/incidents.jsonl"
+	case "android":
+		return "/data/local/tmp/cau/incidents.jsonl"
+	default:
+		return defaultIncidentLog
+	}
+}
+
 const (
 	notifyMaxLine    = 1 << 20 // an incident line longer than this is not one cau defend writes
 	notifySeenCap    = 4096
@@ -41,14 +57,15 @@ func cmdNotify(args []string, stdout, stderr io.Writer) int {
 	fs.Usage = func() {
 		fmt.Fprint(stderr, `Usage: cau notify [flags]
 
-Show cau defend incidents as desktop notifications through the freedesktop
-notification service (KDE Plasma, GNOME and other desktops). Run it in the
-desktop session as the user who should see them: it reads the incident log and
-changes nothing. Alert text is shown as text: markup is escaped and the
-invisible characters used to disguise file names are made visible.
+Show cau defend incidents as native OS notifications: freedesktop D-Bus on
+Linux (KDE Plasma, GNOME), Windows Toast notifications on Windows, Notification
+Center on macOS, and cmd notification / Termux:API on Android. Run it in the
+user session: it reads the incident log and changes nothing. Alert text is
+shown as text: markup is escaped and the invisible characters used to disguise
+file names are made visible.
 
 Flags:
-  --log <path>           incident log to follow (default `+defaultIncidentLog+`)
+  --log <path>           incident log to follow (default `+defaultIncidentLogForOS(runtime.GOOS)+`)
   --from-start           also show incidents already in the log
   --min-score <n>        ignore incidents scoring below n (default 0)
   --max-per-minute <n>   notifications per minute before the rest are counted
@@ -56,12 +73,12 @@ Flags:
   --once                 show what the log holds now and exit
   --dry-run              print the notifications instead of sending them
 
-Reading the default log needs membership of the cau-alerts group, which
-`+"`make install-kde`"+` sets up. Exit codes: 0 stopped cleanly, 2 the log or the
-session bus could not be used, 3 output error, 4 usage.
+On Linux, reading the default log needs membership of the cau-alerts group,
+which `+"`make install-kde`"+` sets up. Exit codes: 0 stopped cleanly, 2 the
+log or notification service could not be used, 3 output error, 4 usage.
 `)
 	}
-	logPath := fs.String("log", defaultIncidentLog, "incident log to follow")
+	logPath := fs.String("log", defaultIncidentLogForOS(runtime.GOOS), "incident log to follow")
 	fromStart := fs.Bool("from-start", false, "also show incidents already in the log")
 	minScore := fs.Int("min-score", 0, "ignore incidents scoring below this")
 	perMinute := fs.Int("max-per-minute", 6, "notifications per minute before the rest are summarised")
@@ -90,15 +107,12 @@ session bus could not be used, 3 output error, 4 usage.
 			return 1, err
 		}
 	} else {
-		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" || runtime.GOOS == "android" {
-			return fail(stderr, report.ExitScanFailed, "desktop notifications need a freedesktop notification service, which %s does not provide", runtime.GOOS)
-		}
-		bus, err := newBusSender()
+		sender, err := newPlatformNotifier()
 		if err != nil {
 			return fail(stderr, report.ExitScanFailed, "%v", err)
 		}
-		defer bus.close()
-		n.send, n.markup = bus.notify, bus.markup
+		defer sender.close()
+		n.send, n.markup = sender.notify, sender.markupSupport()
 	}
 	f := &follower{path: *logPath, fromStart: *fromStart}
 	if *once {
@@ -221,13 +235,11 @@ type notifier struct {
 	lastWarn   time.Time
 }
 
-type notifyRecord struct {
-	Incident *correlate.Incident `json:"incident"`
-	Actions  []string            `json:"actions"`
-}
-
 func (n *notifier) line(b []byte) {
-	var rec notifyRecord
+	var rec struct {
+		Incident *correlate.Incident `json:"incident"`
+		Actions  []string            `json:"actions"`
+	}
 	if json.Unmarshal(b, &rec) != nil || rec.Incident == nil || rec.Incident.ID == "" {
 		return
 	}

@@ -110,6 +110,14 @@ type Incident struct {
 	Signals []Signal `json:"signals"`
 }
 
+// IncidentRecord is the canonical JSONL envelope emitted by cau defend and
+// consumed by cau notify and cross-host ingest.
+type IncidentRecord struct {
+	Time     string   `json:"time,omitempty"`
+	Incident Incident `json:"incident"`
+	Actions  []string `json:"actions,omitempty"`
+}
+
 // systemPrefixes hold programs the host itself runs. They never link signals:
 // every shell on the machine has /usr/bin/bash as its executable, so joining on
 // it would merge every unrelated incident into one.

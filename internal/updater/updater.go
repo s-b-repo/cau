@@ -165,7 +165,7 @@ func checkManifest(b Bundle, engineVersion string) (Verified, error) {
 // with no date cannot replace a dated one, or dropping the field would be the way
 // around this. A record that cannot be read fails closed.
 func CheckRollback(dbPath string, m Manifest) error {
-	raw, err := os.ReadFile(dbPath + StateSuffix)
+	raw, err := safefs.ReadFile(dbPath+StateSuffix, 4<<20)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -201,7 +201,7 @@ func Apply(dbPath string, v Verified, allowDowngrade bool) (rollback string, err
 			return "", err
 		}
 	}
-	if existing, rerr := os.ReadFile(dbPath); rerr == nil {
+	if existing, rerr := safefs.ReadFile(dbPath, 256<<20); rerr == nil {
 		rollback = dbPath + ".bak"
 		if werr := writeFileAtomic(rollback, existing, 0o644); werr != nil {
 			return "", fmt.Errorf("updater: write rollback copy: %w", werr)

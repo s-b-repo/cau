@@ -34,6 +34,11 @@
             <File Source="$(var.Payload)/signatures/fuzzy.txt" />
           </Component>
         </Directory>
+        <Directory Id="Completions" Name="completions">
+          <Component Id="PowerShellCompletion" Guid="*">
+            <File Source="$(var.Payload)/completions/cau.ps1" />
+          </Component>
+        </Directory>
         <Directory Id="ServiceLogs" Name="Logs">
           <Component Id="LogDirectory" Guid="D4CD6A9D-FA48-45FC-BEDC-81A1258787FC">
             <CreateFolder />
@@ -48,6 +53,7 @@
       <ComponentRef Id="RulesFile" />
       <ComponentRef Id="HashesFile" />
       <ComponentRef Id="FuzzyFile" />
+      <ComponentRef Id="PowerShellCompletion" />
       <ComponentRef Id="LogDirectory" />
     </Feature>
   </Package>

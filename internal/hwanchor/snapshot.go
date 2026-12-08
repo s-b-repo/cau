@@ -237,6 +237,11 @@ func Capture(opts Options) (*Snapshot, error) {
 	if root == "" {
 		root = DefaultSysfs
 	}
+	if root == DefaultSysfs {
+		if snap, handled, err := captureNative(opts); handled {
+			return snap, err
+		}
+	}
 	s, err := openSysfs(root)
 	if err != nil {
 		return nil, err

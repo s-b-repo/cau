@@ -87,7 +87,7 @@ func (q *fileQueue) push(p string) bool {
 func (q *fileQueue) addLive(p string) {
 	q.queued[p] = true
 	q.live = append(q.live, p)
-	q.work.Broadcast()
+	q.work.Signal()
 }
 
 // pushBacklog adds a path a sweep found, waiting for room: only a sweep calls it,
@@ -113,6 +113,8 @@ func (q *fileQueue) pushBacklog(p string) bool {
 	}
 	q.queued[p] = false
 	q.backlog = append(q.backlog, p)
+	// Broadcast (not Signal): liveOnly workers share q.work and skip backlog,
+	// so Signal could wake a liveOnly worker and leave backlog consumers asleep.
 	q.work.Broadcast()
 	return true
 }
@@ -128,15 +130,23 @@ func (q *fileQueue) pop(liveOnly bool) (path string, ok bool) {
 		}
 		for len(q.live) > 0 {
 			p := q.live[0]
+			q.live[0] = ""
 			q.live = q.live[1:]
+			if len(q.live) == 0 {
+				q.live = q.live[:0]
+			}
 			if q.take(p) {
 				return p, true
 			}
 		}
 		for !liveOnly && len(q.backlog) > 0 {
 			p := q.backlog[0]
+			q.backlog[0] = ""
 			q.backlog = q.backlog[1:]
-			q.room.Broadcast()
+			if len(q.backlog) == 0 {
+				q.backlog = q.backlog[:0]
+			}
+			q.room.Signal()
 			if q.take(p) {
 				return p, true
 			}

@@ -174,6 +174,42 @@ func ScanFile(path string, opts Options) *Result {
 // Scan examines an in-memory buffer. It never panics on hostile input.
 func Scan(data []byte, opts Options) *Result {
 	r := &Result{Size: len(data), Threshold: opts.Threshold}
+	if len(data) == 0 {
+		r.Skipped = "not a text artifact: empty file"
+		return r
+	}
+	// Pure-ASCII fast path: if there is no UTF-16 BOM and every byte is < 0x80,
+	// the buffer is valid UTF-8 and contains no invisible Unicode codepoints.
+	if !(len(data) >= 2 && ((data[0] == 0xFF && data[1] == 0xFE) || (data[0] == 0xFE && data[1] == 0xFF))) {
+		controls := 0
+		lines := 1
+		hasHigh := false
+		for _, b := range data {
+			if b >= 0x80 {
+				hasHigh = true
+				break
+			}
+			switch {
+			case b == 0:
+				r.Skipped = "not a text artifact: contains NUL bytes"
+				return r
+			case b == '\n':
+				lines++
+			case b < 0x20 && b != '\t' && b != '\r' && b != '\f' && b != '\v' && b != 0x1B, b == 0x7F:
+				controls++
+			}
+		}
+		if !hasHigh {
+			if float64(controls) > maxControlShare*float64(len(data)) {
+				r.Skipped = fmt.Sprintf("not a text artifact: %d control bytes in %d (binary content)", controls, len(data))
+				return r
+			}
+			r.IsText = true
+			r.Encoding = "utf-8"
+			r.Lines = lines
+			return r
+		}
+	}
 	it, enc, why := decoder(data)
 	if it == nil {
 		r.Skipped = "not a text artifact: " + why
@@ -236,12 +272,10 @@ func utf16Iterator(data []byte, order binary.ByteOrder, name string) (iterator, 
 	if len(data)%2 != 0 {
 		return nil, "", name + " with an odd byte count"
 	}
-	units := make([]uint16, 0, len(data)/2)
-	for i := 0; i+1 < len(data); i += 2 {
-		units = append(units, order.Uint16(data[i:]))
-	}
+	numUnits := len(data) / 2
 	controls := 0
-	for _, u := range units[1:] { // skip the BOM
+	for off := 2; off+1 < len(data); off += 2 { // skip the BOM
+		u := order.Uint16(data[off:])
 		switch {
 		case u == 0:
 			return nil, "", name + " contains NUL code units"
@@ -249,28 +283,29 @@ func utf16Iterator(data []byte, order binary.ByteOrder, name string) (iterator, 
 			controls++
 		}
 	}
-	if float64(controls) > maxControlShare*float64(len(units)) {
-		return nil, "", fmt.Sprintf("%d control code units in %d (binary content)", controls, len(units))
+	if float64(controls) > maxControlShare*float64(numUnits) {
+		return nil, "", fmt.Sprintf("%d control code units in %d (binary content)", controls, numUnits)
 	}
-	i := 0 // unit index; the BOM itself is reported as U+FEFF at offset 0
+	off := 0 // byte offset; the BOM itself is reported as U+FEFF at offset 0
 	return func() (rune, int, int, bool) {
-		if i >= len(units) {
+		if off+1 >= len(data) {
 			return 0, 0, 0, false
 		}
-		u := units[i]
-		off := i * 2
+		u := order.Uint16(data[off:])
+		cur := off
 		if utf16.IsSurrogate(rune(u)) {
-			if i+1 < len(units) {
-				if r := utf16.DecodeRune(rune(u), rune(units[i+1])); r != utf8.RuneError {
-					i += 2
-					return r, off, 4, true
+			if off+3 < len(data) {
+				u2 := order.Uint16(data[off+2:])
+				if r := utf16.DecodeRune(rune(u), rune(u2)); r != utf8.RuneError {
+					off += 4
+					return r, cur, 4, true
 				}
 			}
-			i++
-			return utf8.RuneError, off, 2, true
+			off += 2
+			return utf8.RuneError, cur, 2, true
 		}
-		i++
-		return rune(u), off, 2, true
+		off += 2
+		return rune(u), cur, 2, true
 	}, name, ""
 }
 
@@ -410,13 +445,11 @@ func (s *state) classifyOccurrence(p *pending, nextBase rune) bool {
 	if cp == nil {
 		cp = &Codepoint{Rune: p.r, Code: fmt.Sprintf("U+%04X", p.r), Name: p.k.name, Class: p.k.class, FirstOffset: p.off, FirstLine: p.line}
 		s.byRune[p.r] = cp
-		s.r.Codepoints = append(s.r.Codepoints, *cp)
 	}
 	cp.Count++
 
 	if p.k.class == ClassInfo {
 		s.r.Info++
-		s.sync(cp)
 		return false
 	}
 	if why := excuse(p, nextBase); why != "" {
@@ -426,7 +459,6 @@ func (s *state) classifyOccurrence(p *pending, nextBase rune) bool {
 		}
 		cp.Excuses[why]++
 		s.r.Benign++
-		s.sync(cp)
 		return false
 	}
 	// Scored.
@@ -437,7 +469,6 @@ func (s *state) classifyOccurrence(p *pending, nextBase rune) bool {
 	if isASCIIText(p.prevBase) && (isASCIIText(nextBase) || nextBase == -1) && p.prevBase != -1 {
 		s.r.ASCIICarrier++
 	}
-	s.sync(cp)
 	return len(cp.Examples) < maxExamples
 }
 
@@ -472,15 +503,6 @@ func excuse(p *pending, next rune) string {
 	return ""
 }
 
-func (s *state) sync(cp *Codepoint) {
-	for i := range s.r.Codepoints {
-		if s.r.Codepoints[i].Rune == cp.Rune {
-			s.r.Codepoints[i] = *cp
-			return
-		}
-	}
-}
-
 func (s *state) emitExample(p *pending) {
 	cp := s.byRune[p.r]
 	if cp == nil || len(cp.Examples) >= maxExamples {
@@ -512,12 +534,17 @@ func (s *state) emitExample(p *pending) {
 		render(r)
 	}
 	cp.Examples = append(cp.Examples, fmt.Sprintf("line %d: %s", p.line, b.String()))
-	s.sync(cp)
 }
 
 // finish derives the findings and the score.
 func (s *state) finish() {
 	r := s.r
+	if len(s.byRune) > 0 {
+		r.Codepoints = make([]Codepoint, 0, len(s.byRune))
+		for _, cp := range s.byRune {
+			r.Codepoints = append(r.Codepoints, *cp)
+		}
+	}
 	sort.Slice(r.Codepoints, func(i, j int) bool {
 		a, b := r.Codepoints[i], r.Codepoints[j]
 		if (a.Count - a.Benign) != (b.Count - b.Benign) {

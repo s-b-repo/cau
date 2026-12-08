@@ -14,7 +14,7 @@ _cau() {
     local -a top
     top=(
         scan hash cluster add-hash add-fuzzy eval heldout rules coverage honesty
-        quarantine canary peel evasion model firmware boot-scan hwid ps net persist defend installed inventory patches posture notify capabilities feed intake update
+        quarantine canary peel evasion model firmware boot-scan hwid ps net persist defend installed inventory patches posture notify pq-icmp capabilities feed intake update
         selftest verify-self bundle version help
     )
 
@@ -78,6 +78,9 @@ _cau() {
                     ;;
                 bundle)
                     sub=(update checksums sbom keygen)
+                    ;;
+                pq-icmp)
+                    sub=(keygen acl dashboard send fetch command tunnel deploy help)
                     ;;
                 *)
                     _files

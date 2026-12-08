@@ -185,25 +185,23 @@ func run(args []string, stdin *os.File, stdout, stderr *os.File) int {
 		}
 	}
 
-	engine := &scanner.Engine{
-		DB:         sigDB,
-		Yara:       ys,
-		Heuristics: !*noHeur,
-		Static:     !*noStatic,
-		FuzzyDB:    fuzzy,
-		Stego:      !*noStego,
-		EncChain:   !*noEncChain,
-		LNK:        !*noLNK,
-		OLE:        !*noOLE,
-		PDF:        !*noPDF,
-		ISO:        !*noISO,
-		LinuxPkg:   !*noPkg,
-		Peel:       !*noPeel,
-		Archive:    true,
-		CHM:        true,
-		Tradecraft: !*noTradecraft,
-		NoFusion:   *noFusion,
-	}
+	engine := scanner.NewDefaultEngine()
+	engine.DB = sigDB
+	engine.Yara = ys
+	engine.Heuristics = !*noHeur
+	engine.Static = !*noStatic
+	engine.FuzzyDB = fuzzy
+	engine.Stego = !*noStego
+	engine.EncChain = !*noEncChain
+	engine.LNK = !*noLNK
+	engine.OLE = !*noOLE
+	engine.PDF = !*noPDF
+	engine.ISO = !*noISO
+	engine.LinuxPkg = !*noPkg
+	engine.Peel = !*noPeel
+	engine.PeelIndicators = !*noPeel
+	engine.Tradecraft = !*noTradecraft
+	engine.NoFusion = *noFusion
 
 	// ── sandbox ──
 	sandbox, warnings, err := mcp.NewSandbox(mcp.SandboxConfig{

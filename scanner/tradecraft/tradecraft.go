@@ -230,10 +230,15 @@ func decodeUTF16(b []byte, little bool) string {
 var unescaper = strings.NewReplacer(`\(`, `(`, `\)`, `)`, `\'`, `'`)
 
 func unescape(s string) string {
-	if !strings.Contains(s, `\`) {
-		return s
+	for i := 0; i+1 < len(s); i++ {
+		if s[i] == '\\' {
+			switch s[i+1] {
+			case '(', ')', '\'':
+				return unescaper.Replace(s)
+			}
+		}
 	}
-	return unescaper.Replace(s)
+	return s
 }
 
 func trunc(s string, n int) string {

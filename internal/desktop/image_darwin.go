@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"syscall"
 	"unsafe"
 )
 
@@ -84,6 +85,42 @@ func TerminateMacProcess(pid int, created uint64, executable string) error {
 	}
 	if status := C.task_terminate(task); status != 0 {
 		return fmt.Errorf("macOS could not terminate the task: Mach status %d", int(status))
+	}
+	return nil
+}
+
+// SuspendMacProcess freezes a verified macOS process with its memory and
+// sockets intact for forensics. It prefers holding a Mach task control right
+// (task_suspend, immune to PID reuse) and falls back to SIGSTOP after
+// re-verifying the process creation time and executable path when macOS does
+// not grant task_for_pid.
+func SuspendMacProcess(pid int, created uint64, executable string) error {
+	if pid <= 4 || pid > 1<<31-1 || created == 0 || !filepath.IsAbs(executable) {
+		return errors.New("process identity or image was unavailable during collection")
+	}
+	if processImage(pid) != executable || processCreation(pid) != created {
+		return errors.New("process creation time or image changed since collection")
+	}
+	var task C.mach_port_t
+	if status := C.cau_open_process_task(C.int(pid), &task); status == 0 {
+		defer C.cau_close_process_task(task)
+		var heldPID C.int
+		if status := C.pid_for_task(task, &heldPID); status != 0 || int(heldPID) != pid {
+			return errors.New("the task handle and requested process do not match")
+		}
+		if processImage(pid) != executable || processCreation(pid) != created {
+			return errors.New("process creation time or image changed since collection")
+		}
+		if status := C.task_suspend(task); status != 0 {
+			return fmt.Errorf("macOS could not suspend the task: Mach status %d", int(status))
+		}
+		return nil
+	}
+	if processImage(pid) != executable || processCreation(pid) != created {
+		return errors.New("process creation time or image changed since collection")
+	}
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		return fmt.Errorf("macOS could not SIGSTOP pid %d: %w", pid, err)
 	}
 	return nil
 }

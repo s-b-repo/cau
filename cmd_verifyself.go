@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"github.com/s-b-repo/cau/internal/intake"
 	"github.com/s-b-repo/cau/internal/release"
 	"github.com/s-b-repo/cau/internal/report"
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 func verifySelfUsage(w io.Writer) {
@@ -110,10 +110,10 @@ func cmdVerifySelf(args []string, stdout, stderr io.Writer) int {
 // loadChecksums reads SHA256SUMS + .sig from a directory or an explicit URL.
 func loadChecksums(from, url string, stderr io.Writer) (sums, sig []byte, err error) {
 	if from != "" {
-		if sums, err = os.ReadFile(filepath.Join(from, release.SumsName)); err != nil {
+		if sums, err = safefs.ReadFile(filepath.Join(from, release.SumsName), 16<<20); err != nil {
 			return nil, nil, fmt.Errorf("read %s: %w", release.SumsName, err)
 		}
-		if sig, err = os.ReadFile(filepath.Join(from, release.SigName)); err != nil {
+		if sig, err = safefs.ReadFile(filepath.Join(from, release.SigName), 1<<20); err != nil {
 			return nil, nil, fmt.Errorf("read %s: %w", release.SigName, err)
 		}
 		return sums, sig, nil

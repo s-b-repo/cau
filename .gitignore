@@ -47,6 +47,7 @@
 
 # Local scratch: never commit real samples
 /samples/
+/.cau-board/
 /corpus/local/
 /corpus/**/*.exe
 /corpus/**/*.dll

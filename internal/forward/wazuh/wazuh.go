@@ -31,9 +31,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
+
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 // DefaultTimeout bounds every single request (authenticate or send). The
@@ -113,7 +114,7 @@ func New(opts Options) (*Client, error) {
 	if opts.Insecure {
 		tlsCfg.InsecureSkipVerify = true // explicit opt-in flag; fail-visible on the banner
 	} else if opts.CAFile != "" {
-		pem, rerr := os.ReadFile(opts.CAFile)
+		pem, rerr := safefs.ReadFile(opts.CAFile, 16<<20)
 		if rerr != nil {
 			return nil, fmt.Errorf("wazuh: read CA bundle %s: %w", opts.CAFile, rerr)
 		}

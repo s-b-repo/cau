@@ -494,12 +494,13 @@ func parseSignatureLists(data []byte) *SignatureDB {
 			return nil
 		}
 		typ := formatGUID(data[off : off+16])
-		listSize := int(binary.LittleEndian.Uint32(data[off+16:]))
-		hdrSize := int(binary.LittleEndian.Uint32(data[off+20:]))
-		sigSize := int(binary.LittleEndian.Uint32(data[off+24:]))
-		if listSize < 28 || listSize > len(data)-off || hdrSize < 0 || hdrSize > listSize-28 || sigSize < 16 {
+		listSizeU := uint64(binary.LittleEndian.Uint32(data[off+16:]))
+		hdrSizeU := uint64(binary.LittleEndian.Uint32(data[off+20:]))
+		sigSizeU := uint64(binary.LittleEndian.Uint32(data[off+24:]))
+		if listSizeU < 28 || listSizeU > uint64(len(data)-off) || hdrSizeU > listSizeU-28 || sigSizeU < 16 {
 			return nil
 		}
+		listSize, hdrSize, sigSize := int(listSizeU), int(hdrSizeU), int(sigSizeU)
 		body := data[off+28+hdrSize : off+listSize]
 		count := len(body) / sigSize
 		if len(body)%sigSize != 0 {
@@ -548,9 +549,9 @@ func compareDBX(host *SignatureDB, path string) (*DBXComparison, error) {
 		// EFI_VARIABLE_AUTHENTICATION_2: a 16-byte EFI_TIME, then a
 		// WIN_CERTIFICATE whose first field is its own total length.
 		if len(raw) > 24 {
-			skip := 16 + int(binary.LittleEndian.Uint32(raw[16:20]))
-			if skip > 24 && skip < len(raw) {
-				ref = parseSignatureLists(raw[skip:])
+			skipU := 16 + uint64(binary.LittleEndian.Uint32(raw[16:20]))
+			if skipU > 24 && skipU < uint64(len(raw)) {
+				ref = parseSignatureLists(raw[int(skipU):])
 			}
 		}
 	}

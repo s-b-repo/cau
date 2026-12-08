@@ -4,10 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 // Policy is the regression gate, as data. Absolute rules (MinRecall, MaxFPR,
@@ -96,7 +97,7 @@ func DefaultPolicy() Policy {
 
 // LoadPolicy reads a policy from a JSON file.
 func LoadPolicy(path string) (Policy, error) {
-	data, err := os.ReadFile(path)
+	data, err := safefs.ReadFile(path, 16<<20)
 	if err != nil {
 		return Policy{}, fmt.Errorf("eval: read policy: %w", err)
 	}

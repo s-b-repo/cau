@@ -152,7 +152,7 @@ func buildCiphers() []*cipher {
 // produces one, which is why a single such layer already counts as obfuscation.
 func isCipher(step string) bool {
 	return strings.HasPrefix(step, "rot") || strings.HasPrefix(step, "caesar-") ||
-		step == "atbash" || step == "reverse"
+		strings.HasPrefix(step, "xor-") || step == "atbash" || step == "reverse"
 }
 
 // cipherLayer tries every substitution and yields the one that reveals something,
@@ -273,6 +273,10 @@ func (cipherLayer) UnwrapAll(b []byte, limit int64) ([]Decoded, error) {
 		} else if !reveals(trial) {
 			continue
 		}
+		if int64(len(b)) > limit {
+			return nil, errBombCap
+		}
+		limit -= int64(len(b))
 		out := make([]byte, len(b))
 		c.apply(out, b)
 		if hits = append(hits, Decoded{Data: out, Label: c.name}); len(hits) >= maxCipherHits {
@@ -312,24 +316,7 @@ func (l carveLayer) Unwrap(b []byte, limit int64) ([]byte, error) {
 // UnwrapAll yields every run that reveals something, longest first, so a dropper
 // holding several payloads opens a branch for each of them.
 func (carveLayer) UnwrapAll(b []byte, limit int64) ([]Decoded, error) {
-	var runs [][]byte
-	for i := 0; i < len(b); {
-		if !base64Byte(b[i]) {
-			i++
-			continue
-		}
-		start := i
-		for i < len(b) && (base64Byte(b[i]) || b[i] == '=') {
-			i++
-		}
-		if i-start == len(b) {
-			return nil, ErrNotThisLayer // the blob itself: a job for the base layers
-		}
-		if i-start >= minCarveRun {
-			runs = append(runs, b[start:i])
-		}
-	}
-	sort.SliceStable(runs, func(i, j int) bool { return len(runs[i]) > len(runs[j]) })
+	runs := base64Runs(b)
 	var hits []Decoded
 	for _, run := range runs[:min(len(runs), maxCarveRuns)] {
 		if !revealsPayload(run) {
@@ -345,6 +332,38 @@ func (carveLayer) UnwrapAll(b []byte, limit int64) ([]Decoded, error) {
 		return nil, ErrNotThisLayer
 	}
 	return hits, nil
+}
+
+// base64Runs returns every unbroken run of base64 characters in b that is long
+// enough to be a payload carrier, longest first. A run spanning the whole blob
+// is the base layers' job, not a carve: it is reported by its absence from the
+// result, because the caller then knows the blob itself is the encoding.
+func base64Runs(b []byte) [][]byte {
+	var runs [][]byte
+	for i := 0; i < len(b); {
+		if !base64Byte(b[i]) {
+			i++
+			continue
+		}
+		start := i
+		for i < len(b) && base64Byte(b[i]) {
+			i++
+		}
+		// '=' is valid only as trailing padding (at most two bytes) at the end
+		// of a base64 run; stopping after padding ensures assignments such as
+		// PAYLOAD=SW52b2tl... split cleanly into "PAYLOAD=" and the payload.
+		for pad := 0; pad < 2 && i < len(b) && b[i] == '='; pad++ {
+			i++
+		}
+		if i-start == len(b) {
+			return nil // the blob itself: a job for the base layers
+		}
+		if i-start >= minCarveRun {
+			runs = append(runs, b[start:i])
+		}
+	}
+	sort.SliceStable(runs, func(i, j int) bool { return len(runs[i]) > len(runs[j]) })
+	return runs
 }
 
 // utf16Layer drops the NUL bytes of UTF-16LE text, which is what PowerShell's

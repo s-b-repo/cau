@@ -17,6 +17,9 @@ const (
 	packetFlowLimit  = 32768
 	packetGroupLimit = 4096
 	packetAlertLimit = 256
+
+	packetSSHBurstWindow    = time.Minute
+	packetSSHBurstThreshold = 20
 )
 
 type packetFlowKey struct {
@@ -81,9 +84,20 @@ type packetService struct {
 	ifindex  int
 }
 
+type sshBurstKey struct {
+	source  netip.Addr
+	ifindex int
+}
+
+type sshBurstGroup struct {
+	hits          [packetSSHBurstThreshold]time.Time
+	last, alerted time.Time
+}
+
 type packetAnalytics struct {
 	flows                  map[packetFlowKey]packetFlow
 	scans                  map[packetScanKey]*packetScanGroup
+	sshBursts              map[sshBurstKey]*sshBurstGroup
 	floodAlerts            map[packetService]time.Time
 	halfOpen               map[packetService]int
 	lastSweep              time.Time
@@ -94,6 +108,7 @@ type packetAnalytics struct {
 func newPacketAnalytics() packetAnalytics {
 	return packetAnalytics{
 		flows: make(map[packetFlowKey]packetFlow), scans: make(map[packetScanKey]*packetScanGroup),
+		sshBursts:   make(map[sshBurstKey]*sshBurstGroup),
 		floodAlerts: make(map[packetService]time.Time), halfOpen: make(map[packetService]int),
 	}
 }
@@ -132,6 +147,9 @@ func (a *packetAnalytics) observe(m packetMetadata, now time.Time) {
 	if flags == tcpSYN {
 		ack := m.seq + 1 + uint32(m.dataBytes)
 		if !(f.phase == flowSYN || f.phase == flowSYNACK) || f.initiatorOutbound != m.outbound || f.clientACK != ack {
+			if !m.outbound && local.Port() == 22 && f.phase == 0 {
+				a.observeSSHBurst(remote.Addr(), m.interfaceIndex, now)
+			}
 			a.remember(key, packetFlow{phase: flowSYN, initiatorOutbound: m.outbound, clientACK: ack, seen: now, updated: now})
 		}
 		return
@@ -269,6 +287,48 @@ func (a *packetAnalytics) addScanTarget(key packetScanKey, target netip.AddrPort
 	})
 }
 
+func (a *packetAnalytics) observeSSHBurst(source netip.Addr, ifindex int, now time.Time) {
+	if !source.IsValid() || source.IsLoopback() {
+		return
+	}
+	key := sshBurstKey{source: source, ifindex: ifindex}
+	group := a.sshBursts[key]
+	if group == nil {
+		if len(a.sshBursts) == packetGroupLimit {
+			a.stateDrops++
+			return
+		}
+		group = &sshBurstGroup{}
+		a.sshBursts[key] = group
+	}
+	if now.Sub(group.alerted) < packetScanWindow {
+		return
+	}
+	group.last = now
+	cutoff := now.Add(-packetSSHBurstWindow)
+	free, count := -1, 0
+	for i, ts := range group.hits {
+		if !ts.After(cutoff) {
+			free = i
+			continue
+		}
+		count++
+	}
+	if free >= 0 {
+		group.hits[free] = now
+	}
+	if count+1 < packetSSHBurstThreshold {
+		return
+	}
+	group.alerted = now
+	a.emit(Finding{
+		Class: "netscan.packet.ssh-bruteforce", Score: 6, Technique: techBruteForce,
+		Peer: source.String(), Port: 22,
+		Detail:   fmt.Sprintf("Observed source %s initiate %d SSH (port 22) connection attempts within %s", source, packetSSHBurstThreshold, packetSSHBurstWindow),
+		Evidence: fmt.Sprintf("interface index %d, %s rolling window", ifindex, packetSSHBurstWindow),
+	})
+}
+
 func (a *packetAnalytics) sweep(now time.Time) {
 	if now.Sub(a.lastSweep) < time.Second {
 		return
@@ -332,6 +392,11 @@ func (a *packetAnalytics) sweep(now time.Time) {
 	for key, group := range a.scans {
 		if now.Sub(group.last) >= packetScanWindow {
 			delete(a.scans, key)
+		}
+	}
+	for key, group := range a.sshBursts {
+		if now.Sub(group.last) >= packetScanWindow {
+			delete(a.sshBursts, key)
 		}
 	}
 }

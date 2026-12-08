@@ -124,7 +124,9 @@ func canaryCheck(args []string, stdout, stderr io.Writer) int {
 		for _, r := range results {
 			fmt.Fprintf(tw, "%s\t%s\t%s\n", r.Status, r.Canary.Path, r.Detail)
 		}
-		tw.Flush()
+		if err := tw.Flush(); err != nil {
+			return fail(stderr, report.ExitRunFailed, "%v", err)
+		}
 		fmt.Fprintf(stdout, "\n%d canary(ies), %d tripped\n", len(results), len(tripped))
 	}
 

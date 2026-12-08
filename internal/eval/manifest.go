@@ -4,12 +4,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 // SchemaVersion is the corpus-manifest format version this package reads and
@@ -160,7 +163,7 @@ type Manifest struct {
 
 // LoadManifest reads and resolves a manifest from disk.
 func LoadManifest(path string) (*Manifest, error) {
-	data, err := os.ReadFile(path)
+	data, err := safefs.ReadFile(path, 64<<20)
 	if err != nil {
 		return nil, fmt.Errorf("eval: read manifest: %w", err)
 	}
@@ -199,7 +202,7 @@ func ParseManifest(data []byte, sourcePath string) (*Manifest, error) {
 // ensureNoTrailingJSON rejects a second JSON document glued onto the first,
 // which is how a truncated-then-appended manifest silently loses samples.
 func ensureNoTrailingJSON(dec *json.Decoder) error {
-	if _, err := dec.Token(); err != io.EOF {
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return fmt.Errorf("unexpected trailing data after the manifest object")
 	}
 	return nil

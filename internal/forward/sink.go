@@ -152,6 +152,7 @@ func (s *Sink) Offer(ev map[string]any) {
 		return
 	}
 	for len(s.buf) >= s.opt.Queue {
+		s.buf[0] = nil
 		s.buf = s.buf[1:]
 		s.dropped.Add(1)
 	}
@@ -177,6 +178,7 @@ func (s *Sink) take() []map[string]any {
 	}
 	batch := make([]map[string]any, n)
 	copy(batch, s.buf[:n])
+	clear(s.buf[:n])
 	s.buf = s.buf[n:]
 	return batch
 }
@@ -316,13 +318,13 @@ func (s *Sink) deliver(batch []map[string]any) ([]map[string]any, bool) {
 		if n > 0 {
 			s.delivered.Add(int64(n))
 		}
-		if err == nil {
+		if err == nil || n >= len(batch) {
 			s.recovered()
 			return nil, true
 		}
 		// A partial delivery must not resend what already landed, or the SIEM
 		// gets duplicates of exactly the events it did receive.
-		if n > 0 && n < len(batch) {
+		if n > 0 {
 			batch = batch[n:]
 		}
 		s.failing(err)

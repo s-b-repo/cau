@@ -334,12 +334,16 @@ jobs:
           fi
           CAU_VERSION="$VERSION" ANDROID_NDK_HOME="$ndk" bash scripts/build-android.sh "$ANDROID_ARCH" android-out
           binary="cau-$VERSION-android-$ANDROID_ARCH"
+          mcp_binary="cau-mcp-$VERSION-android-$ANDROID_ARCH"
           stage=$(mktemp -d)
           cp "android-out/$binary" "$stage/cau"
+          cp "android-out/$mcp_binary" "$stage/cau-mcp"
+          cp android-out/install-android.sh android-out/cau.conf "$stage/"
+          chmod 755 "$stage/install-android.sh"
           cp -R rules signatures LICENSE README.md "$stage/"
           mkdir release
           cp "android-out/$binary" release/
-          tar -czf "release/$binary.tar.gz" -C "$stage" cau rules signatures LICENSE README.md
+          tar -czf "release/$binary.tar.gz" -C "$stage" cau cau-mcp install-android.sh cau.conf rules signatures LICENSE README.md
           ls -l release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

@@ -29,7 +29,7 @@ public_source_path() {
         esac
     fi
     case "$path" in
-        .github/*|cmd/cau-mcp/*|baselines/*|completions/*|corpus/*|debian/*|docs/*|internal/*|packaging/*|rules/*|scanner/*|scripts/*|signatures/*|vendor/*|vmtest/*|wiki/*)
+        .github/*|cmd/cau-mcp/*|baselines/*|completions/*|corpus/*|debian/*|docs/*|internal/*|packaging/*|rules/*|scanner/*|scripts/*|signatures/*|tools/*|vendor/*|vmtest/*|wiki/*)
             return 0 ;;
     esac
     return 1

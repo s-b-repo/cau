@@ -22,7 +22,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -30,6 +29,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/s-b-repo/cau/internal/attack"
+	"github.com/s-b-repo/cau/internal/safefs"
 	"github.com/s-b-repo/cau/scanner"
 )
 
@@ -168,7 +168,7 @@ func Lint(path string, opts Options) (*Report, error) {
 
 	// Source-level checks that the compiled form cannot answer.
 	for _, f := range files {
-		src, rerr := os.ReadFile(f)
+		src, rerr := safefs.ReadFile(f, 32<<20)
 		if rerr != nil {
 			rep.add(Finding{Code: "read", Severity: Error, File: f, Message: rerr.Error()})
 			continue
