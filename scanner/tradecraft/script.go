@@ -18,6 +18,9 @@ const maxScriptBytes = 4 << 20
 type vector struct {
 	class string
 	hint  string
+	// guard, when set, is a cheap pre-check that must hold before any regex
+	// runs, for patterns whose structure has no fixed multi-byte literal.
+	guard func(string) bool
 	all   []*lazyRegexp
 	// except excuses a match of the first expression when the line holding it
 	// matches, for the rare benign shape that is otherwise the attack exactly.
@@ -27,6 +30,11 @@ type vector struct {
 	span int
 	// min is how many times the first expression has to match; see atLeast.
 	min int
+}
+
+func (vec vector) withGuard(fn func(string) bool) vector {
+	vec.guard = fn
+	return vec
 }
 
 // within requires every expression to match inside one window reaching n bytes
@@ -111,31 +119,43 @@ func firstMatch(re, except *lazyRegexp, text string) []int {
 // match reports whether vec describes text, and the evidence to show for it:
 // the text its first expression matched.
 func (vec vector) match(text string) (evidence string, ok bool) {
+	return vec.matchWithHits(text, prefilter.Hits{}, 0)
+}
+
+// matchWithHits is match narrowed by prefilter byte spans when available.
+func (vec vector) matchWithHits(text string, hits prefilter.Hits, startIdx int) (evidence string, ok bool) {
+	lo, hi, spanOK := hits.Span(startIdx, text)
+	if !spanOK {
+		return "", false
+	}
+	sub := text[lo:hi]
 	first, rest := vec.all[0], vec.all[1:]
-	if vec.min > 1 && len(first.re().FindAllStringIndex(text, vec.min)) < vec.min {
+	if vec.min > 1 && len(first.re().FindAllStringIndex(sub, vec.min)) < vec.min {
 		return "", false
 	}
 	if vec.span == 0 {
-		loc := firstMatch(first, vec.except, text)
+		loc := firstMatch(first, vec.except, sub)
 		if loc == nil {
 			return "", false
 		}
-		for _, re := range rest {
-			if !re.MatchString(text) {
+		for j, re := range rest {
+			rlo, rhi, rok := hits.Span(startIdx+1+j, text)
+			if !rok || !re.MatchString(text[rlo:rhi]) {
 				return "", false
 			}
 		}
-		return trunc(text[loc[0]:loc[1]], 120), true
+		return trunc(sub[loc[0]:loc[1]], 120), true
 	}
 next:
-	for _, loc := range anchors(first, vec.except, text, maxAnchors) {
-		window := text[max(0, loc[0]-vec.span):min(len(text), loc[1]+vec.span)]
+	for _, loc := range anchors(first, vec.except, sub, maxAnchors) {
+		a0, a1 := lo+loc[0], lo+loc[1]
+		window := text[max(0, a0-vec.span):min(len(text), a1+vec.span)]
 		for _, re := range rest {
 			if !re.MatchString(window) {
 				continue next
 			}
 		}
-		return trunc(text[loc[0]:loc[1]], 120), true
+		return trunc(text[a0:a1], 120), true
 	}
 	return "", false
 }
@@ -223,15 +243,29 @@ var vectors = []vector{
 		"`[^`\n]*\\$\\w+[^`\n]*`|\\bsystem\\s*\\(|\\bexec\\s*\\(|\\bopen\\s*\\([^\\n]*\\||os\\.popen|subprocess\\.").within(sameUnit),
 
 	// ── Network shells ──
-	v(classRevShellSh, "", `(?:ba|z|da)?sh\s+-i\b[^\n]{0,80}/dev/(?:tcp|udp)/|/dev/(?:tcp|udp)/[^\n]{0,80}(?:0>&1|<&1)|&>\s*/dev/(?:tcp|udp)/|\bexec\s+\d+<>\s*/dev/(?:tcp|udp)/|\bsh\s+<&\d+\s+>&\d+|mkfifo\b[^\n]{0,120}\|\s*(?:/bin/)?(?:ba|z|da)?sh\b|\bmkfifo\b[^\n]{0,160}(?:/bin/)?sh\b[^\n]{0,60}\|\s*(?:nc|ncat|netcat|telnet|openssl\s+s_client)\b`),
-	v(classRevShellTool, "", `\b(?:nc|ncat|netcat)(?:\.exe)?\b[^\n]{0,80}\s-[ec]\s+(?:["']?(?:/bin/)?(?:ba|z|da)?sh\b|["']?cmd\b|["']?powershell\b)`+
-		`|\bsocat\b[^\n]{0,160}\b(?:TCP[46]?|TCP-LISTEN|OPENSSL|SSL|UDP)[:-][^\n]{0,160}\bEXEC:`+socatShell+`|\bsocat\b[^\n]{0,160}\bEXEC:`+socatShell+`[^\n]{0,160}\b(?:TCP[46]?|TCP-LISTEN|OPENSSL|SSL)[:-]`+
-		`|\bcurl\b[^\n]{0,40}telnet://[^\n]{0,60}|\bsocket\s+-\w*p\s+['"]?/bin/`+
-		`|\btelnet\s+\S+\s+\d+\s*(?:<[^\n|]{0,60})?\|[^\n]{0,40}sh\b|\bopenssl\s+s_client\b[^\n]{0,120}\|\s*(?:/bin/)?(?:ba|z|da)?sh\b`+
-		`|(?:/bin/)?(?:ba|z|da)?sh\b[^\n|]{0,60}\|\s*(?:nc|ncat|netcat|telnet|openssl\s+s_client)\b`+
-		`|\brcat\s+(?:connect|listen)\b[^\n]{0,40}\s(?:-s|--shell)\b|\bzmodload\s+zsh/net/tcp\b[^\n]{0,200}\bztcp\b`+
-		`|\bxterm\s+-display\s+[\w.:-]+:\d|\bwhois\s+-h\s+\S+\s+-p\s+\d+\s+["'`+"`"+`]?\s*(?:\$\(|`+"`"+`)`+
-		`|\bfinger\s+\S*@\S+\s*\|\s*(?:/bin/)?(?:ba)?sh\b`),
+	// Split per tool/idiom so each branch gets its own tight prefilter condition
+	// and a small NFA instead of running every branch's {0,160} state machine
+	// across the whole file when an unrelated tool word appears.
+	v(classRevShellSh, "", `(?:ba|z|da)?sh\s+-i\b[^\n]{0,80}/dev/(?:tcp|udp)/`),
+	v(classRevShellSh, "", `/dev/(?:tcp|udp)/[^\n]{0,80}(?:0>&1|<&1)`),
+	v(classRevShellSh, "", `&>\s*/dev/(?:tcp|udp)/`),
+	v(classRevShellSh, "", `\bexec\s+\d+<>\s*/dev/(?:tcp|udp)/`),
+	v(classRevShellSh, "", `\bsh\s+<&\d+\s+>&\d+`),
+	v(classRevShellSh, "", `mkfifo\b[^\n]{0,120}\|\s*(?:/bin/)?(?:ba|z|da)?sh\b`),
+	v(classRevShellSh, "", `\bmkfifo\b[^\n]{0,160}(?:/bin/)?sh\b[^\n]{0,60}\|\s*(?:nc|ncat|netcat|telnet|openssl\s+s_client)\b`),
+	v(classRevShellTool, "", `\b(?:nc|ncat|netcat)(?:\.exe)?\b[^\n]{0,80}\s-[ec]\s+(?:["']?(?:/bin/)?(?:ba|z|da)?sh\b|["']?cmd\b|["']?powershell\b)`),
+	v(classRevShellTool, "", `\bsocat\b[^\n]{0,160}\b(?:TCP[46]?|TCP-LISTEN|OPENSSL|SSL|UDP)[:-][^\n]{0,160}\bEXEC:`+socatShell),
+	v(classRevShellTool, "", `\bsocat\b[^\n]{0,160}\bEXEC:`+socatShell+`[^\n]{0,160}\b(?:TCP[46]?|TCP-LISTEN|OPENSSL|SSL)[:-]`),
+	v(classRevShellTool, "", `\bcurl\b[^\n]{0,40}telnet://[^\n]{0,60}`),
+	v(classRevShellTool, "", `\bsocket\s+-\w*p\s+['"]?/bin/`),
+	v(classRevShellTool, "", `\btelnet\s+\S+\s+\d+\s*(?:<[^\n|]{0,60})?\|[^\n]{0,40}sh\b`),
+	v(classRevShellTool, "", `\bopenssl\s+s_client\b[^\n]{0,120}\|\s*(?:/bin/)?(?:ba|z|da)?sh\b`),
+	v(classRevShellTool, "|", `(?:/bin/)?(?:ba|z|da)?sh\b[^\n|]{0,60}\|\s*(?:nc|ncat|netcat|telnet|openssl\s+s_client)\b`),
+	v(classRevShellTool, "", `\brcat\s+(?:connect|listen)\b[^\n]{0,40}\s(?:-s|--shell)\b`),
+	v(classRevShellTool, "", `\bzmodload\s+zsh/net/tcp\b[^\n]{0,200}\bztcp\b`),
+	v(classRevShellTool, "", `\bxterm\s+-display\s+[\w.:-]+:\d`),
+	v(classRevShellTool, "", `\bwhois\s+-h\s+\S+\s+-p\s+\d+\s+["'`+"`"+`]?\s*(?:\$\(|`+"`"+`)`),
+	v(classRevShellTool, "", `\bfinger\s+\S*@\S+\s*\|\s*(?:/bin/)?(?:ba)?sh\b`),
 	v(classRevShellTool, "/inet", `/inet[46]?/(?:tcp|udp)/\d+/`, `\|&`),
 	v(classRevShellPHP, "sock", `\b(?:fsockopen|pfsockopen|stream_socket_client|socket_create|socket_connect)\s*\(`,
 		`\b(?:proc_open|shell_exec|passthru|popen|system|exec)\s*\(`, shellPath+`|disable_functions`).within(sameUnit),
@@ -263,10 +297,11 @@ var vectors = []vector{
 	// the abuse: a remote target on a binary with no business fetching one, a
 	// script protocol handler, a credential dump, recovery being destroyed. The
 	// weak tier is what is merely capable of proxying execution.
-	v(classLOLDownload, "", `\bcertutil(?:\.exe)?\b[^\n]{0,80}[-/](?:urlcache|verifyctl)\b|\bbitsadmin(?:\.exe)?\b[^\n]{0,80}/(?:transfer|addfile)\b`+
-		// Binary, switches only, then the target: prose naming a tool beside a
-		// link is not a command.
-		`|\b(?:mshta|regsvr32|rundll32|wscript|cscript|cmstp|msdt|mmc|pcalua|forfiles|installutil|regasm|regsvcs|msbuild|ieexec|desktopimgdownldr|expand|extrac32|esentutl|makecab|cmdl32|mpcmdrun|hh)(?:\.exe)?(?:\s+[-/]\S+){0,6}\s+["']?(?:https?://|ftp://|\\\\\d{1,3}\.\d)`),
+	v(classLOLDownload, "", `\bcertutil(?:\.exe)?\b[^\n]{0,80}[-/](?:urlcache|verifyctl)\b`),
+	v(classLOLDownload, "", `\bbitsadmin(?:\.exe)?\b[^\n]{0,80}/(?:transfer|addfile)\b`),
+	// Binary, switches only, then the target: prose naming a tool beside a
+	// link is not a command.
+	v(classLOLDownload, "", `\b(?:mshta|regsvr32|rundll32|wscript|cscript|cmstp|msdt|mmc|pcalua|forfiles|installutil|regasm|regsvcs|msbuild|ieexec|desktopimgdownldr|expand|extrac32|esentutl|makecab|cmdl32|mpcmdrun|hh)(?:\.exe)?(?:\s+[-/]\S+){0,6}\s+["']?(?:https?://|ftp://|\\\\\d{1,3}\.\d)`),
 	// The other half of the same catalogue: a signed binary that takes a URL as
 	// an ordinary argument and fetches it. The binary is named as an
 	// executable and the URL is in its argument list, so prose that mentions
@@ -289,12 +324,11 @@ var vectors = []vector{
 	// download helper for its documentation. Logon scripts run installers
 	// from a share every day, so this corroborates.
 	v(classLOLUNCRun, `\\`, `(?m)(?:^[ \t]*["']?|\b(?:start|call|Start-Process|Invoke-Item)\s+(?:-\w+\s+)?["']?|\s/[ck]\s+["']?)\\\\[a-z0-9._@-]+\\[^\\ \n"'][^ \n"']{0,120}\.exe\b`),
-	v(classLOLExec, "", `\brundll32(?:\.exe)?\b[^\n]{0,80}(?:javascript:|vbscript:|mshtml|advpack\.dll[^\n]{0,40}(?:RegisterOCX|LaunchINFSection)|setupapi\.dll[^\n]{0,40}InstallHinfSection|zipfldr[^\n]{0,40}RouteTheCall|shell32\.dll[^\n]{0,40}ShellExec_RunDLL|pcwutl|shdocvw)`+
-		`|\bregsvr32(?:\.exe)?\b[^\n]{0,80}/i:|\bmshta(?:\.exe)?\b[^\n]{0,40}(?:vbscript:|javascript:|about:)`+
-		`|\bwmic(?:\.exe)?\b[^\n]{0,120}(?:process\s+call\s+create|/format:\s*["']?[^\s"']*[.:\\/])|\binstallutil(?:\.exe)?\b[^\n]{0,80}/logfile=`+
-		`|\bcmstp(?:\.exe)?\b[^\n]{0,60}\.inf\b|\bforfiles(?:\.exe)?\b[^\n]{0,120}/c\s+["']?cmd|\bmavinject(?:\.exe)?\b[^\n]{0,60}/injectrunning`+
-		`|ms-msdt:|\bmsdt(?:\.exe)?\b[^\n]{0,80}/(?:cab|af)\b|\bconhost(?:\.exe)?\b[^\n]{0,40}--headless|\bodbcconf(?:\.exe)?\b[^\n]{0,80}[/-][af]\b`+
-		`|\bwuauclt(?:\.exe)?\b[^\n]{0,60}/UpdateDeploymentProvider\b|\bftp(?:\.exe)?\s+-s:|\bdnscmd(?:\.exe)?\b[^\n]{0,60}/serverlevelplugindll`),
+	v(classLOLExec, "", `\brundll32(?:\.exe)?\b[^\n]{0,80}(?:javascript:|vbscript:|mshtml|advpack\.dll[^\n]{0,40}(?:RegisterOCX|LaunchINFSection)|setupapi\.dll[^\n]{0,40}InstallHinfSection|zipfldr[^\n]{0,40}RouteTheCall|shell32\.dll[^\n]{0,40}ShellExec_RunDLL|pcwutl|shdocvw)`),
+	v(classLOLExec, "", `\bregsvr32(?:\.exe)?\b[^\n]{0,80}/i:|\bmshta(?:\.exe)?\b[^\n]{0,40}(?:vbscript:|javascript:|about:)`),
+	v(classLOLExec, "", `\bwmic(?:\.exe)?\b[^\n]{0,120}(?:process\s+call\s+create|/format:\s*["']?[^\s"']*[.:\\/])`),
+	v(classLOLExec, "", `\binstallutil(?:\.exe)?\b[^\n]{0,80}/logfile=|\bcmstp(?:\.exe)?\b[^\n]{0,60}\.inf\b|\bforfiles(?:\.exe)?\b[^\n]{0,120}/c\s+["']?cmd|\bmavinject(?:\.exe)?\b[^\n]{0,60}/injectrunning`),
+	v(classLOLExec, "", `ms-msdt:|\bmsdt(?:\.exe)?\b[^\n]{0,80}/(?:cab|af)\b|\bconhost(?:\.exe)?\b[^\n]{0,40}--headless|\bodbcconf(?:\.exe)?\b[^\n]{0,80}[/-][af]\b|\bwuauclt(?:\.exe)?\b[^\n]{0,60}/UpdateDeploymentProvider\b|\bftp(?:\.exe)?\s+-s:|\bdnscmd(?:\.exe)?\b[^\n]{0,60}/serverlevelplugindll`),
 	// url.dll,FileProtocolHandler is how scripts open a browser on Windows
 	// (measured: xdg-open), so it can only corroborate.
 	v(classLOLProxy, "", `\brundll32(?:\.exe)?\b[^\n]{0,80}url\.dll[^\n]{0,40}(?:OpenURL|FileProtocolHandler)`),
@@ -324,8 +358,10 @@ var vectors = []vector{
 	v(classInhibitRecovery, "", `\bvssadmin(?:\.exe)?\s+delete\s+shadows\b|\bwmic(?:\.exe)?\s+shadowcopy\s+delete\b|\bwbadmin(?:\.exe)?\s+delete\b|\bbcdedit(?:\.exe)?\b[^\n]{0,60}(?:recoveryenabled\s+no|bootstatuspolicy\s+ignoreallfailures)`),
 
 	// ── Evasive shell text and third-party command channels ──
-	v(classDecodeExec, "", `\bbase64\s+(?:--decode|-d|-D)\b[^\n]{0,120}\|\s*(?:/bin/)?(?:ba|z|da)?sh\b|\bxxd\s+-r\b[^\n]{0,120}\|\s*(?:/bin/)?(?:ba|z|da)?sh\b|\|\s*rev\s*\|\s*(?:/bin/)?(?:ba|z|da)?sh\b`),
-	v(classGlobObfuscation, "", `(?:^|[\s;|&(])/[?*]{1,3}/(?:[a-z]*[?*]+[a-z?*]*/)*[a-z]*[?*]+[a-z?*]*|[a-z]\$\{IFS\}[/\w$-]|\$IFS\$\d`),
+	v(classDecodeExec, "", `\bbase64\s+(?:--decode|-d|-D)\b[^\n]{0,120}\|\s*(?:/bin/)?(?:ba|z|da)?sh\b`),
+	v(classDecodeExec, "", `\bxxd\s+-r\b[^\n]{0,120}\|\s*(?:/bin/)?(?:ba|z|da)?sh\b`),
+	v(classDecodeExec, "", `\|\s*rev\s*\|\s*(?:/bin/)?(?:ba|z|da)?sh\b`),
+	v(classGlobObfuscation, "", `(?:^|[\s;|&(])/[?*]{1,3}/(?:[a-z]*[?*]+[a-z?*]*/)*[a-z]*[?*]+[a-z?*]*|[a-z]\$\{IFS\}[/\w$-]|\$IFS\$\d`).withGuard(mayHoldGlobObfuscation),
 	// A command channel is a named third-party service, so this is the one place
 	// a literal host list is the right shape: the service is the indicator. Four
 	// groups — chat webhooks, reverse tunnels, paste/file drops and out-of-band
@@ -395,6 +431,75 @@ var scriptFilter = sync.OnceValue(func() (f struct {
 	return f
 })
 
+// containsFoldASCII reports whether s contains the lower-case ASCII needle sub
+// without allocating a lower-cased copy of s. When sub has no ASCII letters it
+// reduces to a plain SIMD strings.Contains.
+func containsFoldASCII(s, sub string) bool {
+	if len(sub) == 0 {
+		return true
+	}
+	if len(sub) > len(s) {
+		return false
+	}
+	hasAlpha := false
+	for i := 0; i < len(sub); i++ {
+		if sub[i] >= 'a' && sub[i] <= 'z' {
+			hasAlpha = true
+			break
+		}
+	}
+	if !hasAlpha {
+		return strings.Contains(s, sub)
+	}
+	// Handle the two non-ASCII runes that fold to ASCII 's' and 'k' under (?i).
+	if (strings.IndexByte(sub, 's') >= 0 && strings.Contains(s, "\u017f")) ||
+		(strings.IndexByte(sub, 'k') >= 0 && strings.Contains(s, "\u212a")) {
+		return true
+	}
+	lo0 := sub[0]
+	hi0 := lo0
+	if lo0 >= 'a' && lo0 <= 'z' {
+		hi0 = lo0 - ('a' - 'A')
+	}
+	limit := len(s) - len(sub)
+	for i := 0; i <= limit; {
+		if lo0 == hi0 {
+			off := strings.IndexByte(s[i:limit+1], lo0)
+			if off < 0 {
+				return false
+			}
+			i += off
+		} else {
+			c := s[i]
+			if c != lo0 && c != hi0 {
+				i++
+				continue
+			}
+		}
+		match := true
+		for j := 1; j < len(sub); j++ {
+			b := s[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != sub[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+		i++
+	}
+	return false
+}
+
+func mayHoldGlobObfuscation(text string) bool {
+	return strings.Contains(text, "/?") || strings.Contains(text, "/*") ||
+		containsFoldASCII(text, "${ifs}") || containsFoldASCII(text, "$ifs$")
+}
+
 func (w *walker) scanScript(text, origin string) {
 	if len(text) > maxScriptBytes {
 		text = text[:maxScriptBytes]
@@ -402,21 +507,18 @@ func (w *walker) scanScript(text, origin string) {
 	filter := scriptFilter()
 	hits := filter.set.Scan(text)
 	defer hits.Release()
-	lower := "" // a copy of the text, made only if a surviving vector has a hint
 	for i, vec := range vectors {
 		// Every expression in a vector has to match, so one that can't rules it out.
 		if !hits.MayAll(filter.start[i], len(vec.all)) {
 			continue
 		}
-		if vec.hint != "" {
-			if lower == "" {
-				lower = strings.ToLower(text)
-			}
-			if !strings.Contains(lower, vec.hint) {
-				continue
-			}
+		if vec.hint != "" && !containsFoldASCII(text, vec.hint) {
+			continue
 		}
-		if evidence, ok := vec.match(text); ok {
+		if vec.guard != nil && !vec.guard(text) {
+			continue
+		}
+		if evidence, ok := vec.matchWithHits(text, hits, filter.start[i]); ok {
 			w.add(vec.class, catalog[vec.class], origin, evidence)
 		}
 	}

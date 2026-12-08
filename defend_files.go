@@ -232,10 +232,28 @@ func removeRoot(roots []string, exclude string) []string {
 	return kept
 }
 
+// unchangedFile reports whether p already has a clean or flagged non-racy
+// verdict recorded for its current on-disk stamp, so periodic sweeps skip
+// queueing tens of thousands of untouched files.
+func (d *defender) unchangedFile(p string, e fs.DirEntry) bool {
+	d.mu.Lock()
+	entry, ok := d.files[p]
+	d.mu.Unlock()
+	if !ok || entry.racy {
+		return false
+	}
+	fi, err := e.Info()
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	stamp := fileStamp{fi.Size(), fi.ModTime(), nodeOf(fi)}
+	return entry.stamp == stamp
+}
+
 // sweepRoots queues what is already there: a watch only sees what happens after
 // it starts, and an overflow means events were lost.
 func (d *defender) sweepRoots() {
-	parallel.For(len(d.roots), len(d.roots), func(i int) {
+	parallel.For(len(d.roots), min(2, len(d.roots)), func(i int) {
 		_ = filepath.WalkDir(safefs.WalkRoot(d.roots[i]), func(p string, e fs.DirEntry, err error) error { // audit:ok the root is safefs.WalkRoot, which resolves a symlinked root; individual walk errors skip unreadable entries so the sweep finishes the rest of the tree
 			if err != nil { // audit:ok skip unreadable entries and continue sweeping the remaining roots
 				return nil
@@ -243,8 +261,13 @@ func (d *defender) sweepRoots() {
 			if e.IsDir() && (quarantine.IsStagingDir(p) || d.excluded(p)) {
 				return filepath.SkipDir
 			}
-			if e.Type().IsRegular() && !d.excluded(p) && !d.isVaultPath(p) && !d.queue.pushBacklog(p) {
-				return filepath.SkipAll
+			if e.Type().IsRegular() && !d.excluded(p) && !d.isVaultPath(p) {
+				if d.unchangedFile(p, e) {
+					return nil
+				}
+				if !d.queue.pushBacklog(p) {
+					return filepath.SkipAll
+				}
 			}
 			return nil
 		})
@@ -259,7 +282,7 @@ func (d *defender) sweepRoots() {
 // from it can differ, and a path missing from disk says nothing about the second:
 // sharing one entry let the persistence audit, which only has the path, erase what
 // the process layer had just found.
-func (d *defender) scanFile(name, read string) {
+func (d *defender) scanFile(name, read string) (scanned bool) {
 	key := name
 	if read != name {
 		key = runningPrefix + name
@@ -275,19 +298,19 @@ func (d *defender) scanFile(name, read string) {
 		if read == name {
 			d.forget(name)
 		}
-		return
+		return false
 	}
 	stamp := fileStamp{fi.Size(), fi.ModTime(), nodeOf(fi)}
 	d.mu.Lock()
 	e, ok := d.files[key]
 	d.mu.Unlock()
 	if ok && e.stamp == stamp && !e.racy {
-		return
+		return false
 	}
 	if fi.Size() > defendMaxScanSize {
 		d.record(key, fileEntry{stamp: stamp, hit: true, signal: correlate.Signal{Layer: correlate.LayerFile, Class: classTooLarge, Score: 3, Files: []string{name},
 			Detail: fmt.Sprintf("%d bytes is over the %d byte limit, so this file was not read", fi.Size(), int64(defendMaxScanSize))}})
-		return
+		return true
 	}
 	racy := time.Since(changedAt(fi)) < defendRacyWindow
 	entry := d.verdict(name, read, stamp)
@@ -296,9 +319,10 @@ func (d *defender) scanFile(name, read string) {
 		// Two inodes can answer to one path: a flagged decoy started from a clean
 		// file there must not wipe the verdict on the implant still running, or the
 		// two would flip with every pass. keepRunning retires it when it's done.
-		return
+		return true
 	}
 	d.record(key, entry)
+	return true
 }
 
 func (d *defender) verdict(name, read string, stamp fileStamp) fileEntry {
@@ -416,8 +440,15 @@ func (d *defender) scanWorker(liveOnly bool) {
 			return
 		}
 		func() {
-			defer d.queue.done(p)
-			d.scanFile(p, p)
+			scanned := false
+			defer func() {
+				if scanned {
+					d.queue.done(p)
+				} else {
+					d.queue.doneNow(p)
+				}
+			}()
+			scanned = d.scanFile(p, p)
 		}()
 	}
 }

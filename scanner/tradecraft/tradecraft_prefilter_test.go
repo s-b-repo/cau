@@ -31,6 +31,13 @@ func TestEveryVectorSurvivesItsOwnMatches(t *testing.T) {
 				if !h.May(f.start[i] + j) {
 					t.Fatalf("%s skipped a real match of %q on %q", vec.class, re, text)
 				}
+				lo, hi, ok := h.Span(f.start[i]+j, text)
+				if !ok || !re.MatchString(text[lo:hi]) {
+					t.Fatalf("%s Span(%d,%d,%v) missed a real match of %q on %q", vec.class, lo, hi, ok, re, text)
+				}
+				if j == 0 && vec.guard != nil && !vec.guard(text) {
+					t.Fatalf("%s guard skipped a real match of %q on %q", vec.class, re, text)
+				}
 				h.Release()
 			}
 			matched += got

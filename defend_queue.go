@@ -167,6 +167,23 @@ func (q *fileQueue) take(p string) bool {
 	return true
 }
 
+// doneNow releases a path immediately without scheduling a cooldown timer, for
+// paths that were already unchanged or vanished before scanning.
+func (q *fileQueue) doneNow(p string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed {
+		delete(q.busy, p)
+		return
+	}
+	changed := q.again[p]
+	delete(q.busy, p)
+	delete(q.again, p)
+	if changed {
+		q.addLive(p)
+	}
+}
+
 // done releases a path after its scan, once it has cooled down. Every scan is
 // followed by a pause, not only one that a change landed during: pausing only then
 // let a file rewritten just after each scan finished run back to back, so anyone

@@ -45,7 +45,7 @@ func (r *Resolver) loadDpkg(dir string) bool {
 		switch {
 		case strings.HasSuffix(name, ".list"):
 			stem = strings.TrimSuffix(name, ".list")
-		case strings.HasSuffix(name, ".md5sums"):
+		case !r.ownerOnly && strings.HasSuffix(name, ".md5sums"):
 			stem = strings.TrimSuffix(name, ".md5sums")
 		default:
 			continue
@@ -101,7 +101,7 @@ func (r *Resolver) parseDpkgStatus(data []byte, versions map[string]string) {
 					continue
 				}
 				var digest []byte
-				if len(fields) >= 2 {
+				if !r.ownerOnly && len(fields) >= 2 {
 					if d, ok := validHex(fields[1], 16); ok {
 						digest = d
 					}

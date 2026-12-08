@@ -1,5 +1,7 @@
 package tradecraft
 
+import "strings"
+
 // This file carries the Windows script tradecraft the main vectors in
 // script.go did not: the shapes a post-exploitation toolkit is made of that
 // are neither a loader nor a shell.
@@ -106,7 +108,7 @@ var windowsScriptVectors = []vector{
 	// The call operator applied to a command name glued from fragments. Member
 	// access by a computed name ($x.('Na'+'me')) is ordinary, so the operator
 	// has to start an expression rather than follow an object.
-	v(classPSLauncherAssembly, "+", `(?:^|[\s;|({=])[&.]\s*\(\s*['"][a-z-]{1,8}['"]\s*\+\s*['"][a-z-]{1,8}['"]`),
+	v(classPSLauncherAssembly, "+", `(?:^|[\s;|({=])[&.]\s*\(\s*['"][a-z-]{1,8}['"]\s*\+\s*['"][a-z-]{1,8}['"]`).withGuard(mayHoldLauncherAssembly),
 	// Format strings whose placeholders are out of order and whose arguments
 	// are fragments: "{2}{0}{1}" -f 'pres','sion','Invoke-Ex'. Once is
 	// localisation; repeated, it is how a command is hidden from a string search.
@@ -209,4 +211,36 @@ var windowsScriptVectors = []vector{
 	// corroborates.
 	v(classPSTcpRelay, "net.sockets", `Net\.Sockets\b`, `\bAcceptTcpClient\b|\bAcceptSocket\b|\.BeginAccept\w*\s*\(|\.Listen\s*\(`,
 		`New-Object\s+(?:System\.)?Net\.Sockets\.TcpClient\b|\.(?:Begin)?Connect\s*\(`),
+}
+
+// mayHoldLauncherAssembly is a cheap guard for the call-operator string-concat
+// pattern `(&|.)\s*\(\s*['"][a-z-]{1,8}['"]\s*\+\s*['"][a-z-]{1,8}['"]`. Every
+// match has a '+' immediately flanked (ignoring \s) by quote bytes (' or ").
+func mayHoldLauncherAssembly(text string) bool {
+	isSpace := func(b byte) bool {
+		return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f'
+	}
+	isQuote := func(b byte) bool { return b == '\'' || b == '"' }
+	for off := 0; off < len(text); {
+		idx := strings.IndexByte(text[off:], '+')
+		if idx < 0 {
+			return false
+		}
+		p := off + idx
+		l := p - 1
+		for l >= 0 && isSpace(text[l]) {
+			l--
+		}
+		if l >= 0 && isQuote(text[l]) {
+			r := p + 1
+			for r < len(text) && isSpace(text[r]) {
+				r++
+			}
+			if r < len(text) && isQuote(text[r]) {
+				return true
+			}
+		}
+		off = p + 1
+	}
+	return false
 }

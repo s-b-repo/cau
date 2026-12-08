@@ -17,11 +17,7 @@ import (
 // ENTRYPOINT, or a credential-stuffed ENV is all readable there. We additionally
 // walk the (bounded) layer tars for well-known entrypoint scripts.
 
-func isDockerImage(data []byte) bool {
-	body, _ := decompressAny(data)
-	if body == nil {
-		body = data
-	}
+func isDockerTar(body []byte) bool {
 	return tarHasMember(body, func(n string) bool {
 		n = strings.TrimPrefix(n, "./")
 		return n == "manifest.json" || n == "oci-layout" || n == "index.json"
@@ -59,9 +55,12 @@ func isEntrypointScript(name string) bool {
 	return strings.Contains(name, "docker-entrypoint.d/")
 }
 
-func parseDocker(data []byte) *container {
+func parseDocker(data, have []byte) *container {
 	c := &container{format: FormatDocker}
-	body, warn := decompressAny(data)
+	body, warn := have, ""
+	if body == nil {
+		body, warn = decompressAny(data)
+	}
 	if body == nil {
 		body = data
 	}

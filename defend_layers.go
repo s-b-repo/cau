@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -441,6 +442,35 @@ func (d *defender) packageSignals() []correlate.Signal {
 	return out
 }
 
+// loadKernelEvents reads the kernel guard log, reusing the parsed slice when
+// the file's size, mtime and inode have not changed since the last pass.
+// Owned solely by processLayer's goroutine.
+func (d *defender) loadKernelEvents() ([]procscan.KernelEvent, error) {
+	if d.kernelEvents == "" {
+		return nil, nil
+	}
+	fi, err := os.Stat(d.kernelEvents)
+	if err != nil {
+		d.kernelLoaded = false
+		d.kernelCache = nil
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("kernel events: %w", err)
+	}
+	stamp := fileStamp{fi.Size(), fi.ModTime(), nodeOf(fi)}
+	if d.kernelLoaded && d.kernelStamp == stamp {
+		return d.kernelCache, nil
+	}
+	events, err := procscan.LoadKernelEvents(d.kernelEvents)
+	if err == nil {
+		d.kernelStamp = stamp
+		d.kernelLoaded = true
+		d.kernelCache = events
+	}
+	return events, err
+}
+
 // processLayer reads the process table and the kernel guard's log. Refusals are
 // events rather than state, so they go in once and survive however many passes
 // land before the next join.
@@ -448,12 +478,9 @@ func (d *defender) processLayer() {
 	if !d.process {
 		return
 	}
-	var events []procscan.KernelEvent
-	if d.kernelEvents != "" {
-		var err error
-		if events, err = procscan.LoadKernelEvents(d.kernelEvents); err != nil {
-			d.warn("[WARN] %s", report.TermSafe(err.Error()))
-		}
+	events, err := d.loadKernelEvents()
+	if err != nil {
+		d.warn("[WARN] %s", report.TermSafe(err.Error()))
 	}
 	ps := procscan.Scan(procscan.Options{ProcRoot: d.procRoot, Intel: d.feed.Load(), KernelEvents: events, Context: d.snapshotContext})
 	// A scan that stopped at a read cap saw part of a process and none of what

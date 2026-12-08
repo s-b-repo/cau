@@ -415,6 +415,9 @@ func cfgOrigin(cfg trust.Config) string {
 // are in on a host that never had it.
 func defendEngine(rules, db, fuzzyPath string, status func(string, ...interface{})) (*scanner.Engine, func(), []startFault, []string) {
 	e := scanner.NewDefaultEngine()
+	// Keep resident scanning bounded to the defender's worker pool rather than
+	// fanning out 14+ goroutines per file across every core on the host.
+	e.SerialDetectors = true
 	closer := func() {}
 	var faults []startFault
 	var loaded []string
@@ -453,6 +456,12 @@ func defendEngine(rules, db, fuzzyPath string, status func(string, ...interface{
 			e.FuzzyDB = fz
 			loaded = append(loaded, p)
 		}
+	}
+	// The daemon only uses fuzzy digests for FuzzyDB lookups (fileSignal never
+	// emits raw TLSH/ssdeep), so skip expensive fuzzy hashing when the DB is
+	// absent or empty.
+	if e.FuzzyDB == nil || e.FuzzyDB.Count() == 0 {
+		e.StaticNoFuzzy = true
 	}
 	return e, closer, faults, loaded
 }

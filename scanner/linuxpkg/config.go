@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"regexp"
 	"strings"
-	"sync"
-
-	"github.com/s-b-repo/cau/internal/prefilter"
+	"unsafe"
 )
 
 // This file extends the detector to executable *configuration*: the files a
@@ -80,7 +78,10 @@ var aptSourceVectors = []vector{
 
 func isAptSources(data []byte) bool {
 	head := data[:min(len(data), maxManifestBytes)]
-	return reDebLine.Match(head) || (bytes.Contains(head, []byte("Types:")) && bytes.Contains(head, []byte("URIs:")))
+	if hasDebLine(head) {
+		return true
+	}
+	return bytes.Contains(head, []byte("Types:")) && bytes.Contains(head, []byte("URIs:"))
 }
 
 var reDebLine = regexp.MustCompile(`(?m)^\s*deb(?:-src)?\s+(?:\[[^\]]*\]\s*)?[a-z]+://`)
@@ -92,47 +93,149 @@ var (
 	reShellRCMark  = regexp.MustCompile(`(?m)^\s*(?:export\s+\w+=|alias\s+\w+=|PATH=|source\s+|\.\s+[~/]|eval\s+")`)
 )
 
-// configFilter says which of the four classification expressions can match a
-// file, so the ones that cannot are not run at all. Every one of them is
-// anchored at a line start and needs a literal from the shape it names, so a
-// file holding none of those literals holds no desktop entry, no unit header, no
-// APT source line and no shell startup directive either.
-//
-// The four ran over the classification head for every file that is not a
-// package, which made them the detector's second-largest cost. One pass over
-// the needles replaces those four runs on the files that could not have matched
-// anyway, which is nearly all of them, and the regex still decides the files
-// that could.
-var configFilter = sync.OnceValue(func() *prefilter.Set {
-	return prefilter.New([]string{
-		reDesktopEntry.String(),
-		reSystemdUnit.String(),
-		reDebLine.String(),
-		reShellRCMark.String(),
-	})
-})
+func isHorizSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\f'
+}
+
+func isRegexSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f'
+}
+
+// onlySpaceSinceNL reports whether every byte on the line before pos is
+// horizontal whitespace (so `(?m)^\s*` can reach pos).
+func onlySpaceSinceNL(b []byte, pos int) bool {
+	for i := pos - 1; i >= 0; i-- {
+		if b[i] == '\n' {
+			return true
+		}
+		if !isHorizSpace(b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func hasDesktopEntry(head []byte) bool {
+	if !bytes.Contains(head, []byte("[Desktop ")) {
+		return false
+	}
+	for off := 0; off < len(head); {
+		idx := bytes.Index(head[off:], []byte("[Desktop "))
+		if idx < 0 {
+			return false
+		}
+		pos := off + idx
+		if pos == 0 || head[pos-1] == '\n' {
+			rest := head[pos:]
+			if bytes.HasPrefix(rest, []byte("[Desktop Entry]")) {
+				return true
+			}
+			if bytes.HasPrefix(rest, []byte("[Desktop Action")) {
+				if reDesktopEntry.Match(rest[:min(len(rest), 256)]) {
+					return true
+				}
+			}
+		}
+		off = pos + 1
+	}
+	return false
+}
+
+func hasSystemdUnit(head []byte) bool {
+	for _, hdr := range [][]byte{[]byte("[Unit]"), []byte("[Service]"), []byte("[Timer]")} {
+		for off := 0; off < len(head); {
+			idx := bytes.Index(head[off:], hdr)
+			if idx < 0 {
+				break
+			}
+			pos := off + idx
+			if pos == 0 || head[pos-1] == '\n' {
+				return true
+			}
+			off = pos + 1
+		}
+	}
+	return false
+}
+
+// hasDebLine checks reDebLine without running an NFA across megabytes of
+// binary data: it uses SIMD bytes.Index to visit only line-leading `deb ` /
+// `deb-src ` candidates when `://` is also present.
+func hasDebLine(head []byte) bool {
+	if !bytes.Contains(head, []byte("://")) {
+		return false
+	}
+	for off := 0; off < len(head); {
+		idx := bytes.Index(head[off:], []byte("deb"))
+		if idx < 0 {
+			return false
+		}
+		pos := off + idx
+		after := pos + 3
+		if onlySpaceSinceNL(head, pos) && after < len(head) {
+			ok := isRegexSpace(head[after])
+			if !ok && bytes.HasPrefix(head[after:], []byte("-src")) && after+4 < len(head) && isRegexSpace(head[after+4]) {
+				ok = true
+			}
+			if ok {
+				// Find start of line and match from there.
+				lineStart := bytes.LastIndexByte(head[:pos], '\n') + 1
+				if reDebLine.Match(head[lineStart:min(len(head), lineStart+4096)]) {
+					return true
+				}
+			}
+		}
+		off = pos + 3
+	}
+	return false
+}
+
+func hasShellRCMark(head []byte) bool {
+	// Fast SIMD search for each case-sensitive keyword at line start.
+	for _, kw := range [][]byte{[]byte("export"), []byte("alias"), []byte("PATH="), []byte("source"), []byte("eval")} {
+		for off := 0; off < len(head); {
+			idx := bytes.Index(head[off:], kw)
+			if idx < 0 {
+				break
+			}
+			pos := off + idx
+			if onlySpaceSinceNL(head, pos) {
+				lineStart := bytes.LastIndexByte(head[:pos], '\n') + 1
+				if reShellRCMark.Match(head[lineStart:min(len(head), lineStart+512)]) {
+					return true
+				}
+			}
+			off = pos + len(kw)
+		}
+	}
+	// Dotted source form: `^\s*\.\s+[~/]`
+	for off := 0; off < len(head); {
+		idx := bytes.IndexByte(head[off:], '.')
+		if idx < 0 {
+			return false
+		}
+		pos := off + idx
+		if pos+2 < len(head) && isRegexSpace(head[pos+1]) && onlySpaceSinceNL(head, pos) {
+			lineStart := bytes.LastIndexByte(head[:pos], '\n') + 1
+			if reShellRCMark.Match(head[lineStart:min(len(head), lineStart+512)]) {
+				return true
+			}
+		}
+		off = pos + 1
+	}
+	return false
+}
 
 // isExecConfig reports whether data is an executable configuration file we scan.
 // It is deliberately specific: a structured desktop/systemd unit, or a shell
 // startup file that actually carries shell directives.
 func isExecConfig(data []byte) bool {
 	head := data[:min(len(data), maxManifestBytes)]
-	hits := configFilter().ScanBytes(head)
-	defer hits.Release()
+	if hasDesktopEntry(head) || hasSystemdUnit(head) || isAptSources(data) {
+		return true
+	}
 	// A shebang means the file is a script, which FormatScript already claims.
-	noShebang := !bytes.HasPrefix(data, []byte("#!"))
-	if hits.May(0) && reDesktopEntry.Match(head) {
-		return true
-	}
-	if hits.May(1) && reSystemdUnit.Match(head) {
-		return true
-	}
-	// APT sources: the deb line, or the deb822 Types/URIs pair, which the
-	// substring search is already cheap enough for.
-	if hits.May(2) && isAptSources(data) {
-		return true
-	}
-	if noShebang && hits.May(3) && reShellRCMark.Match(head) {
+	if !bytes.HasPrefix(data, []byte("#!")) && hasShellRCMark(head) {
 		return true
 	}
 	return false
@@ -140,17 +243,19 @@ func isExecConfig(data []byte) bool {
 
 func parseConfig(data []byte) *container {
 	c := &container{format: FormatConfig}
-	text := string(data[:min(len(data), maxManifestBytes)])
+	head := data[:min(len(data), maxManifestBytes)]
+	text := unsafe.String(unsafe.SliceData(head), len(head)) // audit:ok read-only view over immutable scan buffer; findings clone/truncate excerpts
 
 	// APT / nala repository sources.
-	if isAptSources(data) && !reDesktopEntry.MatchString(text) && !reSystemdUnit.MatchString(text) {
+	isUnit := hasDesktopEntry(head) || hasSystemdUnit(head)
+	if !isUnit && isAptSources(data) {
 		seen := make(map[string]bool)
 		for _, v := range aptSourceVectors {
 			if loc := v.re.FindStringIndex(text); loc != nil && !seen[v.class] {
 				seen[v.class] = true
 				c.findings = append(c.findings, Finding{
 					Class: v.class, Score: v.score, Technique: v.technique, Detail: v.detail,
-					Evidence: excerpt(text, loc[0], loc[1]),
+					Evidence: strings.Clone(excerpt(text, loc[0], loc[1])),
 				})
 			}
 		}
@@ -158,7 +263,6 @@ func parseConfig(data []byte) *container {
 		return c
 	}
 
-	isUnit := reDesktopEntry.MatchString(text) || reSystemdUnit.MatchString(text)
 	if isUnit {
 		// Config-shaped tells over the raw unit text.
 		seen := make(map[string]bool)
@@ -167,7 +271,7 @@ func parseConfig(data []byte) *container {
 				seen[v.class] = true
 				c.findings = append(c.findings, Finding{
 					Class: v.class, Score: v.score, Technique: v.technique, Detail: v.detail,
-					Evidence: excerpt(text, loc[0], loc[1]),
+					Evidence: strings.Clone(excerpt(text, loc[0], loc[1])),
 				})
 			}
 		}
@@ -176,7 +280,7 @@ func parseConfig(data []byte) *container {
 		for _, m := range reExecLine.FindAllStringSubmatch(text, 64) {
 			cmd := strings.TrimSpace(m[1])
 			cmd = strings.TrimPrefix(cmd, "/usr/bin/env ")
-			c.scripts = append(c.scripts, scriptSource{name: "Exec", body: capStr(cmd)})
+			c.scripts = append(c.scripts, scriptSource{name: "Exec", body: strings.Clone(capStr(cmd))})
 		}
 		c.scriptNames = append(c.scriptNames, "unit")
 		return c

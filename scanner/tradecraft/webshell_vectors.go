@@ -153,7 +153,7 @@ func (w *walker) scanRequestFlows(text, origin string) {
 	if strings.Contains(text, "$_") { // PHP's superglobals have one spelling
 		w.scanPHPFlows(text, origin)
 	}
-	if aspXMLHTTP.MatchString(text) {
+	if containsFoldASCII(text, "xmlhttp") && aspXMLHTTP.MatchString(text) {
 		tainted := aspWalk.tainted(text)
 		if ev := aspWalk.reaches(text, aspOpenSink, tainted); ev != "" && aspStreamOut.MatchString(text) {
 			w.add(classASPURLFetch, catalog[classASPURLFetch], origin, ev)

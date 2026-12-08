@@ -1,6 +1,7 @@
 package scanner
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -226,6 +227,48 @@ type Engine struct {
 	// NoFusion leaves ScanResult.Fusion nil. Fusion is on by default because
 	// it costs nothing: it is a view over results already computed.
 	NoFusion bool
+
+	// SerialDetectors runs each file's detectors sequentially on the scanning
+	// worker goroutine (and caps peeler internal parallelism to 1) instead of
+	// fanning out 14+ goroutines per file. Resident daemons set this so total
+	// CPU usage stays strictly bounded by the worker count and never starves
+	// interactive processes on the host.
+	SerialDetectors bool
+}
+
+var (
+	sharedPeelerParallel       = sync.OnceValue(func() *peeler.Peeler { return peeler.New() })
+	sharedPeelerParallelLeaves = sync.OnceValue(func() *peeler.Peeler { return peeler.New(peeler.WithLeaves(maxLeafRescanBytes)) })
+	sharedPeelerSerial         = sync.OnceValue(func() *peeler.Peeler { return peeler.New(peeler.WithParallelism(1)) })
+	sharedPeelerSerialLeaves   = sync.OnceValue(func() *peeler.Peeler {
+		return peeler.New(peeler.WithParallelism(1), peeler.WithLeaves(maxLeafRescanBytes))
+	})
+)
+
+func (e *Engine) peelerFor(data []byte, decoded *safefs.DecodedPrefix) *peeler.Peeler {
+	// Only bzip2 streams use the shared decoded-prefix memo; reusing a single
+	// immutable Peeler for everything else avoids allocating the unwrapper
+	// registry on every scanned file.
+	if bytes.HasPrefix(data, []byte("BZh")) {
+		opts := []peeler.Option{peeler.WithDecoded(decoded)}
+		if e.SerialDetectors {
+			opts = append(opts, peeler.WithParallelism(1))
+		}
+		if e.PeelIndicators {
+			opts = append(opts, peeler.WithLeaves(maxLeafRescanBytes))
+		}
+		return peeler.New(opts...)
+	}
+	if e.SerialDetectors {
+		if e.PeelIndicators {
+			return sharedPeelerSerialLeaves()
+		}
+		return sharedPeelerSerial()
+	}
+	if e.PeelIndicators {
+		return sharedPeelerParallelLeaves()
+	}
+	return sharedPeelerParallel()
 }
 
 func (e *Engine) feed() *intel.Feed {
@@ -445,26 +488,36 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 		detector()
 		return nil
 	}
+	// Small files finish faster inline than spawning 14 goroutines; resident
+	// daemons also set SerialDetectors so worker count is a hard CPU bound.
+	serial := e.SerialDetectors || (data != nil && len(data) < 64<<10)
 	var wg sync.WaitGroup
+	exec := func(name string, detector func()) {
+		p := DetectorPanic{Detector: name}
+		for p.Attempts < detectorAttempts && !p.Recovered {
+			p.Attempts++
+			if r := attempt(name, detector); r == nil {
+				p.Recovered = true
+			} else if p.Value == "" {
+				p.Value = fmt.Sprint(r)
+			}
+		}
+		if p.Attempts == 1 && p.Recovered {
+			return // it simply ran
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		res.Panics = append(res.Panics, p)
+	}
 	run := func(name string, detector func()) {
+		if serial {
+			exec(name, detector)
+			return
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			p := DetectorPanic{Detector: name}
-			for p.Attempts < detectorAttempts && !p.Recovered {
-				p.Attempts++
-				if r := attempt(name, detector); r == nil {
-					p.Recovered = true
-				} else if p.Value == "" {
-					p.Value = fmt.Sprint(r)
-				}
-			}
-			if p.Attempts == 1 && p.Recovered {
-				return // it simply ran
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			res.Panics = append(res.Panics, p)
+			exec(name, detector)
 		}()
 	}
 
@@ -685,18 +738,7 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 	if e.Peel {
 		run("peel", func() {
 			if data != nil {
-				// The compressed stream the package detector already decoded is
-				// the one this walk would decode first, and the stdlib reader
-				// costs its Huffman tables on every reader, so the memo is
-				// shared: one decode per file, whichever detector gets there
-				// first.
-				opts := []peeler.Option{peeler.WithDecoded(decoded)}
-				if e.PeelIndicators {
-					// The leaves are what the rescan below reads; without
-					// them the peel pays nothing for it.
-					opts = append(opts, peeler.WithLeaves(maxLeafRescanBytes))
-				}
-				p := peeler.New(opts...)
+				p := e.peelerFor(data, decoded)
 				// The engine's ScanFile takes no context, so the peel cannot
 				// be cancelled from here; its own budget (nodes, bytes, depth,
 				// wall clock) is what bounds the work.

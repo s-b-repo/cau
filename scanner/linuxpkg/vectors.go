@@ -199,7 +199,7 @@ func ScanText(name, body string) []Finding {
 
 // parallelFrom is the amount of text worth spreading across the CPUs. Below it a
 // goroutine costs more than the regexes it would save: the persistence audit calls
-// this once per line, and a whole binary is what makes it take seconds.
+// this once per line, and a whole script is what makes it take time.
 const parallelFrom = 64 << 10
 
 // scanScripts runs every vector over every extracted script and returns one
@@ -258,13 +258,17 @@ func firstMatch(i int, scripts []scriptSource, hits []prefilter.Hits) *Finding {
 		if !hits[j].May(i) {
 			continue
 		}
-		if loc := v.re.FindStringIndex(s.body); loc != nil {
+		lo, hi, ok := hits[j].Span(i, s.body)
+		if !ok {
+			continue
+		}
+		if loc := v.re.FindStringIndex(s.body[lo:hi]); loc != nil {
 			return &Finding{
 				Class:     v.class,
 				Score:     v.score,
 				Technique: v.technique,
 				Detail:    v.detail,
-				Evidence:  s.name + ": " + excerpt(s.body, loc[0], loc[1]),
+				Evidence:  s.name + ": " + excerpt(s.body, lo+loc[0], lo+loc[1]),
 			}
 		}
 	}
@@ -292,7 +296,7 @@ func excerpt(body string, start, end int) string {
 	frag := body[start:end]
 	frag = strings.Join(strings.Fields(frag), " ")
 	if len(frag) > max {
-		frag = frag[:max] + "…"
+		return strings.Clone(frag[:max]) + "…"
 	}
-	return frag
+	return strings.Clone(frag)
 }

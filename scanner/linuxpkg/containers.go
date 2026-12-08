@@ -100,14 +100,17 @@ func detectAndUnwrap(data []byte, memo *safefs.DecodedPrefix) (Format, []byte, s
 		return FormatAppImage, nil, ""
 	case isSnap(data):
 		return FormatSnap, nil, ""
-	case isDockerImage(data):
+	case isDockerTar(data):
 		return FormatDocker, nil, ""
 	case bytes.HasPrefix(data, magicBzip2), bytes.HasPrefix(data, magicGzip):
-		// One bounded decompression answers both compressed-tar formats, and the
+		// One bounded decompression answers every compressed-tar format, and the
 		// same bytes are handed to the parser so it does not pay for them again.
 		body, warn := decompressPrefix(data, memo)
 		if body == nil {
 			return FormatUnknown, nil, warn
+		}
+		if isDockerTar(body) {
+			return FormatDocker, body, warn
 		}
 		if tarHasMember(body, isArchMetaName) {
 			return FormatArch, body, warn
@@ -161,7 +164,7 @@ func parse(data []byte, format Format, body []byte) *container {
 	case FormatArchive:
 		return parseArchive(data, body)
 	case FormatDocker:
-		return parseDocker(data)
+		return parseDocker(data, body)
 	case FormatPKGBUILD:
 		return parsePKGBUILD(data)
 	case FormatConfig:
@@ -257,7 +260,19 @@ func isFlatpakBundle(data []byte) bool {
 		bytes.Contains(data[:min(len(data), 256)], []byte("xa.metadata"))
 }
 
+// looksLikeText rejects binary files (ELF/PE/Mach-O/images/archives) before
+// running text-format heuristics or regexes over megabytes of machine code.
+func looksLikeText(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	return bytes.IndexByte(data[:min(len(data), 8192)], 0) < 0
+}
+
 func isFlatpakManifest(data []byte) bool {
+	if !looksLikeText(data) {
+		return false
+	}
 	head := data[:min(len(data), maxManifestBytes)]
 	// A flatpak-builder manifest (JSON or YAML) names an app-id and finish-args /
 	// modules. Keep the probe specific so ordinary JSON/YAML is not misfiled.
@@ -374,6 +389,9 @@ func parseAppImage(data []byte) *container {
 // ── bare PKGBUILD / shell maintainer script ──────────────────────────────────────
 
 func isPKGBUILD(data []byte) bool {
+	if !looksLikeText(data) {
+		return false
+	}
 	head := data[:min(len(data), 4096)]
 	return (bytes.Contains(head, []byte("pkgname=")) || bytes.Contains(head, []byte("# Maintainer"))) &&
 		(bytes.Contains(data, []byte("package()")) || bytes.Contains(data, []byte("build()")) || bytes.Contains(data, []byte("source=")))
@@ -591,9 +609,12 @@ func readAllCapped(r io.Reader) []byte {
 	return b
 }
 
-// tarHasMember decompresses (if needed) and reports whether any member name
-// satisfies match. Bounded walk.
+// tarHasMember reports whether a tar buffer has any member name satisfying
+// match. Bounded walk; rejects non-tar inputs before allocating tar.NewReader.
 func tarHasMember(data []byte, match func(name string) bool) bool {
+	if !safefs.IsTarHeader(data) {
+		return false
+	}
 	tr := tar.NewReader(bytes.NewReader(data))
 	for i := 0; i < maxMembers; i++ {
 		hdr, err := tr.Next()

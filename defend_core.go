@@ -72,6 +72,10 @@ const (
 	defendMaxSeen    = 65536
 	// defendMaxScans is libyara's limit on concurrent scans of one ruleset.
 	defendMaxScans = 32
+	// defendMaxWorkers caps resident background scan workers so the always-on
+	// daemon stays responsive to real-time drops without saturating every core
+	// on interactive workstations.
+	defendMaxWorkers = 4
 	// defendResponders bounds the incidents acted on at once in one burst.
 	defendResponders = 64
 	// defendAttempts is how many times a daemon task runs before it waits for its
@@ -92,10 +96,9 @@ const (
 	// exits without them, and without closing the rules they are using.
 	defendStopWait = 5 * time.Second
 	// defendMemoryLimit is the heap the runtime tries to stay under, unless GOMEMLIMIT
-	// says otherwise. It only changes when memory is collected: a large file would
-	// otherwise leave the heap at twice its peak until much later, and past this
-	// the collector works harder rather than the scan failing.
-	defendMemoryLimit = 768 << 20
+	// says otherwise. Keeping the soft cap tight prevents the resident daemon
+	// from ballooning into hundreds of megabytes of idle heap on workstations.
+	defendMemoryLimit = 256 << 20
 	// defendMaxExternal bounds how much telemetry from elsewhere is held for
 	// correlation. Remote evidence is kept rather than consumed, because its
 	// whole value is being there when this host's own layers find the other
@@ -306,8 +309,11 @@ type defender struct {
 	retryBase time.Duration
 
 	// Owned by one layer's goroutine, which never runs twice at once.
-	lastPackage time.Time
-	kernelSeen  map[string]bool // refusals already reported
+	lastPackage  time.Time
+	kernelSeen   map[string]bool // refusals already reported
+	kernelStamp  fileStamp
+	kernelLoaded bool
+	kernelCache  []procscan.KernelEvent
 
 	mu sync.Mutex
 	// running is the executables each layer is currently reading through /proc,
@@ -335,7 +341,10 @@ type defender struct {
 // ready sets up everything a defender needs to run, in either mode.
 func (d *defender) ready() *defender {
 	d.queue = newFileQueue(defendMaxPending, defendRecheck)
-	d.workers = max(2, min(runtime.GOMAXPROCS(0), defendMaxScans)) // respects a CPU quota
+	// Use a fraction of host CPUs (at least 2, at most defendMaxWorkers) so
+	// resident scanning leaves ample headroom for interactive work while still
+	// dedicating workers to live drops and background sweeps.
+	d.workers = max(2, min(runtime.GOMAXPROCS(0)/3, min(defendMaxWorkers, defendMaxScans)))
 	d.slots = make(chan struct{}, d.workers)
 	if d.engine != nil {
 		d.engine.IntelSource = d.feed.Load // the engine sees a reloaded feed too
@@ -698,10 +707,10 @@ func (d *defender) run(w *watch.Watcher, interval time.Duration, stop <-chan str
 				default:
 				}
 				guarded("scan", defendAttempts, func() {
-					// Half the workers never touch the sweep: it is background work
-					// and must not take every core, while what just landed may use
-					// all of them.
-					d.scanWorker(i%2 == 0)
+					// Only worker 0 drains the background sweep backlog so a
+					// periodic tree sweep never takes more than one core, while
+					// every worker serves newly dropped live files at once.
+					d.scanWorker(i != 0)
 					finished = true
 				})
 				if !finished {

@@ -521,7 +521,7 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 	}()
 	d := &defender{
 		engine: engine, procRoot: f.procRoot, persistRoot: f.persistRoot, hostRoot: f.hostRoot,
-		provenance: provenance.New(f.hostRoot),
+		provenance: provenance.NewOwnerOnly(f.hostRoot),
 		feedPath:   resolvedFeed, feedInterval: f.feedInterval,
 		process: !f.noProcess, persistence: !f.noPersistence, snapshotContext: snapshotContext, desktopHost: desktopHost,
 		kernelEvents: kernelPath, canaryManifest: canaryPath,

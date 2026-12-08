@@ -371,10 +371,13 @@ func exactEdgeNeedle(re *syntax.Regexp, left, right bool) (set, bool) {
 		return nil, false
 	}
 	n := needle{text: longestASCII(re.Rune)}
+	if len(n.text) == 0 {
+		return nil, false
+	}
 	if left && decidableEdge(n.text[0]) {
 		n.leftBound = true
 	}
-	if right && decidableEdge(n.text[len(n.text)-1]) {
+	if right && decidableEdge(n.text[len(n.text)-1]) { // audit:ok len(n.text) >= minNeedle checked above
 		n.rightBound = true
 	}
 	return set{n}, true
@@ -403,7 +406,9 @@ func leadingNeedles(re *syntax.Regexp, left, right bool) (set, bool) {
 			pieces[0].leftBound = true
 		}
 		if right {
-			pieces[len(pieces)-1].rightBound = true
+			if n := len(pieces); n > 0 && !pieces[n-1].noRightBound {
+				pieces[n-1].rightBound = true
+			}
 		}
 		for _, p := range pieces {
 			switch p.re.Op {
@@ -453,13 +458,18 @@ func trailingNeedles(re *syntax.Regexp, left, right bool) (set, bool) {
 			pieces[0].leftBound = true
 		}
 		if right {
-			pieces[len(pieces)-1].rightBound = true
+			if n := len(pieces); n > 0 && !pieces[n-1].noRightBound {
+				pieces[n-1].rightBound = true
+			}
 		}
 		for i := len(pieces) - 1; i >= 0; i-- {
 			p := pieces[i]
 			switch p.re.Op {
 			case syntax.OpEndLine, syntax.OpWordBoundary, syntax.OpNoWordBoundary, syntax.OpEmptyMatch:
 				continue
+			}
+			if p.noRightBound {
+				return nil, false
 			}
 			return trailingNeedles(p.re, p.leftBound, p.rightBound)
 		}
@@ -485,9 +495,10 @@ func trailingNeedles(re *syntax.Regexp, left, right bool) (set, bool) {
 // come from a `\b` in the sub list, which constrains the literal at the edge of
 // whatever the part turns out to be.
 type piece struct {
-	re         *syntax.Regexp
-	leftBound  bool
-	rightBound bool
+	re           *syntax.Regexp
+	leftBound    bool
+	rightBound   bool
+	noRightBound bool // true when re is a prefix-only reduction of a repetition (e.g. `-[rf]+`)
 }
 
 // concatCondition is the condition of a concatenation: every part has to match,
@@ -505,7 +516,7 @@ func concatCondition(re *syntax.Regexp, outerLeft, outerRight bool) condition {
 			pieces[0].leftBound = true
 		}
 		if outerRight {
-			if n := len(pieces); n > 0 {
+			if n := len(pieces); n > 0 && !pieces[n-1].noRightBound {
 				pieces[n-1].rightBound = true
 			}
 		}
@@ -574,7 +585,7 @@ func concatPieces(re *syntax.Regexp) []piece {
 	var runLeft, runRight bool
 	flush := func() {
 		if len(run) > 0 {
-			out = append(out, piece{&syntax.Regexp{Op: syntax.OpLiteral, Flags: re.Flags, Rune: run}, runLeft, runRight})
+			out = append(out, piece{re: &syntax.Regexp{Op: syntax.OpLiteral, Flags: re.Flags, Rune: run}, leftBound: runLeft, rightBound: runRight})
 			run = nil
 			runLeft, runRight = false, false
 		}
@@ -586,7 +597,9 @@ func concatPieces(re *syntax.Regexp) []piece {
 			// subs[i-1] below, so a marker with nothing before it is not a right
 			// bound of anything: it is the left bound of what follows.
 			if n := len(out); n > 0 {
-				out[n-1].rightBound = true
+				if !out[n-1].noRightBound {
+					out[n-1].rightBound = true
+				}
 			} else if len(run) > 0 {
 				runRight = true
 			}
@@ -601,6 +614,16 @@ func concatPieces(re *syntax.Regexp) []piece {
 			run = append(run, sub.Rune...)
 			runRight = runRight || right
 			continue
+		}
+		// Coalesce a pending short-literal run (e.g. `.` without FoldCase) with
+		// the following ASCII literal (e.g. `exe` with FoldCase) so `\.exe`
+		// stays one literal and can suffix-fold onto an alternation.
+		if len(run) > 0 && !left && sub.Op == syntax.OpLiteral && isAllASCII(run) && isAllASCII(sub.Rune) {
+			joined := append(append([]rune{}, run...), sub.Rune...)
+			sub = &syntax.Regexp{Op: syntax.OpLiteral, Flags: sub.Flags, Rune: joined}
+			left = runLeft
+			run = nil
+			runLeft, runRight = false, false
 		}
 		// The merge is tried before the run is flushed, because a run in front
 		// of an alternation is the parser's factored prefix, not a part of its
@@ -622,6 +645,7 @@ func concatPieces(re *syntax.Regexp) []piece {
 			if alt, exact, ok := smallCharClassAlt(sub); ok {
 				r := right && exact
 				if merged, ok := prependToBranches(run, alt, runLeft, r); ok {
+					merged.noRightBound = !exact
 					out = append(out, merged)
 					run = nil
 					runLeft, runRight = false, false
@@ -634,15 +658,17 @@ func concatPieces(re *syntax.Regexp) []piece {
 		// otherwise requires the two-letter branch ("at") and ".exe" anywhere in
 		// the file; pushing the trailing literal into every branch requires the
 		// joined literal ("at.exe", "version.dll") instead.
-		if sub.Op == syntax.OpLiteral && !left && len(out) > 0 &&
-			out[len(out)-1].re.Op == syntax.OpAlternate && !out[len(out)-1].rightBound {
-			if merged, ok := appendToBranches(out[len(out)-1].re, sub.Rune, right); ok {
-				out[len(out)-1].re = merged
-				out[len(out)-1].rightBound = false
-				continue
+		if sub.Op == syntax.OpLiteral && !left && len(out) > 0 {
+			prev := &out[len(out)-1] // audit:ok len(out) > 0 checked on line above
+			if prev.re.Op == syntax.OpAlternate && !prev.rightBound && !prev.noRightBound {
+				if merged, ok := appendToBranches(prev.re, sub.Rune, right); ok {
+					prev.re = merged
+					prev.rightBound = false
+					continue
+				}
 			}
 		}
-		out = append(out, piece{sub, left, right})
+		out = append(out, piece{re: sub, leftBound: left, rightBound: right})
 	}
 	flush()
 	return out
@@ -747,7 +773,7 @@ func prependToBranches(lit []rune, alt *syntax.Regexp, left, right bool) (piece,
 		subs = append(subs, rest...)
 		branches = append(branches, &syntax.Regexp{Op: syntax.OpConcat, Flags: b.Flags, Sub: subs})
 	}
-	return piece{&syntax.Regexp{Op: syntax.OpAlternate, Flags: alt.Flags, Sub: branches}, false, false}, true
+	return piece{re: &syntax.Regexp{Op: syntax.OpAlternate, Flags: alt.Flags, Sub: branches}}, true
 }
 
 // appendToBranches appends lit to the end of every branch of alt when every
@@ -787,10 +813,11 @@ func appendToNode(b *syntax.Regexp, lit []rune, right bool) (*syntax.Regexp, boo
 	case syntax.OpAlternate:
 		return appendToBranches(b, lit, right)
 	case syntax.OpConcat:
-		if len(b.Sub) == 0 {
+		n := len(b.Sub)
+		if n == 0 {
 			return nil, false
 		}
-		last := b.Sub[len(b.Sub)-1]
+		last := b.Sub[n-1]
 		if last.Op == syntax.OpWordBoundary {
 			return nil, false
 		}
@@ -798,9 +825,9 @@ func appendToNode(b *syntax.Regexp, lit []rune, right bool) (*syntax.Regexp, boo
 		if !ok {
 			return nil, false
 		}
-		subs := make([]*syntax.Regexp, len(b.Sub))
-		copy(subs, b.Sub[:len(b.Sub)-1])
-		subs[len(subs)-1] = mergedLast
+		subs := make([]*syntax.Regexp, n)
+		copy(subs, b.Sub[:n-1])
+		subs[n-1] = mergedLast
 		return &syntax.Regexp{Op: syntax.OpConcat, Flags: b.Flags, Sub: subs}, true
 	}
 	return nil, false

@@ -1,7 +1,5 @@
 package encchain
 
-import "bytes"
-
 // run is an encoded region. chars is the whole run with interior whitespace
 // removed (the MIME-dewrapped form). starts holds additional decode attempts,
 // one per interior line boundary, so a plain-text preamble joined to the blob
@@ -38,51 +36,82 @@ func isHex(c byte) bool {
 // merge space-separated words into a run.
 func isWrap(c byte) bool { return c == '\r' || c == '\n' || c == '\t' }
 
-// collectRuns scans data for maximal runs of alphabet characters (per member)
+const (
+	clsNone uint8 = 0
+	clsMem  uint8 = 1
+	clsWrap uint8 = 2
+	clsNL   uint8 = 3
+)
+
+var (
+	base64Class = makeRunTable(isBase64)
+	hexClass    = makeRunTable(isHex)
+)
+
+func makeRunTable(member func(byte) bool) [256]uint8 {
+	var t [256]uint8
+	for i := range 256 {
+		b := byte(i)
+		switch {
+		case member(b):
+			t[b] = clsMem
+		case b == '\n':
+			t[b] = clsNL
+		case isWrap(b):
+			t[b] = clsWrap
+		}
+	}
+	return t
+}
+
+// collectRuns scans data for maximal runs of alphabet characters (per tbl)
 // with interior line-wrapping whitespace allowed, and returns those whose
 // alphabet-character count is at least minRun, each with its per-line decode
 // attempts.
-func collectRuns(data []byte, minRun int, kind string, member func(byte) bool) []run {
+//
+// Nearly every run in real files is far shorter than minRun, so the hot loop
+// counts alphabet bytes with a flat 256-byte table first and only copies bytes
+// for runs that actually reach minRun.
+func collectRuns(data []byte, minRun int, kind string, tbl *[256]uint8) []run {
 	var runs []run
-	// Reused, because nearly every run is a word far below minRun, and a file of text
-	// has millions of them.
-	var scratch []byte
-	var lineStarts []int // index into chars where each interior line begins
 	i, n := 0, len(data)
 	for i < n {
-		if !member(data[i]) {
+		if tbl[data[i]] != clsMem {
 			i++
 			continue
 		}
 		start := i
-		chars := scratch[:0]
-		lineStarts = lineStarts[:0]
-		atLineStart := false
+		count := 0
 		for i < n {
-			c := data[i]
-			switch {
-			case member(c):
+			c := tbl[data[i]]
+			if c == clsMem {
+				count++
+				i++
+			} else if c != clsNone {
+				i++
+			} else {
+				break
+			}
+		}
+		if count < minRun {
+			continue
+		}
+		chars := make([]byte, 0, count)
+		var lineStarts []int
+		atLineStart := false
+		for j := start; j < i; j++ {
+			b := data[j]
+			switch tbl[b] {
+			case clsMem:
 				if atLineStart {
 					lineStarts = append(lineStarts, len(chars))
 					atLineStart = false
 				}
-				chars = append(chars, c)
-				i++
-			case c == '\n':
+				chars = append(chars, b)
+			case clsNL:
 				atLineStart = true
-				i++
-			case isWrap(c):
-				i++
-			default:
-				goto done
 			}
 		}
-	done:
-		scratch = chars[:0]
-		if len(chars) < minRun {
-			continue
-		}
-		chars = bytes.Clone(chars) // r keeps it, and scratch is about to be reused
 		r := run{offset: start, kind: kind, chars: chars}
 		for _, ls := range lineStarts {
 			if len(r.starts) >= maxLineStarts {
@@ -98,13 +127,13 @@ func collectRuns(data []byte, minRun int, kind string, member func(byte) bool) [
 }
 
 func base64Runs(data []byte, minRun int) []run {
-	return collectRuns(data, minRun, "base64", isBase64)
+	return collectRuns(data, minRun, "base64", &base64Class)
 }
 
 // hexRuns requires twice the character floor: hex is two characters per byte,
 // and a long pure-hex run is far rarer in benign text than a base64 one.
 func hexRuns(data []byte, minRun int) []run {
-	return collectRuns(data, 2*minRun, "hex", isHex)
+	return collectRuns(data, 2*minRun, "hex", &hexClass)
 }
 
 // firstEncodedRun returns the first base64 or hex run of at least minRun
