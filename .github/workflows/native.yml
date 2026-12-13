@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: stable
           check-latest: true
@@ -70,7 +70,7 @@ jobs:
 
       - name: Set up Windows UCRT64
         if: matrix.os == 'windows' && matrix.arch == 'amd64'
-        uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884 # v2.32.0
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: UCRT64
           path-type: inherit
@@ -81,7 +81,7 @@ jobs:
             mingw-w64-ucrt-x86_64-pkgconf
       - name: Set up Windows CLANGARM64
         if: matrix.os == 'windows' && matrix.arch == 'arm64'
-        uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884 # v2.32.0
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: CLANGARM64
           update: true
