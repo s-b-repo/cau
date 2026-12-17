@@ -22,6 +22,6 @@ pkgbase = cau
 	backup = etc/logrotate.d/cau
 	backup = etc/cau/cau.conf
 	source = https://github.com/s-b-repo/cau/releases/download/v0.8.0/cau-0.8.0.tar.gz
-	sha256sums = cc30c59cd32a8e792c31dd695d015d677e779ad4d387cb518e85712f5d58d519
+	sha256sums = 4b1a8900bbafd6093dac42fce9dea86d5175c36b8c0c903b662bdb864d79dedb
 
 pkgname = cau
