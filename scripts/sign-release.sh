@@ -63,7 +63,7 @@ done
 umask 077
 keyfile=$(mktemp)
 trusted_tmp=
-trap 'shred -u -- "$keyfile" || rm -f -- "$keyfile"; [ -n "$trusted_tmp" ] && rm -rf -- "$trusted_tmp"' EXIT
+trap '[ -e "$keyfile" ] && { shred -u -- "$keyfile" || rm -f -- "$keyfile"; }; [ -n "$trusted_tmp" ] && rm -rf -- "$trusted_tmp"' EXIT
 printf '%s' "$CAU_RELEASE_SIGNING_KEY" > "$keyfile"
 unset CAU_RELEASE_SIGNING_KEY
 chmod 0755 "$engine" "$dist/cau-mcp-$version-linux-amd64"
@@ -87,11 +87,14 @@ else
     script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
     repo_root=$(dirname -- "$script_dir")
     trusted_tmp=$(mktemp -d)
-    if ! (cd "$repo_root" && go build -trimpath -o "$trusted_tmp/cau-trusted" .); then
+    trusted_engine="$trusted_tmp/cau-$version-linux-amd64"
+    # Build with the exact same release recipe (VERSION, CONTENT_DIGEST,
+    # -trimpath, -buildmode=pie) so the trusted engine's digest matches the
+    # staged release binary for selftest recording and verify-self.
+    if ! make -C "$repo_root" build VERSION="$version" BINARY="$trusted_engine"; then
         echo "building the trusted engine from $repo_root failed; refusing to sign with the staged binary" >&2
         exit 1
     fi
-    trusted_engine="$trusted_tmp/cau-trusted"
 fi
 
 "$trusted_engine" bundle update --db signatures/hashes.txt --sign-key "$keyfile" \
@@ -99,7 +102,15 @@ fi
 "$trusted_engine" selftest --record --sign-key "$keyfile" --manifest "$dist/integrity.json"
 printf '%s\n' "$CAU_RELEASE_PUBLIC_KEY" > "$dist/release-pubkey.hex"
 "$trusted_engine" bundle checksums --sign-key "$keyfile" --out "$dist" "$dist"/*
-"$trusted_engine" verify-self --from "$dist" --pubkey "$dist/release-pubkey.hex"
+# Shred the signing key before running post-sign verification so no staged
+# artifact can ever read it.
+shred -u -- "$keyfile" || rm -f -- "$keyfile"
+if cmp -s "$trusted_engine" "$engine"; then
+    "$trusted_engine" verify-self --from "$dist" --pubkey "$dist/release-pubkey.hex" \
+        --name "cau-$version-linux-amd64"
+else
+    "$engine" verify-self --from "$dist" --pubkey "$dist/release-pubkey.hex"
+fi
 (
     cd "$dist"
     sha256sum --strict --check SHA256SUMS
