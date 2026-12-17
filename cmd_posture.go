@@ -63,6 +63,19 @@ Exit codes: 0 settings observed, 2 incomplete or unsupported, 3 output error,
 		disk := settings.DiskEncryption
 		fmt.Fprintf(&output, "Disk encryption %s (%s)\n  protection=%s volume=%s\n",
 			disk.Status, disk.Source, disk.Protection, disk.Volume)
+		if settings.MAC != nil {
+			fmt.Fprintf(&output, "MAC selinux=%s apparmor=%s", settings.MAC.SELinux, settings.MAC.AppArmor)
+			if len(settings.MAC.LSMs) > 0 {
+				fmt.Fprintf(&output, " lsms=%s", strings.Join(settings.MAC.LSMs, ","))
+			}
+			output.WriteByte('\n')
+		}
+		if kh := settings.KernelHardening; kh != nil {
+			fmt.Fprintf(&output, "Kernel hardening lockdown=%s secure_boot=%s\n", kh.Lockdown, kh.SecureBoot)
+			if len(kh.WeakenedSysctls) > 0 {
+				fmt.Fprintf(&output, "  weakened_sysctls=%s\n", strings.Join(kh.WeakenedSysctls, ", "))
+			}
+		}
 		_, err = io.WriteString(stdout, output.String())
 	}
 	if err != nil {

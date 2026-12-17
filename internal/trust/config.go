@@ -35,6 +35,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 // DefaultConfigPath is where the Linux packages install the agent's configuration.
@@ -138,17 +140,26 @@ func LoadConfig(path string) (Config, error) {
 	if path == "" {
 		path = DefaultConfigPathForOS()
 	}
-	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+	// Open first, then verify the descriptor: a stat-then-open checks one
+	// file and reads another if the path is swapped for a symlink to a
+	// passing target in between. OpenNoFollow (O_NOFOLLOW|O_NONBLOCK, then
+	// fstat) refuses a final-component symlink and cannot block on a FIFO;
+	// type, mode and owner are then verified on the opened file itself.
+	// The directory check stays path-based and best-effort, as in CheckFile.
+	f, info, err := safefs.OpenNoFollow(path)
+	if errors.Is(err, os.ErrNotExist) {
 		return Config{}, nil
 	}
-	if err := CheckFile(path); err != nil {
-		return Config{}, err
+	if errors.Is(err, safefs.ErrNotRegular) {
+		return Config{}, fmt.Errorf("%w: %s: %v", ErrUnsafePath, path, err)
 	}
-	f, err := os.Open(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("trust: open %s: %w", path, err)
 	}
 	defer f.Close()
+	if err := checkFileInfo(path, info); err != nil {
+		return Config{}, err
+	}
 	cfg, err := parseConfig(f)
 	if err != nil {
 		return Config{}, fmt.Errorf("trust: %s: %w", path, err)
@@ -409,6 +420,18 @@ func CheckFile(path string) error {
 	if err != nil {
 		return fmt.Errorf("%w: %s: %v", ErrUnsafePath, path, err)
 	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: %s is a symlink, whose target can be repointed after this check", ErrUnsafePath, path)
+	}
+	return checkFileInfo(path, info)
+}
+
+// checkFileInfo verifies type, mode and owner on an already-obtained
+// FileInfo — from an open descriptor when the caller opened first with
+// O_NOFOLLOW (LoadConfig), or from Lstat in CheckFile. The directory check
+// is by path and therefore best-effort: a directory swapped after the check
+// is the residual the file-descriptor checks cannot close.
+func checkFileInfo(path string, info os.FileInfo) error {
 	if info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("%w: %s is a symlink, whose target can be repointed after this check", ErrUnsafePath, path)
 	}

@@ -30,6 +30,10 @@ func KernelClass(class string) bool { return strings.HasPrefix(class, "procscan.
 // a process's stdio, from one definition.
 func IsInterpreter(comm string) bool { return isInterpreter(comm) }
 
+// IsInterpreterOrExe checks both comm and the backing executable basename so
+// prctl(PR_SET_NAME) camouflage cannot hide an interpreter.
+func IsInterpreterOrExe(comm, exe string) bool { return isInterpreterProc(comm, exe) }
+
 // IsRelayTool reports whether a process name is a program that carries another
 // program's bytes across the network.
 func IsRelayTool(comm string) bool { return isRelayTool(comm) }
@@ -39,6 +43,17 @@ func IsRelayTool(comm string) bool { return isRelayTool(comm) }
 // openssl and busybox carry bytes too, but they also run on every host all day
 // for legitimate reasons, so an outbound connection from one is not a signal.
 func IsShellRelay(comm string) bool { return shellRelays[comm] }
+
+// IsShellRelayOrExe checks both comm and the backing executable basename.
+func IsShellRelayOrExe(comm, exe string) bool {
+	if shellRelays[comm] {
+		return true
+	}
+	if exeBase := baseName(strings.TrimSuffix(exe, " (deleted)")); exeBase != "" {
+		return shellRelays[exeBase]
+	}
+	return false
+}
 
 var shellRelays = map[string]bool{
 	"nc": true, "ncat": true, "netcat": true, "nc.openbsd": true, "nc.traditional": true,

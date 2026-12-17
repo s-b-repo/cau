@@ -50,6 +50,9 @@ func (s *Server) toolPeelFile(raw json.RawMessage) (interface{}, *rpcError) {
 	if err != nil {
 		return toolErr("peel_file: %v", err)
 	}
+	if err := s.deps.Sandbox.Verify(real); err != nil {
+		return toolErr("peel_file: %v", err)
+	}
 	data, _, err := safefs.ReadFileNoFollow(real, s.deps.Sandbox.MaxBytes())
 	if err != nil {
 		return toolErr("peel_file: %v", err)
@@ -163,6 +166,9 @@ func (s *Server) toolFirmwareImage(raw json.RawMessage) (interface{}, *rpcError)
 	}
 	if size > limit {
 		return toolErr("firmware_image: file is %d bytes, over the %d-byte firmware cap", size, limit)
+	}
+	if err := s.deps.Sandbox.Verify(real); err != nil {
+		return toolErr("firmware_image: %v", err)
 	}
 	data, _, err := safefs.ReadFileNoFollow(real, limit)
 	if err != nil {
@@ -372,6 +378,18 @@ func (s *Server) toolBootScan(raw json.RawMessage) (interface{}, *rpcError) {
 			return toolErr("boot_scan: dbx_reference: %v", err)
 		}
 		opts.DBXReference = real
+	}
+
+	// Re-verify containment immediately before the scan opens anything: a
+	// component swapped since resolution must not be followed into the
+	// (path-based) bootscan reads.
+	for _, p := range append(append(append([]string{}, opts.Disks...), opts.ESP, opts.EFIVars), opts.Sysfs, opts.DBXReference) {
+		if p == "" {
+			continue
+		}
+		if err := s.deps.Sandbox.Verify(p); err != nil {
+			return toolErr("boot_scan: %v", err)
+		}
 	}
 
 	r := bootscan.Run(opts)
@@ -586,6 +604,9 @@ func (s *Server) toolHardwareIdentity(raw json.RawMessage) (interface{}, *rpcErr
 	}
 	real, err := s.deps.Sandbox.ResolveDirEntry(args.Sysfs)
 	if err != nil {
+		return toolErr("hardware_identity: %v", err)
+	}
+	if err := s.deps.Sandbox.Verify(real); err != nil {
 		return toolErr("hardware_identity: %v", err)
 	}
 	snap, err := hwanchor.Capture(hwanchor.Options{Sysfs: real})

@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf16"
+
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 // Bounds. A hostile image controls every length field in these structures.
@@ -101,16 +103,18 @@ const (
 // boot structures.
 func ScanDisk(path string) (*DiskReport, []Finding) {
 	// A disk is a regular file or a device, so the open cannot insist on a
-	// regular file; a FIFO or a socket is refused before it, because opening
-	// a FIFO for reading waits for a writer that never comes.
-	if fi, err := os.Stat(path); err == nil && fi.Mode()&(os.ModeNamedPipe|os.ModeSocket) != 0 {
-		return &DiskReport{Path: path, Error: "not a disk image or a block device (" + fi.Mode().Type().String() + ")"}, nil
-	}
-	f, err := os.Open(path) // read-only by construction
+	// regular file; a FIFO or a socket is refused instead. The open itself
+	// is O_NONBLOCK and the type is asked of the descriptor, so a FIFO
+	// swapped in after any stat still cannot block the scan (a stat-then-
+	// open raced the swap, and a plain open of a FIFO waits for a writer).
+	f, fi, err := safefs.OpenNonBlock(path) // read-only by construction
 	if err != nil {
 		return &DiskReport{Path: path, Error: err.Error()}, nil
 	}
 	defer f.Close()
+	if fi.Mode()&(os.ModeNamedPipe|os.ModeSocket|os.ModeDir) != 0 || (!fi.Mode().IsRegular() && fi.Mode()&os.ModeDevice == 0) {
+		return &DiskReport{Path: path, Error: "not a disk image or a block device (" + fi.Mode().Type().String() + ")"}, nil
+	}
 	var size int64
 	// Seeking to the end gives the size of a regular file and of a block
 	// device alike; Stat reports 0 for the latter.

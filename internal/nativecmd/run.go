@@ -5,8 +5,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 )
 
@@ -28,6 +33,62 @@ func UnixCombined(ctx context.Context, path string, args ...string) ([]byte, err
 
 func unixEnvironment() []string {
 	return []string{"LC_ALL=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
+}
+
+// TrustedDirs are the only directories searched for a bare tool name. A
+// caller-controlled PATH is never searched for a privileged helper: a
+// directory the attacker can write to plants an `nft` that runs as root.
+var TrustedDirs = []string{"/usr/sbin", "/usr/bin", "/sbin", "/bin"}
+
+// FixedEnv is the environment a resolved tool runs with: a fixed search
+// path (never the caller's) and a fixed locale.
+func FixedEnv() []string {
+	return unixEnvironment()
+}
+
+func isExecutableRegular(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0
+}
+
+// ResolveInDirs resolves name to an absolute executable path searching only
+// dirs (in order), never PATH. A name containing a path separator is taken
+// as the operator's explicit relative/absolute path, made absolute and
+// required to be an executable regular file. Resolution fails visibly —
+// there is no PATH fallback.
+func ResolveInDirs(name string, dirs []string) (string, error) {
+	if runtime.GOOS == "windows" && !strings.ContainsRune(name, filepath.Separator) {
+		// The trusted-dirs model is Unix-shaped; on Windows fall back to
+		// LookPath and document that callers there get PATH semantics.
+		return exec.LookPath(name)
+	}
+	if strings.ContainsRune(name, filepath.Separator) {
+		abs, err := filepath.Abs(name)
+		if err != nil {
+			return "", err
+		}
+		if !isExecutableRegular(abs) {
+			return "", fmt.Errorf("%s: not an executable regular file", abs)
+		}
+		return abs, nil
+	}
+	for _, dir := range dirs {
+		candidate := filepath.Join(dir, name)
+		if runtime.GOOS == "windows" {
+			if _, err := os.Stat(candidate + ".exe"); err == nil {
+				candidate += ".exe"
+			}
+		}
+		if isExecutableRegular(candidate) {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("%s: not found in trusted directories %v", name, dirs)
+}
+
+// ResolveTrusted resolves name in TrustedDirs. See ResolveInDirs.
+func ResolveTrusted(name string) (string, error) {
+	return ResolveInDirs(name, TrustedDirs)
 }
 
 func run(ctx context.Context, path string, env []string, input io.Reader, combined bool, args ...string) ([]byte, bool, error) {

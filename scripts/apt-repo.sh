@@ -17,6 +17,13 @@
 #   --signing-key KEYID    GPG key id used to sign Release (optional; without
 #                          it the repository is built unsigned and warned about,
 #                          which apt will refuse to use until you sign it)
+#
+# The public key is written to <out>/pubkey.asc and its fingerprint printed.
+# Compare that fingerprint out-of-band (a channel other than the one serving
+# the key) before anyone installs it. Set CAU_KEY_FPR to the expected
+# fingerprint (spaces/case ignored) to make the script verify the exported
+# key against it and fail closed on any mismatch; unset, it warns loudly
+# instead of verifying.
 #   --out PATH             repository root (default: ./aptrepo)
 #   --help                 print this help and exit
 set -eu
@@ -135,6 +142,37 @@ if [ -n "$signkey" ]; then
 else
     echo "WARNING: not signed. Clients must then trust the repository with"
     echo "         'trusted=yes', or you sign it later with --signing-key."
+fi
+
+# Publish the public half of the signing key next to the repository and print
+# its fingerprint. A client that installs a key served from the same origin
+# as the packages has authenticated nothing: the fingerprint is the part an
+# operator must compare over a second channel. When CAU_KEY_FPR is set the
+# comparison is enforced here, fail-closed; when it is not set the script
+# says so at full volume rather than letting the printout look like a check.
+if [ -n "$signkey" ]; then
+    gpg --batch --yes --export --armor "$signkey" > "$out/pubkey.asc"
+    fpr=$(gpg --batch --with-colons --show-keys "$out/pubkey.asc" \
+        | awk -F: '$1 == "fpr" { print $10; exit }')
+    [ -n "$fpr" ] || { echo "cannot read fingerprint of exported key" >&2; exit 1; }
+    echo "== repository signing-key fingerprint"
+    echo "   $fpr"
+    echo "   public key: $out/pubkey.asc (chmod 0644)"
+    chmod 0644 "$out/pubkey.asc"
+    if [ -n "${CAU_KEY_FPR:-}" ]; then
+        want=$(printf '%s' "$CAU_KEY_FPR" | tr -d ' \t' | tr '[:lower:]' '[:upper:]')
+        got=$(printf '%s' "$fpr" | tr -d ' \t' | tr '[:lower:]' '[:upper:]')
+        if [ "$want" != "$got" ]; then
+            echo "ERROR: CAU_KEY_FPR mismatch: wanted $want, exported key is $got" >&2
+            echo "       refusing to leave a pubkey.asc that does not match the pinned fingerprint" >&2
+            exit 1
+        fi
+        echo "   verified against CAU_KEY_FPR"
+    else
+        echo "WARNING: CAU_KEY_FPR is not set, so the fingerprint above was NOT verified by this script."
+        echo "         Compare it out-of-band before anyone installs $out/pubkey.asc, or re-run with"
+        echo "         CAU_KEY_FPR=<fingerprint> to enforce the comparison fail-closed."
+    fi
 fi
 
 cat <<EOF

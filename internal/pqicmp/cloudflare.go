@@ -3,16 +3,24 @@ package pqicmp
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -27,6 +35,8 @@ type CloudflareConfig struct {
 	ServiceURL        string   `json:"service_url,omitempty"`
 	TrustedProxyCIDRs []string `json:"trusted_proxy_cidrs,omitempty"`
 	AccessAudience    string   `json:"access_audience,omitempty"`
+	AccessTeamDomain  string   `json:"access_team_domain,omitempty"`
+	AccessJWKSURL     string   `json:"access_jwks_url,omitempty"`
 	RequireCFAccess   bool     `json:"require_cf_access,omitempty"`
 }
 
@@ -77,16 +87,18 @@ func extractHostIP(remoteAddr string) string {
 	return host
 }
 
-// ValidateCloudflareAccess verifies Cloudflare Access Zero-Trust assertion
-// headers when cf.RequireCFAccess is enabled. This is an outer transport-layer
-// defense in addition to CAU's mandatory ACL + Double 8-Digit TOTP.
+// ValidateCloudflareAccess cryptographically verifies Cloudflare Access
+// Zero-Trust JWT assertions (RS256/RS384/RS512/ES256) against the configured
+// Cloudflare Access JWKS endpoint when cf.RequireCFAccess is enabled. Fails
+// closed if no JWKS/team domain is configured or if signature verification fails.
 func ValidateCloudflareAccess(r *http.Request, cf CloudflareConfig, now time.Time) error {
 	if !cf.Enabled || !cf.RequireCFAccess {
 		return nil
 	}
-	// Accept either a valid Cf-Access-Jwt-Assertion (human/service via Access)
-	// or explicit CF-Access-Client-Id + CF-Access-Client-Secret (service token
-	// forwarded from Cloudflare edge over trusted loopback tunnel).
+	jwksURL := cfJWKSURL(cf)
+	if jwksURL == "" {
+		return errors.New("pqicmp: RequireCFAccess is enabled but neither AccessTeamDomain nor AccessJWKSURL is configured (fail-closed)")
+	}
 	jwtStr := strings.TrimSpace(r.Header.Get("Cf-Access-Jwt-Assertion"))
 	if jwtStr == "" {
 		return errors.New("pqicmp: missing Cf-Access-Jwt-Assertion header")
@@ -94,6 +106,34 @@ func ValidateCloudflareAccess(r *http.Request, cf CloudflareConfig, now time.Tim
 	parts := strings.Split(jwtStr, ".")
 	if len(parts) != 3 {
 		return errors.New("pqicmp: malformed Cf-Access-Jwt-Assertion JWT")
+	}
+	hdrBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return errors.New("pqicmp: invalid Cf-Access-Jwt-Assertion header encoding")
+	}
+	var hdr struct {
+		Alg string `json:"alg"`
+		Kid string `json:"kid"`
+	}
+	if err := json.Unmarshal(hdrBytes, &hdr); err != nil {
+		return errors.New("pqicmp: invalid Cf-Access-Jwt-Assertion header")
+	}
+	switch hdr.Alg {
+	case "RS256", "RS384", "RS512", "ES256":
+	default:
+		return fmt.Errorf("pqicmp: unsupported Cf-Access-Jwt-Assertion alg %q", hdr.Alg)
+	}
+	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil || len(sigBytes) == 0 {
+		return errors.New("pqicmp: invalid Cf-Access-Jwt-Assertion signature encoding")
+	}
+	key, err := fetchCFJWK(r.Context(), jwksURL, hdr.Kid, now)
+	if err != nil {
+		return fmt.Errorf("pqicmp: verify Cf-Access-Jwt-Assertion key: %w", err)
+	}
+	signingInput := []byte(parts[0] + "." + parts[1])
+	if err := verifyJWTSignature(hdr.Alg, key, signingInput, sigBytes); err != nil {
+		return fmt.Errorf("pqicmp: Cf-Access-Jwt-Assertion signature invalid: %w", err)
 	}
 	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
@@ -127,6 +167,184 @@ func ValidateCloudflareAccess(r *http.Request, cf CloudflareConfig, now time.Tim
 		}
 	}
 	return nil
+}
+
+func cfJWKSURL(cf CloudflareConfig) string {
+	if u := strings.TrimSpace(cf.AccessJWKSURL); u != "" {
+		return u
+	}
+	dom := strings.TrimSpace(cf.AccessTeamDomain)
+	if dom == "" {
+		return ""
+	}
+	dom = strings.TrimSuffix(dom, "/")
+	if !strings.HasPrefix(dom, "https://") && !strings.HasPrefix(dom, "http://") {
+		dom = "https://" + dom
+	}
+	if strings.HasSuffix(dom, "/cdn-cgi/access/certs") {
+		return dom
+	}
+	return dom + "/cdn-cgi/access/certs"
+}
+
+type jwksCacheEntry struct {
+	fetchedAt time.Time
+	keys      map[string]crypto.PublicKey
+	anyKey    crypto.PublicKey
+}
+
+var (
+	cfJWKSMu    sync.Mutex
+	cfJWKSCache = map[string]jwksCacheEntry{}
+	cfJWKSHTTP  = &http.Client{Timeout: 8 * time.Second}
+)
+
+func fetchCFJWK(ctx context.Context, jwksURL, kid string, now time.Time) (crypto.PublicKey, error) {
+	cfJWKSMu.Lock()
+	ent, ok := cfJWKSCache[jwksURL]
+	if ok && now.Sub(ent.fetchedAt) < 15*time.Minute {
+		if kid != "" {
+			if k, found := ent.keys[kid]; found {
+				cfJWKSMu.Unlock()
+				return k, nil
+			}
+		} else if ent.anyKey != nil {
+			cfJWKSMu.Unlock()
+			return ent.anyKey, nil
+		}
+	}
+	cfJWKSMu.Unlock()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, jwksURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := cfJWKSHTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("JWKS endpoint returned HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Keys []struct {
+			Kty string `json:"kty"`
+			Kid string `json:"kid"`
+			N   string `json:"n"`
+			E   string `json:"e"`
+			Crv string `json:"crv"`
+			X   string `json:"x"`
+			Y   string `json:"y"`
+		} `json:"keys"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, fmt.Errorf("parse JWKS: %w", err)
+	}
+	keys := make(map[string]crypto.PublicKey, len(doc.Keys))
+	var anyKey crypto.PublicKey
+	for _, k := range doc.Keys {
+		var pub crypto.PublicKey
+		switch k.Kty {
+		case "RSA":
+			nb, err1 := base64.RawURLEncoding.DecodeString(k.N)
+			eb, err2 := base64.RawURLEncoding.DecodeString(k.E)
+			if err1 != nil || err2 != nil || len(nb) < 128 || len(eb) == 0 || len(eb) > 8 {
+				continue
+			}
+			var eVal int
+			for _, b := range eb {
+				eVal = (eVal << 8) | int(b)
+			}
+			if eVal < 3 {
+				continue
+			}
+			pub = &rsa.PublicKey{N: new(big.Int).SetBytes(nb), E: eVal}
+		case "EC":
+			if k.Crv != "P-256" {
+				continue
+			}
+			xb, err1 := base64.RawURLEncoding.DecodeString(k.X)
+			yb, err2 := base64.RawURLEncoding.DecodeString(k.Y)
+			if err1 != nil || err2 != nil {
+				continue
+			}
+			pub = &ecdsa.PublicKey{
+				Curve: elliptic.P256(),
+				X:     new(big.Int).SetBytes(xb),
+				Y:     new(big.Int).SetBytes(yb),
+			}
+		default:
+			continue
+		}
+		if anyKey == nil {
+			anyKey = pub
+		}
+		if k.Kid != "" {
+			keys[k.Kid] = pub
+		}
+	}
+	if anyKey == nil {
+		return nil, errors.New("no usable signing keys in JWKS")
+	}
+	cfJWKSMu.Lock()
+	cfJWKSCache[jwksURL] = jwksCacheEntry{fetchedAt: now, keys: keys, anyKey: anyKey}
+	cfJWKSMu.Unlock()
+
+	if kid != "" {
+		if k, found := keys[kid]; found {
+			return k, nil
+		}
+		return nil, fmt.Errorf("JWKS has no key matching kid %q", kid)
+	}
+	return anyKey, nil
+}
+
+func verifyJWTSignature(alg string, pub crypto.PublicKey, signingInput, sig []byte) error {
+	switch alg {
+	case "RS256":
+		rk, ok := pub.(*rsa.PublicKey)
+		if !ok {
+			return errors.New("key type mismatch for RS256")
+		}
+		sum := sha256.Sum256(signingInput)
+		return rsa.VerifyPKCS1v15(rk, crypto.SHA256, sum[:], sig)
+	case "RS384":
+		rk, ok := pub.(*rsa.PublicKey)
+		if !ok {
+			return errors.New("key type mismatch for RS384")
+		}
+		sum := sha512.Sum384(signingInput)
+		return rsa.VerifyPKCS1v15(rk, crypto.SHA384, sum[:], sig)
+	case "RS512":
+		rk, ok := pub.(*rsa.PublicKey)
+		if !ok {
+			return errors.New("key type mismatch for RS512")
+		}
+		sum := sha512.Sum512(signingInput)
+		return rsa.VerifyPKCS1v15(rk, crypto.SHA512, sum[:], sig)
+	case "ES256":
+		ek, ok := pub.(*ecdsa.PublicKey)
+		if !ok {
+			return errors.New("key type mismatch for ES256")
+		}
+		if len(sig) != 64 {
+			return errors.New("invalid ES256 signature length")
+		}
+		sum := sha256.Sum256(signingInput)
+		r := new(big.Int).SetBytes(sig[:32])
+		s := new(big.Int).SetBytes(sig[32:])
+		if !ecdsa.Verify(ek, sum[:], r, s) {
+			return errors.New("ECDSA signature verification failed")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported alg %q", alg)
+	}
 }
 
 // GenerateCloudflaredConfig emits a ready-to-use cloudflared ingress YAML

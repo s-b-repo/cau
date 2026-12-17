@@ -1,10 +1,15 @@
 package pqicmp
 
 import (
+	"bytes"
 	"context"
+	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -302,7 +307,28 @@ func TestCloudflareTunnelAndHTTPSFEC1of4Recovery(t *testing.T) {
 		t.Fatalf("spoofed CF-Connecting-IP from untrusted peer must be ignored, got %q", ip)
 	}
 
-	// 2. Verify Cloudflare Access JWT audience & expiry validation.
+	// 2. Verify Cloudflare Access JWT cryptographic RS256 signature, audience & expiry validation.
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var eBytes [4]byte
+	binary.BigEndian.PutUint32(eBytes[:], uint32(rsaKey.PublicKey.E))
+	eTrim := bytes.TrimLeft(eBytes[:], "\x00")
+	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys": []map[string]any{{
+				"kty": "RSA",
+				"kid": "cf-test-kid",
+				"alg": "RS256",
+				"n":   base64.RawURLEncoding.EncodeToString(rsaKey.PublicKey.N.Bytes()),
+				"e":   base64.RawURLEncoding.EncodeToString(eTrim),
+			}},
+		})
+	}))
+	defer jwksSrv.Close()
+	cfCfg.AccessJWKSURL = jwksSrv.URL
+
 	if err := ValidateCloudflareAccess(reqFromCF, cfCfg, time.Now()); err == nil {
 		t.Fatal("expected missing Cf-Access-Jwt-Assertion to fail")
 	}
@@ -311,11 +337,23 @@ func TestCloudflareTunnelAndHTTPSFEC1of4Recovery(t *testing.T) {
 		"exp": time.Now().Add(5 * time.Minute).Unix(),
 		"nbf": time.Now().Add(-1 * time.Minute).Unix(),
 	})
-	fakeJWT := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256"}`)) + "." +
-		base64.RawURLEncoding.EncodeToString(payloadJSON) + ".sig"
-	reqFromCF.Header.Set("Cf-Access-Jwt-Assertion", fakeJWT)
+	hdrB64 := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","kid":"cf-test-kid"}`))
+	payB64 := base64.RawURLEncoding.EncodeToString(payloadJSON)
+	// Forged unsigned/garbage signature must fail closed.
+	reqFromCF.Header.Set("Cf-Access-Jwt-Assertion", hdrB64+"."+payB64+".forgedsig")
+	if err := ValidateCloudflareAccess(reqFromCF, cfCfg, time.Now()); err == nil {
+		t.Fatal("expected forged CF Access JWT signature to be rejected")
+	}
+	// Real RS256-signed JWT from the configured JWKS passes.
+	digest := sha256.Sum256([]byte(hdrB64 + "." + payB64))
+	sigRaw, err := rsa.SignPKCS1v15(rand.Reader, rsaKey, crypto.SHA256, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	validJWT := hdrB64 + "." + payB64 + "." + base64.RawURLEncoding.EncodeToString(sigRaw)
+	reqFromCF.Header.Set("Cf-Access-Jwt-Assertion", validJWT)
 	if err := ValidateCloudflareAccess(reqFromCF, cfCfg, time.Now()); err != nil {
-		t.Fatalf("expected valid CF Access JWT to pass, got %v", err)
+		t.Fatalf("expected valid RS256-signed CF Access JWT to pass, got %v", err)
 	}
 
 	// 3. End-to-end 4-packet QUIC-FEC hybrid PQ delivery over HTTPS / Cloudflare Tunnel

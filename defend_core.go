@@ -281,9 +281,10 @@ type defender struct {
 	// sink forwards every raised incident to a SIEM. It is nil when no
 	// forwarder is configured, and when it is set it never blocks emit: a
 	// manager that is down or slow costs queued events, not detection.
-	sink    *forward.Sink
-	pqSink  *forward.Sink
-	product forward.Product
+	sink          *forward.Sink
+	collectorSink *forward.Sink
+	pqSink        *forward.Sink
+	product       forward.Product
 
 	// guard is the signed baseline of everything the agent reads, and answers
 	// "has this been tampered with" without the caller needing to know whether
@@ -633,6 +634,38 @@ func appendNetworkView(signals, network, external []correlate.Signal) []correlat
 	return signals
 }
 
+// responseLimiter bounds how many incident responses run at once. Excess
+// responses queue (they are not dropped — a dropped response is a lost
+// quarantine), and every queueing is logged with a running count so a
+// backlog is visible rather than silent. inflight counts spawned-but-not-
+// finished responses for the shutdown deadline's unfinished report.
+type responseLimiter struct {
+	sem      chan struct{}
+	inflight atomic.Int64
+	queued   atomic.Int64 // cumulative responses that had to wait
+	logf     func(format string, args ...interface{})
+}
+
+func newResponseLimiter(n int, logf func(string, ...interface{})) *responseLimiter {
+	return &responseLimiter{sem: make(chan struct{}, n), logf: logf}
+}
+
+func (l *responseLimiter) run(fn func()) {
+	l.inflight.Add(1)
+	defer l.inflight.Add(-1)
+	select {
+	case l.sem <- struct{}{}:
+	default:
+		n := l.queued.Add(1)
+		if l.logf != nil {
+			l.logf("[WARN] response capacity reached: queueing response (queueing event %d, %d unfinished)", n, l.inflight.Load())
+		}
+		l.sem <- struct{}{} // queue until a slot frees
+	}
+	defer func() { <-l.sem }()
+	fn()
+}
+
 // run starts everything and waits for stop. Nothing here runs in sequence: each
 // layer, each scan worker, the sweep and the correlator is its own goroutine with
 // its own trigger, carrying the daemon's protections, because this is the
@@ -750,13 +783,17 @@ func (d *defender) run(w *watch.Watcher, interval time.Duration, stop <-chan str
 		})
 	}
 	// A response is not retried: part of it may already have happened, and it can
-	// be read in the alert that follows.
+	// be read in the alert that follows. Concurrent responses are bounded
+	// (defendResponders, the same fan-out d.act uses per incident): excess
+	// joins queue on the limiter and say so, instead of spawning unbounded
+	// response goroutines against a slow vault or firewall.
+	limiter := newResponseLimiter(defendResponders, status)
 	act := func(fresh []correlate.Incident, ps *procscan.Result) {
 		guarded("response", 1, func() { d.act(fresh, ps, false) })
 	}
 	loopIn(&correlator, "correlate", 0, d.wakeCorrelate, func() {
 		if fresh, ps := d.join(); len(fresh) > 0 {
-			startIn(&responses, func() { act(fresh, ps) })
+			startIn(&responses, func() { limiter.run(func() { act(fresh, ps) }) })
 		}
 	})
 	loop("sweep", d.sweepEvery, d.wakeSweep, func() {
@@ -795,8 +832,10 @@ func (d *defender) run(w *watch.Watcher, interval time.Duration, stop <-chan str
 				} else {
 					// The rename-storm tripwire counts what moved, not what was
 					// written: a platform that names the kind gives it a rename,
-					// and a creation is not the behavior it watches for.
-					d.flux.Record(e.Path, e.Kind == watch.KindRenamed)
+					// and a creation or symlink is not the behavior it watches for.
+					if e.Kind != watch.KindSymlink {
+						d.flux.Record(e.Path, e.Kind == watch.KindRenamed)
+					}
 					d.enqueue(e.Path)
 				}
 			})
@@ -828,7 +867,20 @@ func (d *defender) run(w *watch.Watcher, interval time.Duration, stop <-chan str
 		d.abandoned.Store(true)
 		status("[WARN] exiting with a scan still running: it can't be interrupted, and nothing depends on it")
 	}
-	responses.Wait()
+	// Responses get the same deadline as scans: seen through promptly, but
+	// a wedged helper (bounded by its own timeouts, which can exceed
+	// stopWait) must not hold the stop hostage — say how many were in
+	// flight when the deadline passed, then proceed.
+	responsesDone := make(chan struct{})
+	go func() {
+		responses.Wait()
+		close(responsesDone)
+	}()
+	select {
+	case <-responsesDone:
+	case <-time.After(d.stopWait):
+		status("[WARN] exiting with %d response(s) unfinished after %s; they may still be acting", limiter.inflight.Load(), d.stopWait)
+	}
 	// Whatever finished during the shutdown is still worth reporting.
 	fresh, ps := []correlate.Incident(nil), (*procscan.Result)(nil)
 	guarded("correlate", 1, func() { fresh, ps = d.join() })

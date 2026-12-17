@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -58,14 +59,25 @@ type Watcher struct {
 	walks  chan struct{}
 	walkWG sync.WaitGroup
 
-	installMu sync.Mutex // serializes kernel watch changes and their accounting
-	mu        sync.Mutex
-	dirs      map[int32]string
-	truncated bool
-	creating  map[string]*time.Timer // new names waiting for a close
-	roots     map[string]bool        // true for roots supplied to New
-	lost      map[string]bool        // watched paths whose watch is gone
-	stopped   bool
+	installMu      sync.Mutex // serializes kernel watch changes and their accounting
+	mu             sync.Mutex
+	dirs           map[int32]string
+	truncated      bool
+	creating       map[string]*time.Timer // new names waiting for a close
+	roots          map[string]bool        // true for roots supplied to New
+	lost           map[string]bool        // watched paths whose watch is gone
+	stopped        bool
+	reportSymlinks atomic.Bool
+}
+
+// SetReportSymlinks controls whether newly created symlinks inside watched
+// directories emit a KindSymlink event so callers like `cau defend` can
+// resolve and scan a regular-file target outside the watched roots without the
+// watcher itself walking symlinked directories.
+func (w *Watcher) SetReportSymlinks(on bool) {
+	if w != nil {
+		w.reportSymlinks.Store(on)
+	}
 }
 
 // New watches roots recursively. A root that does not exist is skipped, so one
@@ -394,6 +406,12 @@ func (w *Watcher) handle(ev *syscall.InotifyEvent, name string, fn func(Event)) 
 	// is reported so whatever was concluded about it can go too.
 	switch {
 	case ev.Mask&syscall.IN_CREATE != 0:
+		if w.reportSymlinks.Load() {
+			if fi, err := os.Lstat(p); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+				fn(Event{Path: p, Kind: KindSymlink})
+				return
+			}
+		}
 		w.expectClose(p, fn)
 	case ev.Mask&(syscall.IN_CLOSE_WRITE|syscall.IN_MOVED_TO|syscall.IN_ATTRIB|syscall.IN_DELETE|syscall.IN_MOVED_FROM) != 0:
 		if ev.Mask&syscall.IN_ATTRIB == 0 {

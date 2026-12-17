@@ -1,6 +1,10 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -8,10 +12,13 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/s-b-repo/cau/internal/intel"
+	"github.com/s-b-repo/cau/internal/nativecmd"
 	"github.com/s-b-repo/cau/internal/parallel"
 	"github.com/s-b-repo/cau/internal/report"
+	"github.com/s-b-repo/cau/internal/safefs"
 	"github.com/s-b-repo/cau/scanner/linuxpkg"
 )
 
@@ -32,6 +39,7 @@ import (
 const (
 	defaultDpkgInfo    = "/var/lib/dpkg/info"
 	defaultPacmanLocal = "/var/lib/pacman/local"
+	defaultAPKScripts  = "/lib/apk/db/scripts.tar"
 )
 
 var dpkgScriptSuffixes = []string{".preinst", ".postinst", ".prerm", ".postrm", ".config"}
@@ -98,13 +106,11 @@ func cmdInstalled(args []string, stdout, stderr io.Writer) int {
 
 	auditDpkg(*dpkgInfo, *threshold, feed, res)
 	auditPacman(*pacmanLocal, *threshold, feed, res)
-
-	// RPM gap note when an rpmdb is present but we cannot read its scriptlets.
-	for _, p := range []string{"/var/lib/rpm", "/usr/lib/sysimage/rpm"} {
-		if _, err := os.Stat(p); err == nil {
-			res.Warnings = append(res.Warnings, "an RPM database is present at "+p+" but RPM stores scriptlets in the rpmdb, not as files; `cau installed` does not read it (scan .rpm files directly with `cau scan`)")
-			break
-		}
+	// Audit installed RPM and Alpine APK scripts when inspecting the host
+	// defaults (not when overridden to isolated test directories).
+	if *dpkgInfo == defaultDpkgInfo && *pacmanLocal == defaultPacmanLocal {
+		auditRPM("", *threshold, feed, res)
+		auditAPK(defaultAPKScripts, *threshold, feed, res)
 	}
 
 	sort.Slice(res.Flagged, func(i, j int) bool {
@@ -263,6 +269,145 @@ func auditPacman(localDir string, threshold int, feed *intel.Feed, res *installe
 	}, feed)
 }
 
+// auditRPM queries installed RPM scriptlets read-only via the system `rpm`
+// binary (`--noplugins -qa --queryformat ...`) when an rpmdb is present.
+func auditRPM(dbDir string, threshold int, feed *intel.Feed, res *installedResult) {
+	if dbDir == "" {
+		for _, p := range []string{"/usr/lib/sysimage/rpm", "/var/lib/rpm"} {
+			if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+				dbDir = p
+				break
+			}
+		}
+	}
+	if dbDir == "" {
+		return
+	}
+	rpmBin, err := nativecmd.ResolveTrusted("rpm")
+	if err != nil {
+		res.Warnings = append(res.Warnings, "an RPM database is present at "+dbDir+" but `rpm` is not installed in trusted directories; RPM scriptlets were not audited")
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second) // audit:ok bounded read-only rpm scriptlet audit
+	defer cancel()
+	const sep = "\x1eCAU_RPM_PKG\x1e"
+	const qf = sep + `%{NAME}-%{VERSION}-%{RELEASE}` +
+		"\x1fPREIN\x1f%{PREIN}" +
+		"\x1fPOSTIN\x1f%{POSTIN}" +
+		"\x1fPREUN\x1f%{PREUN}" +
+		"\x1fPOSTUN\x1f%{POSTUN}" +
+		"\x1fPRETRANS\x1f%{PRETRANS}" +
+		"\x1fPOSTTRANS\x1f%{POSTTRANS}" +
+		"\x1fVERIFYSCRIPT\x1f%{VERIFYSCRIPT}" +
+		"\x1fTRIGGERS\x1f[%{TRIGGERSCRIPTS}\n]" +
+		"\x1fFILETRIGGERS\x1f[%{FILETRIGGERSCRIPTS}\n]" +
+		"\x1fTRANSFILETRIGGERS\x1f[%{TRANSFILETRIGGERSCRIPTS}\n]"
+	out, _, err := nativecmd.Unix(ctx, rpmBin, "--noplugins", "--dbpath", dbDir, "-qa", "--queryformat", qf)
+	if err != nil {
+		res.Warnings = append(res.Warnings, "RPM database at "+dbDir+" could not be queried for scriptlets: "+err.Error())
+		return
+	}
+	type rpmPkg struct {
+		name    string
+		scripts map[string]string
+	}
+	var pkgs []rpmPkg
+	for _, rec := range strings.Split(string(out), sep) {
+		if rec == "" {
+			continue
+		}
+		fields := strings.Split(rec, "\x1f")
+		if len(fields) < 3 {
+			continue
+		}
+		name := strings.TrimSpace(fields[0])
+		if name == "" {
+			continue
+		}
+		scripts := map[string]string{}
+		for i := 1; i+1 < len(fields); i += 2 {
+			kind := fields[i]
+			body := strings.TrimSpace(fields[i+1])
+			if body == "" || body == "(none)" {
+				continue
+			}
+			if len(body) > maxInstalledScriptBytes {
+				body = body[:maxInstalledScriptBytes]
+			}
+			scripts[kind] = body
+		}
+		if len(scripts) > 0 {
+			pkgs = append(pkgs, rpmPkg{name: name, scripts: scripts})
+		}
+	}
+	sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].name < pkgs[j].name })
+	scorePackages(len(pkgs), threshold, res, func(i int) (string, string, map[string]string) {
+		return pkgs[i].name, "rpm", pkgs[i].scripts
+	}, feed)
+}
+
+// auditAPK audits installed Alpine Linux package maintainer scripts stored in
+// /lib/apk/db/scripts.tar (offline, read-only).
+func auditAPK(scriptsTar string, threshold int, feed *intel.Feed, res *installedResult) {
+	if scriptsTar == "" {
+		return
+	}
+	data, err := safefs.ReadFile(scriptsTar, 32<<20)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			res.Warnings = append(res.Warnings, "Alpine APK scripts archive "+scriptsTar+" could not be read: "+err.Error())
+		}
+		return
+	}
+	byPkg := map[string]map[string]string{}
+	tr := tar.NewReader(bytes.NewReader(data))
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			res.Warnings = append(res.Warnings, "Alpine APK scripts archive "+scriptsTar+": "+err.Error())
+			break
+		}
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+			continue
+		}
+		body, rerr := io.ReadAll(io.LimitReader(tr, maxInstalledScriptBytes+1))
+		if rerr != nil || len(body) == 0 {
+			continue
+		}
+		if int64(len(body)) > maxInstalledScriptBytes {
+			body = body[:maxInstalledScriptBytes]
+		}
+		// Member names look like "<pkg>-<ver>.<sha1>.<script-kind>"
+		base := filepath.Base(hdr.Name)
+		kind := base
+		pkgName := base
+		if dot := strings.LastIndexByte(base, '.'); dot > 0 {
+			kind = base[dot+1:]
+			rest := base[:dot]
+			if dot2 := strings.LastIndexByte(rest, '.'); dot2 > 0 {
+				pkgName = rest[:dot2]
+			} else {
+				pkgName = rest
+			}
+		}
+		if byPkg[pkgName] == nil {
+			byPkg[pkgName] = map[string]string{}
+		}
+		byPkg[pkgName][kind] = string(body)
+	}
+	pkgs := make([]string, 0, len(byPkg))
+	for pkg := range byPkg {
+		pkgs = append(pkgs, pkg)
+	}
+	sort.Strings(pkgs)
+	scorePackages(len(pkgs), threshold, res, func(i int) (string, string, map[string]string) {
+		return pkgs[i], "apk", byPkg[pkgs[i]]
+	}, feed)
+}
+
 // scorePackages scores n packages at once. Nearly all of an audit's time is spent
 // here, in the recognisers, and packages have nothing to do with one another.
 func scorePackages(n, threshold int, res *installedResult, pkg func(int) (string, string, map[string]string), feed *intel.Feed) {
@@ -291,7 +436,9 @@ const maxInstalledScriptBytes = 1 << 20
 // not pass for a clean package. A script that is simply not there is not a
 // note — most packages ship no maintainer script at all.
 func readScript(path string) (body, note string) {
-	f, err := os.Open(path)
+	// safefs.Open is O_NONBLOCK + descriptor fstat: a FIFO planted where a
+	// maintainer script belongs is refused promptly, not waited on.
+	f, _, err := safefs.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", ""

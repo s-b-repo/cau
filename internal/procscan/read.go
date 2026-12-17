@@ -51,11 +51,11 @@ func readProcWithNetCache(root string, pid int, netCache *netnsTCPCache) (rawPro
 	}
 
 	var mapsTruncated bool
-	rp.libs, rp.anonRWX, mapsTruncated = mappedFiles(filepath.Join(base, "maps"))
+	rp.libs, rp.execMemfd, rp.anonRWX, mapsTruncated = mappedFilesDetail(filepath.Join(base, "maps"))
 	if mapsTruncated {
 		rp.truncated("maps")
 	}
-	if isInterpreter(rp.comm) {
+	if isInterpreterProc(rp.comm, rp.exeTarget) {
 		// One peer on both descriptors is a shell; two different ones is
 		// reported as the split it is and never as the shell it is not.
 		if peer, in, out := stdioWiringCached(base, netCache); peer != "" {
@@ -64,7 +64,7 @@ func readProcWithNetCache(root string, pid int, netCache *netnsTCPCache) (rawPro
 			rp.stdioSplit = in + " -> " + out
 		}
 	}
-	if isInterpreter(rp.comm) || isRelayTool(rp.comm) {
+	if isInterpreterProc(rp.comm, rp.exeTarget) || isRelayToolProc(rp.comm, rp.exeTarget) {
 		rp.stdin, _ = readlink(filepath.Join(base, "fd", "0"))
 		rp.stdout, _ = readlink(filepath.Join(base, "fd", "1"))
 		if fi, err := os.Stat(filepath.Join(base, "fd", "0")); err == nil {
@@ -76,6 +76,8 @@ func readProcWithNetCache(root string, pid int, netCache *netnsTCPCache) (rawPro
 	for _, kv := range splitNUL(envRaw) {
 		if v, ok := strings.CutPrefix(kv, "LD_PRELOAD="); ok {
 			rp.preload = v
+		} else if v, ok := strings.CutPrefix(kv, "LD_AUDIT="); ok {
+			rp.audit = v
 		} else if v, ok := strings.CutPrefix(kv, "LD_LIBRARY_PATH="); ok {
 			rp.libpath = v
 		} else if v, ok := strings.CutPrefix(kv, "SSH_AUTH_SOCK="); ok {
@@ -172,11 +174,17 @@ func splitNUL(s string) []string {
 // past either cap is not inspected, and a caller that does not say so reports a
 // process as fully mapped that was not.
 func mappedFiles(path string) (libs []string, anonRWX int, truncated bool) {
+	libs, _, anonRWX, truncated = mappedFilesDetail(path)
+	return libs, anonRWX, truncated
+}
+
+func mappedFilesDetail(path string) (libs []string, execMemfd []string, anonRWX int, truncated bool) {
 	raw, hit := readSmall2(path, maxMapsBytes)
 	if raw == "" {
-		return nil, 0, false
+		return nil, nil, 0, false
 	}
 	seen := make(map[string]bool)
+	seenMemfd := make(map[string]bool)
 	var out []string
 	for len(raw) > 0 {
 		var line string
@@ -201,6 +209,15 @@ func mappedFiles(path string) (libs []string, anonRWX int, truncated bool) {
 		if rest == "" || rest[0] == '[' {
 			continue // anonymous or special ([heap], [stack], [vdso]…)
 		}
+		// Executable memfd VMA (dlopen("/proc/self/fd/N") of an anonymous in-memory
+		// shared object). Ordinary IPC memfds (Wayland/PulseAudio/browsers) are rw-s,
+		// not executable.
+		if len(perms) >= 3 && perms[2] == 'x' && (strings.HasPrefix(rest, "/memfd:") || strings.HasPrefix(rest, "memfd:")) {
+			if !seenMemfd[rest] {
+				seenMemfd[rest] = true
+				execMemfd = append(execMemfd, rest)
+			}
+		}
 		if !seen[rest] {
 			seen[rest] = true
 			out = append(out, rest)
@@ -210,7 +227,7 @@ func mappedFiles(path string) (libs []string, anonRWX int, truncated bool) {
 			break
 		}
 	}
-	return out, anonRWX, truncated || hit
+	return out, execMemfd, anonRWX, truncated || hit
 }
 
 // parseMapsLine extracts the permissions field (field 2), the trimmed pathname

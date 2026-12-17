@@ -68,7 +68,10 @@ type Signal struct {
 	Technique  string   `json:"technique,omitempty"`
 	Detail     string   `json:"detail,omitempty"`
 	Files      []string `json:"files,omitempty"`
+	FileHashes []string `json:"file_hashes,omitempty"`
+	Domains    []string `json:"domains,omitempty"`
 	PID        int      `json:"pid,omitempty"`
+	PPID       int      `json:"ppid,omitempty"`
 	StartTicks uint64   `json:"start_ticks,omitempty"`
 	ProcessExe string   `json:"-"`
 	// Live marks evidence of a running attack, a state of the host rather than
@@ -93,9 +96,11 @@ type Signal struct {
 
 // Incident is every signal about one artefact.
 type Incident struct {
-	ID    string   `json:"id"`
-	Files []string `json:"files,omitempty"`
-	PIDs  []int    `json:"pids,omitempty"`
+	ID         string   `json:"id"`
+	Files      []string `json:"files,omitempty"`
+	FileHashes []string `json:"file_hashes,omitempty"`
+	Domains    []string `json:"domains,omitempty"`
+	PIDs       []int    `json:"pids,omitempty"`
 	// Peers are the remote addresses this incident involves.
 	Peers []string `json:"peers,omitempty"`
 	// Hosts are the hosts it was seen on, named only when more than this one is
@@ -150,6 +155,7 @@ func Linkable(path string) bool {
 }
 
 var pathRe = regexp.MustCompile(`(?:^|[\s'"=:;(|&<>])(/[A-Za-z0-9._/+@-]+)`)
+var winPathRe = regexp.MustCompile(`(?:^|[\s'"=:;(|&<>])([A-Za-z]:\\[^\s'"<>|]+)`)
 
 // ReferencedPaths extracts the linkable absolute paths named in a line of
 // configuration, so a cron entry links to the file it runs.
@@ -163,7 +169,47 @@ func ReferencedPaths(text string) []string {
 			out = append(out, p)
 		}
 	}
+	if runtime.GOOS == "windows" {
+		for _, m := range winPathRe.FindAllStringSubmatch(text, 32) {
+			p := strings.TrimRight(m[1], `.,\`)
+			if Linkable(p) && !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+	}
 	return out
+}
+
+// CanonicalHash validates and lowercases a 64-hex SHA-256 digest for cross-host linking.
+func CanonicalHash(h string) string {
+	h = strings.ToLower(strings.TrimSpace(h))
+	h = strings.TrimPrefix(h, "sha256:")
+	if len(h) != 64 {
+		return ""
+	}
+	for i := 0; i < 64; i++ {
+		c := h[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return ""
+		}
+	}
+	return h
+}
+
+// CanonicalDomain normalizes a domain name suitable for cross-host correlation.
+func CanonicalDomain(d string) string {
+	d = strings.ToLower(strings.Trim(strings.TrimSpace(d), "."))
+	if len(d) < 4 || len(d) > 253 || !strings.ContainsRune(d, '.') || strings.ContainsAny(d, " /\\:@") {
+		return ""
+	}
+	if d == "localhost" || strings.HasSuffix(d, ".localhost") || strings.HasSuffix(d, ".local") || strings.HasSuffix(d, ".internal") {
+		return ""
+	}
+	if net.ParseIP(d) != nil {
+		return ""
+	}
+	return d
 }
 
 // LinkablePeer reports whether a remote address identifies a peer worth joining
@@ -217,6 +263,26 @@ func Build(signals []Signal) []Incident {
 			first[key] = i
 		}
 	}
+	// Track unique non-zero StartTicks per (host, pid) so a sensor lacking
+	// StartTicks (StartTicks == 0) still joins a live process when that PID
+	// was not recycled inside the same batch.
+	type hostPID struct {
+		host string
+		pid  int
+	}
+	pidTicks := map[hostPID]uint64{}
+	pidAmbig := map[hostPID]bool{}
+	for _, s := range signals {
+		if s.Advisory || s.PID <= 0 || s.StartTicks == 0 {
+			continue
+		}
+		hp := hostPID{s.Host, s.PID}
+		if prev, ok := pidTicks[hp]; ok && prev != s.StartTicks {
+			pidAmbig[hp] = true
+		} else {
+			pidTicks[hp] = s.StartTicks
+		}
+	}
 	for i, s := range signals {
 		if s.Advisory {
 			continue
@@ -230,14 +296,31 @@ func Build(signals []Signal) []Incident {
 			}
 		}
 		if s.PID > 0 {
-			link(linkKey{kind: 'p', host: s.Host, pid: s.PID, startTicks: s.StartTicks}, i)
+			ticks := s.StartTicks
+			if ticks == 0 {
+				hp := hostPID{s.Host, s.PID}
+				if !pidAmbig[hp] {
+					ticks = pidTicks[hp]
+				}
+			}
+			link(linkKey{kind: 'p', host: s.Host, pid: s.PID, startTicks: ticks}, i)
 		}
-		// A peer is the one key that joins ACROSS hosts on purpose: the same
-		// command-and-control address seen from two machines is one incident,
-		// which is the whole point of taking in telemetry from elsewhere.
+		// Peers, SHA-256 file hashes, and domains join ACROSS hosts on purpose:
+		// the same C2 address, payload hash, or domain seen across multiple
+		// machines is one cross-host XDR incident.
 		for _, p := range s.Peers {
 			if peer := CanonicalPeer(p); peer != "" {
 				link(linkKey{kind: 'n', value: peer}, i)
+			}
+		}
+		for _, h := range s.FileHashes {
+			if dig := CanonicalHash(h); dig != "" {
+				link(linkKey{kind: 'h', value: dig}, i)
+			}
+		}
+		for _, d := range s.Domains {
+			if dom := CanonicalDomain(d); dom != "" {
+				link(linkKey{kind: 'd', value: dom}, i)
 			}
 		}
 	}
@@ -268,7 +351,7 @@ func incident(sigs []Signal) Incident {
 	sort.SliceStable(sigs, func(i, j int) bool { return sigs[i].Class < sigs[j].Class })
 	inc := Incident{Signals: sigs}
 	files, pids, layers, techs := map[string]bool{}, map[int]bool{}, map[Layer]bool{}, map[string]bool{}
-	peers, hosts := map[string]bool{}, map[string]bool{}
+	peers, hosts, fileHashes, domains := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	processes := map[string]bool{}
 	live, definitive := "", ""
 	for _, s := range sigs {
@@ -288,6 +371,16 @@ func incident(sigs []Signal) Incident {
 		for _, f := range s.Files {
 			files[f] = true
 		}
+		for _, h := range s.FileHashes {
+			if dig := CanonicalHash(h); dig != "" {
+				fileHashes[dig] = true
+			}
+		}
+		for _, d := range s.Domains {
+			if dom := CanonicalDomain(d); dom != "" {
+				domains[dom] = true
+			}
+		}
 		for _, p := range s.Peers {
 			if peer := CanonicalPeer(p); peer != "" {
 				peers[peer] = true
@@ -296,14 +389,19 @@ func incident(sigs []Signal) Incident {
 		if s.Host != "" {
 			hosts[s.Host] = true
 		}
-		if !s.Advisory && s.Live && live == "" {
+		// Remote Live/Definitive claims only count when their score meets the
+		// corroboration bar (preventing low-score/informational remote events
+		// from spoofing confirmation while keeping peer CAU incidents intact).
+		if !s.Advisory && (s.Host == "" || s.Score >= minCorroboratingScore) && s.Live && live == "" {
 			live = s.Class
 		}
-		if !s.Advisory && s.Definitive && definitive == "" {
+		if !s.Advisory && (s.Host == "" || s.Score >= minCorroboratingScore) && s.Definitive && definitive == "" {
 			definitive = s.Class
 		}
 	}
 	inc.Files = keys(files)
+	inc.FileHashes = keys(fileHashes)
+	inc.Domains = keys(domains)
 	inc.Peers = keys(peers)
 	inc.Techniques = keys(techs)
 	// Hosts is named only when telemetry from elsewhere is part of the incident:
@@ -337,25 +435,48 @@ func incident(sigs []Signal) Incident {
 	}
 
 	h := sha256.New()
+	keyed := false
 	for _, s := range sigs {
 		if s.Advisory {
 			fmt.Fprintln(h, "a", s.Class, s.Detail)
+			keyed = true
 		}
 	}
 	for _, k := range inc.Hosts {
 		fmt.Fprintln(h, "h", k)
+		keyed = true
 	}
 	for _, k := range inc.Files {
 		fmt.Fprintln(h, "f", k)
+		keyed = true
+	}
+	for _, k := range inc.FileHashes {
+		fmt.Fprintln(h, "s", k)
+		keyed = true
+	}
+	for _, k := range inc.Domains {
+		fmt.Fprintln(h, "d", k)
+		keyed = true
 	}
 	for _, p := range inc.PIDs {
 		fmt.Fprintln(h, "p", p)
+		keyed = true
 	}
 	for _, p := range keys(processes) {
 		fmt.Fprintln(h, "t", p)
+		keyed = true
 	}
 	for _, k := range inc.Peers {
 		fmt.Fprintln(h, "n", k)
+		keyed = true
+	}
+	if !keyed {
+		// Keyless incidents (e.g. LayerSelf, LayerPackage, or LayerBehavior
+		// without a file/PID/peer) hash their sorted signals so distinct
+		// incidents do not collide on sha256("") == e3b0c44298fc1c14.
+		for _, s := range sigs {
+			fmt.Fprintln(h, "k", s.Layer, s.Class, s.Detail)
+		}
 	}
 	inc.ID = hex.EncodeToString(h.Sum(nil))[:16]
 	return inc
@@ -418,6 +539,13 @@ func actsOnProcess(l Layer) bool {
 // directory the responder happens to be running in — so it is not quarantinable
 // either.
 func Quarantinable(path string) bool {
+	if runtime.GOOS == "windows" && filepath.IsAbs(path) {
+		clean := strings.ToLower(filepath.ToSlash(filepath.Clean(path)))
+		if strings.Contains(clean, "/windows/system32/") || strings.Contains(clean, "/windows/syswow64/") {
+			return false
+		}
+		return Linkable(path)
+	}
 	if !strings.HasPrefix(path, "/") {
 		return false
 	}

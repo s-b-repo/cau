@@ -8,6 +8,8 @@
 package targets
 
 import (
+	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -208,6 +210,90 @@ func IsLargeVMDiskBlob(path string, size int64) bool {
 // defend watching/sweeping because it is a large VM disk/memory image blob.
 func ShouldSkipInDefend(path string, size int64) bool {
 	return IsVMDiskImageExt(path) && size > VMDiskSkipThreshold
+}
+
+// vmDiskHeaderMagics identify genuine virtual-machine disk and snapshot binary
+// formats. Checking the magic prevents a >16 MiB executable or script renamed
+// to .qcow2/.vmdk/.sav from silently bypassing real-time scanning.
+var vmDiskHeaderMagics = [][]byte{
+	{'Q', 'F', 'I', 0xfb}, // QEMU QCOW / QCOW2
+	{'K', 'D', 'M', 'V'},  // VMware VMDK sparse extent
+	{'C', 'O', 'W', 'D'},  // VMware COWD
+	{'#', ' ', 'D', 'i', 's', 'k', ' ', 'D', 'e', 's', 'c', 'r', 'i', 'p', 't', 'o', 'r'}, // VMDK descriptor
+	{'<', '<', '<', ' ', 'O', 'r', 'a', 'c', 'l', 'e', ' ', 'V', 'M'},                     // VirtualBox VDI
+	{'<', '<', '<', ' ', 'S', 'u', 'n', ' ', 'V', 'i', 'r', 't', 'u', 'a', 'l', 'B', 'o', 'x'},
+	{'<', '<', '<', ' ', 'i', 'n', 'n', 'o', 't', 'e', 'k'},
+	{'v', 'h', 'd', 'x', 'f', 'i', 'l', 'e'}, // Microsoft VHDX
+	{'c', 'o', 'n', 'e', 'c', 't', 'i', 'x'}, // Microsoft VHD
+	{'Q', 'E', 'D', 0x00},                    // QEMU QED
+	{0x7f, 0x10, 0xda, 0xbe},                 // VirtualBox saved state (.sav)
+	{0x02, 0x00, 0x00, 0x00, 'V', 'M', 'S', 'S'},
+	{'M', 'R', 'V', 'M'}, // VMware snapshot (.vmsn/.vmss)
+	{'P', 'A', 'R', 'A', 'L', 'L', 'E', 'L', 'S'},
+	{'O', 'A', 'B', '1'}, // QEMU/OVMF NVRAM / firmware flash var store
+}
+
+// executableOrScriptHeader reports whether buf begins with an executable or
+// script header that must never be skipped as a VM disk blob.
+func executableOrScriptHeader(buf []byte) bool {
+	if len(buf) >= 4 && bytes.Equal(buf[:4], []byte{0x7f, 'E', 'L', 'F'}) {
+		return true
+	}
+	if len(buf) >= 2 && buf[0] == 'M' && buf[1] == 'Z' {
+		return true
+	}
+	if len(buf) >= 2 && buf[0] == '#' && buf[1] == '!' {
+		return true
+	}
+	if len(buf) >= 4 {
+		switch {
+		case bytes.Equal(buf[:4], []byte{0xfe, 0xed, 0xfa, 0xce}),
+			bytes.Equal(buf[:4], []byte{0xce, 0xfa, 0xed, 0xfe}),
+			bytes.Equal(buf[:4], []byte{0xfe, 0xed, 0xfa, 0xcf}),
+			bytes.Equal(buf[:4], []byte{0xcf, 0xfa, 0xed, 0xfe}),
+			bytes.Equal(buf[:4], []byte{0xca, 0xfe, 0xba, 0xbe}),
+			bytes.Equal(buf[:4], []byte{0xbe, 0xba, 0xfe, 0xca}):
+			return true
+		}
+	}
+	return false
+}
+
+// IsVerifiedVMDiskBlob reports whether path is both above VMDiskSkipThreshold
+// with a VM disk extension AND carries a verified VM disk/snapshot header (or
+// VirtualBox/VMware footer for raw VHD/vmem) rather than an executable, script,
+// or disguised payload.
+func IsVerifiedVMDiskBlob(path string, size int64) bool {
+	if !ShouldSkipInDefend(path, size) {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil { // audit:ok fail-safe: unreadable candidate is never skipped as a VM disk
+		return false
+	}
+	defer f.Close()
+	var head [64]byte
+	n, err := io.ReadFull(f, head[:])
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return false
+	}
+	buf := head[:n]
+	if len(buf) < 4 || executableOrScriptHeader(buf) {
+		return false
+	}
+	for _, magic := range vmDiskHeaderMagics {
+		if len(buf) >= len(magic) && bytes.Equal(buf[:len(magic)], magic) {
+			return true
+		}
+	}
+	// Fixed VHD images place the 512-byte "conectix" footer at EOF.
+	if strings.EqualFold(filepath.Ext(path), ".vhd") && size >= 512 {
+		var foot [8]byte
+		if _, err := f.ReadAt(foot[:], size-512); err == nil && bytes.Equal(foot[:], []byte("conectix")) {
+			return true
+		}
+	}
+	return false
 }
 
 // IsHighRiskFile reports whether a filename carries an executable, script,

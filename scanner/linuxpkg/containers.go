@@ -10,6 +10,9 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/klauspost/compress/zstd"
+
+	"github.com/s-b-repo/cau/internal/lzma"
 	"github.com/s-b-repo/cau/internal/safefs"
 )
 
@@ -49,6 +52,7 @@ const (
 	FormatDeb      Format = "deb"
 	FormatRPM      Format = "rpm"
 	FormatArch     Format = "arch"     // .pkg.tar(.zst/.xz/.gz) or a loose tar with pacman metadata
+	FormatAPK      Format = "apk"      // Alpine .apk (concatenated gzip tarballs)
 	FormatFlatpak  Format = "flatpak"  // single-file bundle or a flatpak-builder manifest
 	FormatAppImage Format = "appimage" // type-2 AppImage (ELF + appended squashfs)
 	FormatSnap     Format = "snap"     // Snap package (squashfs with snap.yaml + hooks)
@@ -87,9 +91,12 @@ func Detect(data []byte) Format {
 // whole-stream read costs megabytes whether the stream is a package or a KDE
 // help index, and a scan meets tens of thousands of those a day.
 //
-// The body is nil for a codec that is not decoded (xz/zstd) and for a stream
-// that is not a container; the format then decides on the compressed bytes
-// alone, exactly as it did before.
+// The body is the decompressed PREFIX (at most sniffDecompressBytes) for a
+// gzip/bzip2/xz/zstd stream: when the stream is larger than the sniff bound
+// the prefix is still parsed for the format decision and the truncation is
+// returned in the warning for the caller to surface — discarding the prefix
+// (the old behaviour) made every oversized compressed package invisible. The
+// body is nil for a stream that is not a container or decodes to nothing.
 func detectAndUnwrap(data []byte, memo *safefs.DecodedPrefix) (Format, []byte, string) {
 	switch {
 	case bytes.HasPrefix(data, magicDeb) && bytes.Contains(data[:min(len(data), 512)], []byte("debian-binary")):
@@ -102,7 +109,8 @@ func detectAndUnwrap(data []byte, memo *safefs.DecodedPrefix) (Format, []byte, s
 		return FormatSnap, nil, ""
 	case isDockerTar(data):
 		return FormatDocker, nil, ""
-	case bytes.HasPrefix(data, magicBzip2), bytes.HasPrefix(data, magicGzip):
+	case bytes.HasPrefix(data, magicBzip2), bytes.HasPrefix(data, magicGzip),
+		bytes.HasPrefix(data, magicXz), bytes.HasPrefix(data, magicZstd):
 		// One bounded decompression answers every compressed-tar format, and the
 		// same bytes are handed to the parser so it does not pay for them again.
 		body, warn := decompressPrefix(data, memo)
@@ -111,6 +119,9 @@ func detectAndUnwrap(data []byte, memo *safefs.DecodedPrefix) (Format, []byte, s
 		}
 		if isDockerTar(body) {
 			return FormatDocker, body, warn
+		}
+		if bytes.HasPrefix(data, magicGzip) && isAPKPackage(data, body) {
+			return FormatAPK, body, warn
 		}
 		if tarHasMember(body, isArchMetaName) {
 			return FormatArch, body, warn
@@ -155,6 +166,8 @@ func parse(data []byte, format Format, body []byte) *container {
 		return parseRPM(data)
 	case FormatArch:
 		return parseArch(data, body)
+	case FormatAPK:
+		return parseAPK(data)
 	case FormatFlatpak:
 		return parseFlatpak(data)
 	case FormatAppImage:
@@ -194,15 +207,21 @@ func parseDeb(data []byte) *container {
 		if !strings.HasPrefix(m.name, "control.tar") {
 			continue
 		}
-		body, cerr := decompressByName(m.name, m.data)
+		body, cerr, truncated := decompressByName(m.name, m.data)
 		if cerr != "" {
 			c.warning = joinWarn(c.warning, "control member "+cerr)
 			c.findings = append(c.findings, Finding{
 				Class: "linuxpkg.deb.scripts-not-decoded", Score: 1, Technique: techSupplyChain,
-				Detail:   "maintainer scripts are present but packed with a codec the pure-Go scanner does not decompress — they were not inspected",
+				Detail:   "maintainer scripts are present but could not be decompressed — they were not inspected",
 				Evidence: m.name,
 			})
 			continue
+		}
+		if truncated {
+			// The decompressed prefix is still walked below, but bytes past
+			// the cap were never seen: say so in the warning the result
+			// carries instead of reading as a complete inspection.
+			c.warning = joinWarn(c.warning, "control member decompression truncated at the cap: maintainer scripts past the cap were not inspected")
 		}
 		c.extractTarScripts([]byte(body), func(name string) (string, bool) {
 			base := name[strings.LastIndexByte(name, '/')+1:]
@@ -218,11 +237,10 @@ func parseDeb(data []byte) *container {
 // ── Arch (.pkg.tar.* → .INSTALL / .PKGBUILD) ─────────────────────────────────────
 
 // isArchPkg matches a tar — compressed or not — whose members carry Arch's
-// metadata. The compressed forms (gzip) are decided in detectAndUnwrap, which
-// decompresses once and hands the body to the parser as well; this entry point
-// is the loose-tar form, so it reads no stream at all. A xz/zstd-compressed tar
-// is never claimed here, because the stdlib cannot open one, and detectAndUnwrap
-// reports it as not inspected rather than guessing.
+// metadata. The compressed forms (gzip/bzip2/xz/zstd) are decided in
+// detectAndUnwrap, which decompresses a bounded prefix once and hands it to
+// the parser as well; this entry point is the loose-tar form, so it reads no
+// stream at all.
 func isArchPkg(data []byte) bool {
 	return tarHasMember(data, isArchMetaName)
 }
@@ -245,9 +263,78 @@ func parseArch(data []byte, have []byte) *container {
 			return ".INSTALL", true
 		case ".PKGBUILD", "PKGBUILD":
 			return "PKGBUILD", true
+		case ".pre-install", ".post-install", ".pre-upgrade", ".post-upgrade", ".pre-deinstall", ".post-deinstall":
+			return name, true
 		}
 		return "", false
 	})
+	return c
+}
+
+// ── Alpine .apk (concatenated gzip tar streams: signature + control + data) ───
+
+func isAPKScriptName(name string) bool {
+	switch name {
+	case ".pre-install", ".post-install", ".pre-upgrade", ".post-upgrade", ".pre-deinstall", ".post-deinstall":
+		return true
+	}
+	return false
+}
+
+func isAPKPackage(raw, firstStream []byte) bool {
+	if tarHasMember(firstStream, func(n string) bool {
+		return strings.HasPrefix(n, ".SIGN.") || isAPKScriptName(n)
+	}) {
+		return true
+	}
+	// Unsigned Alpine .apk starts directly with control tar (.PKGINFO) followed
+	// by a second gzip stream for data.
+	if tarHasMember(firstStream, func(n string) bool { return n == ".PKGINFO" }) {
+		if br := bytes.NewReader(raw); br.Len() > 20 {
+			if zr, err := gzip.NewReader(br); err == nil {
+				zr.Multistream(false)
+				_, cerr := io.Copy(io.Discard, io.LimitReader(zr, sniffDecompressBytes))
+				_ = zr.Close()
+				rem := br.Len()
+				if cerr == nil && rem >= 2 && bytes.HasPrefix(raw[len(raw)-rem:], magicGzip) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func parseAPK(data []byte) *container {
+	c := &container{format: FormatAPK}
+	br := bytes.NewReader(data)
+	zr, err := gzip.NewReader(br)
+	if err != nil {
+		c.warning = "apk gzip: " + err.Error()
+		return c
+	}
+	defer zr.Close()
+	// Alpine .apk packages concatenate up to 3 gzip streams:
+	// (1) optional signature tar, (2) control tar (.PKGINFO + maintainer scripts), (3) data tar.
+	for streamIdx := 0; streamIdx < 3; streamIdx++ {
+		zr.Multistream(false)
+		streamBytes, trunc, rerr := readAllCappedTrunc(zr, maxDecompressBytes)
+		if rerr != nil && len(streamBytes) == 0 {
+			break
+		}
+		if trunc {
+			c.warning = joinWarn(c.warning, "apk stream truncated at decompression cap")
+		}
+		c.extractTarScripts(streamBytes, func(name string) (string, bool) {
+			if isAPKScriptName(name) {
+				return name, true
+			}
+			return "", false
+		})
+		if err := zr.Reset(br); err != nil {
+			break
+		}
+	}
 	return c
 }
 
@@ -298,6 +385,23 @@ var flatpakPerms = []vector{
 		re:     regexp.MustCompile(`(?i)--socket=session-bus`)},
 }
 
+// flatpakBundleMetaPerms match INI-format permissions inside a single-file
+// .flatpak bundle's cleartext `xa.metadata` GVariant header.
+var flatpakBundleMetaPerms = []vector{
+	{class: "linuxpkg.flatpak.talk-portal-escape", score: 6, technique: techSupplyChain,
+		detail: "flatpak bundle requests org.freedesktop.Flatpak on the session bus — a full sandbox escape",
+		re:     regexp.MustCompile(`(?im)org\.freedesktop\.Flatpak\s*=\s*(?:talk|own)`)},
+	{class: "linuxpkg.flatpak.filesystem-host", score: 3, technique: techSupplyChain,
+		detail: "flatpak bundle grants filesystems=host (full host filesystem access)",
+		re:     regexp.MustCompile(`(?im)^filesystems=.*\bhost\b`)},
+	{class: "linuxpkg.flatpak.device-all", score: 2, technique: techSupplyChain,
+		detail: "flatpak bundle grants devices=all (raw access to every device node)",
+		re:     regexp.MustCompile(`(?im)^devices=.*\ball\b`)},
+	{class: "linuxpkg.flatpak.session-bus-all", score: 3, technique: techSupplyChain,
+		detail: "flatpak bundle grants unrestricted session-bus access",
+		re:     regexp.MustCompile(`(?im)^sockets=.*\bsession-bus\b`)},
+}
+
 func parseFlatpak(data []byte) *container {
 	c := &container{format: FormatFlatpak}
 	if isFlatpakBundle(data) && !isFlatpakManifest(data) {
@@ -306,6 +410,21 @@ func parseFlatpak(data []byte) *container {
 			Detail:   "flatpak single-file bundle detected; its OSTree payload is not unpacked by the pure-Go scanner",
 			Evidence: "flatpak bundle",
 		})
+		// Inspect cleartext xa.metadata permission grants embedded in the bundle header.
+		head := string(data[:min(len(data), 1<<20)])
+		seen := map[string]bool{}
+		for _, p := range append(append([]vector(nil), flatpakPerms...), flatpakBundleMetaPerms...) {
+			if seen[p.class] {
+				continue
+			}
+			if loc := p.re.FindStringIndex(head); loc != nil {
+				seen[p.class] = true
+				c.findings = append(c.findings, Finding{
+					Class: p.class, Score: p.score, Technique: p.technique, Detail: p.detail,
+					Evidence: excerpt(head, loc[0], loc[1]),
+				})
+			}
+		}
 		c.warning = "flatpak bundle payload not unpacked"
 		return c
 	}
@@ -449,7 +568,16 @@ func (c *container) extractTarScripts(tarData []byte, pick func(name string) (st
 		}
 		buf := make([]byte, 0, min64(hdr.Size, maxScriptBytes))
 		w := bytes.NewBuffer(buf)
-		if _, err := io.CopyN(w, tr, min64(hdr.Size, maxScriptBytes)); err != nil && !errors.Is(err, io.EOF) {
+		want := min64(hdr.Size, maxScriptBytes)
+		copied, err := io.CopyN(w, tr, want)
+		if err != nil && !errors.Is(err, io.EOF) {
+			continue
+		}
+		if errors.Is(err, io.EOF) && copied < want {
+			// The tar stream ended inside this member (a truncated prefix
+			// cut at a clean EOF boundary): the partial script is not
+			// silently dropped, and the gap is visible in the warning.
+			c.warning = joinWarn(c.warning, "tar member "+name+" truncated")
 			continue
 		}
 		c.scripts = append(c.scripts, scriptSource{name: label, body: w.String()})
@@ -500,14 +628,24 @@ func readAr(data []byte) ([]arMember, string) {
 // definition of "far enough into a package to tell what it is".
 const sniffDecompressBytes = safefs.Bzip2MaxPrefix
 
-// decompressPrefix decodes the first sniffDecompressBytes of a gzip or bzip2
-// stream and reports them. It returns (nil, reason) for a codec the stdlib
-// cannot open, and (nil, "") for a stream that is neither.
+// decompressPrefix decodes the first sniffDecompressBytes of a gzip, bzip2,
+// xz or zstd stream and returns the prefix. When the stream is larger than
+// the sniff bound the prefix is RETURNED (not discarded) together with a
+// truncation warning: the old code returned nil, which made every
+// oversized compressed package invisible to the format decision. It returns
+// (nil, reason) when nothing could be decoded, and (nil, "") for a stream
+// that is none of these codecs.
 //
 // The bzip2 case goes through safefs.ReadBzip2Prefix, which is where the bound
 // and its reason are documented: the stdlib reader's tables are sized by the
 // stream's level byte and allocated on the first Read, so the cost of reading a
-// stream at all is what this bounds, and one read is what a file pays.
+// stream at all is what this bounds, and one read is what a file pays. That
+// helper caps at exactly the sniff bound with no probe past it, so a prefix
+// that fills the bound is reported as possibly truncated (it may be exact).
+//
+// xz has no streaming prefix API in internal/lzma, so the stream is decoded
+// whole under the decompression cap and then cut to the sniff prefix; a
+// stream over the cap reports ErrTooLarge and yields no body.
 func decompressPrefix(data []byte, memo *safefs.DecodedPrefix) ([]byte, string) {
 	switch {
 	case bytes.HasPrefix(data, magicGzip):
@@ -523,10 +661,14 @@ func decompressPrefix(data []byte, memo *safefs.DecodedPrefix) ([]byte, string) 
 		if err != nil && len(out) == 0 {
 			return nil, "gzip stream decoded to nothing"
 		}
+		warn := ""
 		if int64(len(out)) > sniffDecompressBytes {
-			return nil, "gzip stream is larger than the sniff bound"
+			out = out[:sniffDecompressBytes]
+			warn = "gzip stream is larger than the sniff bound: only the first 4 MiB was inspected"
+		} else if err != nil {
+			warn = "gzip: " + err.Error()
 		}
-		return out, ""
+		return out, warn
 	case bytes.HasPrefix(data, magicBzip2):
 		// The memo is asked first: compress/bzip2 sizes its Huffman tables from
 		// the stream's level byte and allocates them on the first Read, so a
@@ -542,70 +684,232 @@ func decompressPrefix(data []byte, memo *safefs.DecodedPrefix) ([]byte, string) 
 				memo.Remember(data, out, sniffDecompressBytes)
 			}
 		}
+		if len(out) == 0 {
+			return nil, ""
+		}
+		warn := ""
+		if int64(len(out)) >= sniffDecompressBytes {
+			out = out[:sniffDecompressBytes]
+			warn = "bzip2 stream reaches the sniff bound: only the first 4 MiB was inspected"
+		}
+		return out, warn
+	case bytes.HasPrefix(data, magicXz):
+		out, err := lzma.Decode(data, maxDecompressBytes)
+		if err != nil {
+			if errors.Is(err, lzma.ErrTooLarge) {
+				return nil, "xz stream is larger than the decompression bound"
+			}
+			return nil, "xz: " + err.Error()
+		}
 		if int64(len(out)) > sniffDecompressBytes {
-			return nil, "bzip2 stream is larger than the sniff bound"
+			return out[:sniffDecompressBytes], "xz stream is larger than the sniff bound: only the first 4 MiB was inspected"
 		}
 		return out, ""
+	case bytes.HasPrefix(data, magicZstd):
+		zr, err := zstd.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return nil, "zstd: " + err.Error()
+		}
+		defer zr.Close()
+		out, err := io.ReadAll(io.LimitReader(zr, sniffDecompressBytes+1))
+		if err != nil && len(out) == 0 {
+			return nil, "zstd stream decoded to nothing"
+		}
+		warn := ""
+		if int64(len(out)) > sniffDecompressBytes {
+			out = out[:sniffDecompressBytes]
+			warn = "zstd stream is larger than the sniff bound: only the first 4 MiB was inspected"
+		} else if err != nil {
+			warn = "zstd: " + err.Error()
+		}
+		return out, warn
 	}
 	return nil, ""
 }
 
 // decompressByName decompresses an archive member by the codec its name implies.
-// It returns ("", reason) when the codec is one the stdlib cannot open (xz/zstd),
-// so the caller can record an honest "not inspected" note instead of a verdict.
-func decompressByName(name string, data []byte) (string, string) {
+// It returns the decompressed body (possibly a truncated prefix), a failure
+// reason when nothing could be decoded (the caller then records an honest
+// "not inspected" note instead of a verdict), and whether the body was cut
+// short at the decompression cap — including a stream that ends cleanly
+// exactly at the cap, where the tar walk sees a clean EOF that hides any
+// member the padding pushed past the boundary. xz goes through the in-tree
+// internal/lzma decoder and zstd through klauspost/compress, so modern deb
+// control members in either codec are inspected rather than skipped.
+func decompressByName(name string, data []byte) (string, string, bool) {
 	switch {
 	case strings.HasSuffix(name, ".tar"):
-		return string(cap64(data)), ""
+		b, trunc, _ := readAllCappedTrunc(bytes.NewReader(data), maxDecompressBytes)
+		return string(b), "", trunc
 	case strings.HasSuffix(name, ".gz"):
-		b, err := gunzip(data)
-		if err != nil {
-			return "", "gzip: " + err.Error()
+		b, trunc, err := gunzipLimit(data, maxDecompressBytes)
+		if err != nil && len(b) == 0 {
+			return "", "gzip: " + err.Error(), false
 		}
-		return string(b), ""
+		if err != nil {
+			trunc = true
+		}
+		return string(b), "", trunc
 	case strings.HasSuffix(name, ".bz2"):
-		return string(cap64(readAllCapped(bzip2.NewReader(bytes.NewReader(data))))), ""
+		b, trunc, err := readAllCappedTrunc(bzip2.NewReader(bytes.NewReader(data)), maxDecompressBytes)
+		if err != nil && len(b) == 0 {
+			return "", "bzip2: " + err.Error(), false
+		}
+		if err != nil {
+			trunc = true
+		}
+		return string(b), "", trunc
 	case strings.HasSuffix(name, ".xz"):
-		return "", "is xz-compressed (not decoded)"
-	case strings.HasSuffix(name, ".zst"):
-		return "", "is zstd-compressed (not decoded)"
+		b, err := lzma.Decode(data, maxDecompressBytes)
+		if err != nil {
+			return "", "xz: " + err.Error(), false
+		}
+		return string(b), "", false
+	case strings.HasSuffix(name, ".zst"), strings.HasSuffix(name, ".zstd"):
+		b, trunc, fail := gunzipZstd(data, maxDecompressBytes)
+		return string(b), fail, trunc
 	case strings.HasSuffix(name, ".lzma"):
-		return "", "is lzma-compressed (not decoded)"
+		b, err := lzma.DecodeAlone(data, maxDecompressBytes)
+		if err != nil {
+			return "", "lzma: " + err.Error(), false
+		}
+		return string(b), "", false
 	}
-	return string(cap64(data)), ""
+	b, trunc, _ := readAllCappedTrunc(bytes.NewReader(data), maxDecompressBytes)
+	return string(b), "", trunc
 }
 
-// decompressAny sniffs the leading magic and decompresses with the stdlib where
-// it can. It returns (nil, reason) for codecs the stdlib cannot open.
+// decompressAny sniffs the leading magic and decompresses under the single-
+// stream cap, returning a warning for any truncation or decode failure the
+// caller must surface. It delegates to decompressAnyLimit with
+// maxDecompressBytes.
 func decompressAny(data []byte) ([]byte, string) {
+	return decompressAnyLimit(data, maxDecompressBytes)
+}
+
+// decompressAnyLimit is decompressAny under an explicit output limit (the
+// docker walk passes its remaining global budget). A truncated result is a
+// prefix body plus a warning, never a silent cut.
+func decompressAnyLimit(data []byte, limit int64) ([]byte, string) {
+	join := func(parts ...string) string {
+		out := ""
+		for _, p := range parts {
+			if p != "" {
+				out = joinWarn(out, p)
+			}
+		}
+		return out
+	}
 	switch {
 	case bytes.HasPrefix(data, magicGzip):
-		b, err := gunzip(data)
-		if err != nil {
+		b, trunc, err := gunzipLimit(data, limit)
+		if err != nil && len(b) == 0 {
 			return nil, "gzip: " + err.Error()
 		}
-		return b, ""
+		warn := ""
+		if trunc {
+			warn = join(warn, "gzip stream truncated at the decompression cap")
+		}
+		if err != nil {
+			warn = join(warn, "gzip: "+err.Error())
+		}
+		return b, warn
 	case bytes.HasPrefix(data, magicBzip2):
-		return readAllCapped(bzip2.NewReader(bytes.NewReader(data))), ""
+		b, trunc, err := readAllCappedTrunc(bzip2.NewReader(bytes.NewReader(data)), limit)
+		if err != nil && len(b) == 0 {
+			return nil, "bzip2: " + err.Error()
+		}
+		warn := ""
+		if trunc {
+			warn = join(warn, "bzip2 stream truncated at the decompression cap")
+		}
+		if err != nil {
+			warn = join(warn, "bzip2: "+err.Error())
+		}
+		return b, warn
 	case bytes.HasPrefix(data, magicXz):
-		return nil, "xz-compressed (not decoded)"
+		lim := limit
+		if lim > 1<<31-1 {
+			lim = 1<<31 - 1
+		}
+		b, err := lzma.Decode(data, int(lim))
+		if err != nil {
+			if errors.Is(err, lzma.ErrTooLarge) {
+				return nil, "xz stream is larger than the decompression cap"
+			}
+			return nil, "xz: " + err.Error()
+		}
+		return b, ""
 	case bytes.HasPrefix(data, magicZstd):
-		return nil, "zstd-compressed (not decoded)"
+		b, trunc, fail := gunzipZstd(data, limit)
+		if fail != "" && len(b) == 0 {
+			return nil, fail
+		}
+		warn := fail
+		if trunc {
+			warn = join(warn, "zstd stream truncated at the decompression cap")
+		}
+		return b, warn
 	}
 	return data, "" // assume already a plain tar
 }
 
 func gunzip(data []byte) ([]byte, error) {
+	b, _, err := gunzipLimit(data, maxDecompressBytes)
+	return b, err
+}
+
+// gunzipLimit inflates one gzip stream under limit, reporting truncation.
+func gunzipLimit(data []byte, limit int64) ([]byte, bool, error) {
 	zr, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer zr.Close()
-	return readAllCapped(zr), nil
+	return readAllCappedTrunc(zr, limit)
+}
+
+// gunzipZstd inflates one zstd stream under limit. It returns a failure
+// reason instead of an error so decompressByName can keep its shape.
+func gunzipZstd(data []byte, limit int64) ([]byte, bool, string) {
+	zr, err := zstd.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, false, "zstd: " + err.Error()
+	}
+	defer zr.Close()
+	b, trunc, err := readAllCappedTrunc(zr, limit)
+	if err != nil && len(b) == 0 {
+		return nil, false, "zstd: " + err.Error()
+	}
+	if err != nil {
+		trunc = true
+	}
+	return b, trunc, ""
+}
+
+// readAllCappedTrunc reads r to at most limit bytes and reports whether the
+// cap was hit. truncated is set when the stream produced more than limit,
+// AND when it ended cleanly with exactly limit bytes: at that boundary the
+// old LimitReader(limit) cut gave no signal at all, and a tar prefix cut
+// exactly at a member boundary ends in a clean EOF — so a package padded
+// exactly to the cap must still warn rather than read as complete. The
+// returned body is the first limit bytes.
+func readAllCappedTrunc(r io.Reader, limit int64) ([]byte, bool, error) {
+	if limit < 0 {
+		limit = 0
+	}
+	out, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if int64(len(out)) > limit {
+		return out[:limit], true, err
+	}
+	if int64(len(out)) == limit {
+		return out, true, err
+	}
+	return out, false, err
 }
 
 func readAllCapped(r io.Reader) []byte {
-	b, _ := io.ReadAll(io.LimitReader(r, maxDecompressBytes))
+	b, _, _ := readAllCappedTrunc(r, maxDecompressBytes)
 	return b
 }
 

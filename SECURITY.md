@@ -8,15 +8,17 @@ console (`cau-console`).
 
 ## Supported versions
 
-Only the newest engine line receives security fixes. The engine reports its
-version with `cau version`; the default build stamp is `0.1.0-dev` until the
-first release is tagged.
+The current engine line and the previous one receive security fixes. The
+engine reports its version with `cau version`; on a pre-release tree the
+default build stamp names the in-development line (for example
+`0.8.0-dev` on the `release/v0.8.0` branch before its tag).
 
 | Component | Version | Supported |
 |---|---|---|
-| Engine (`cau`, `cau-mcp`) | 0.1.x | Yes — fixes in a patch release on the next signed update channel |
-| Engine (unreleased main) | latest commit on `main` | Best effort — fixes land on `main` first |
-| Engine | < 0.1 | No |
+| Engine (`cau`, `cau-mcp`) | 0.8.x (current) | Yes — fixes in a patch release on the next signed update channel |
+| Engine (`cau`, `cau-mcp`) | 0.7.x (previous) | Yes — security fixes in a patch release |
+| Engine (unreleased) | latest commit on the release branch | Best effort — fixes land there first |
+| Engine | < 0.7 | No |
 | Console (`cau-console`) | current release | Yes — under the customer's commercial agreement |
 | Console | end-of-life releases | No — see the console release notes for the supported window |
 | `cau-kernel` (separate repository) | current release | Yes — report through the same channel |

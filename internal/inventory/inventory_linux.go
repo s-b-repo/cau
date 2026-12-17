@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/s-b-repo/cau/internal/nativecmd"
 	"github.com/s-b-repo/cau/internal/safefs"
 )
 
@@ -23,19 +24,100 @@ const rpmFormat = `%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\n`
 func platformCollections(ctx context.Context) []Collection {
 	var out []Collection
 	if present("/var/lib/dpkg/status") {
-		out = append(out, queryPackages(ctx, "dpkg", "/var/lib/dpkg/status", "/usr/bin/dpkg-query", "--admindir=/var/lib/dpkg", "--show", dpkgFormat))
+		dpkgBin := "/usr/bin/dpkg-query"
+		if resolved, err := nativecmd.ResolveTrusted("dpkg-query"); err == nil {
+			dpkgBin = resolved
+		}
+		out = append(out, queryPackages(ctx, "dpkg", "/var/lib/dpkg/status", dpkgBin, "--admindir=/var/lib/dpkg", "--show", dpkgFormat))
 	}
 	if present("/var/lib/pacman/local") {
 		out = append(out, pacmanPackages(ctx, "/var/lib/pacman/local"))
 	}
 	if database := systemRPMDatabase(); database != "" {
-		out = append(out, queryPackages(ctx, "rpm", database, "/usr/bin/rpm", "--noplugins", "--dbpath", filepath.Dir(database),
+		rpmBin := "/usr/bin/rpm"
+		if resolved, err := nativecmd.ResolveTrusted("rpm"); err == nil {
+			rpmBin = resolved
+		}
+		out = append(out, queryPackages(ctx, "rpm", database, rpmBin, "--noplugins", "--dbpath", filepath.Dir(database),
 			"--query", "--all", "--queryformat", rpmFormat))
 	}
+	if present("/lib/apk/db/installed") {
+		out = append(out, apkPackages(ctx, "/lib/apk/db/installed"))
+	}
 	if len(out) == 0 {
-		return []Collection{{Provider: "system-packages", Scope: "system", Status: Unsupported, Reason: "no dpkg, pacman, or system RPM database found"}}
+		return []Collection{{Provider: "system-packages", Scope: "system", Status: Unsupported, Reason: "no dpkg, pacman, RPM, or Alpine APK database found"}}
 	}
 	return out
+}
+
+func apkPackages(ctx context.Context, path string) Collection {
+	c := collection("apk", "system")
+	data, err := safefs.ReadFile(path, maxQueryBytes)
+	if err != nil {
+		c.fail(err, "Alpine APK database could not be read")
+		return c
+	}
+	return parseAPKInstalled(ctx, c, data)
+}
+
+func parseAPKInstalled(ctx context.Context, c Collection, data []byte) Collection {
+	s := bufio.NewScanner(bytes.NewReader(data))
+	s.Buffer(make([]byte, 0, 4096), 64<<10)
+	seen := make(map[[2]string]bool)
+	var name, ver, arch string
+	flush := func() bool {
+		if name == "" {
+			return true
+		}
+		if arch == "" {
+			arch = "noarch"
+		}
+		if validPackageField(name) && validPackageField(ver) && validPackageField(arch) {
+			id := name + ":" + arch
+			key := [2]string{id, ver}
+			if !seen[key] {
+				if len(c.Packages) == maxPackages {
+					c.fail(nil, "APK package count exceeds the limit")
+					return false
+				}
+				seen[key] = true
+				c.Packages = append(c.Packages, Package{ID: id, Name: name, Version: ver, Architecture: arch})
+			}
+		}
+		name, ver, arch = "", "", ""
+		return true
+	}
+	for s.Scan() {
+		if err := ctx.Err(); err != nil {
+			c.fail(err, "APK collection was interrupted")
+			return c
+		}
+		line := s.Text()
+		if line == "" {
+			if !flush() {
+				return c
+			}
+			continue
+		}
+		if len(line) < 2 || line[1] != ':' {
+			continue
+		}
+		switch line[0] {
+		case 'P':
+			name = strings.TrimSpace(line[2:])
+		case 'V':
+			ver = strings.TrimSpace(line[2:])
+		case 'A':
+			arch = strings.TrimSpace(line[2:])
+		}
+	}
+	if !flush() {
+		return c
+	}
+	if s.Err() != nil {
+		c.fail(s.Err(), "invalid Alpine APK database")
+	}
+	return c
 }
 
 func systemRPMDatabase() string {

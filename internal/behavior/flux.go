@@ -38,6 +38,9 @@ const (
 	// encrypted extensions appear in one directory inside the window (the
 	// copy-encrypt-unlink shape that bypasses rename-only counters).
 	ClassEncryptExtStorm = "behavior.encrypt-ext-storm"
+	// ClassGlobalRenameStorm fires when rapid renames are spread across many
+	// directories within the window to stay under the per-directory threshold.
+	ClassGlobalRenameStorm = "behavior.rename-storm.global"
 	// stormTechnique is Data Encrypted for Impact: the rename IS the impact
 	// of the class this catches, and the technique says so honestly.
 	stormTechnique = "T1486"
@@ -48,10 +51,19 @@ const (
 	// DefaultStormThreshold is how many distinct renamed paths in one
 	// directory inside the window make a burst.
 	DefaultStormThreshold = 200
+	// DefaultGlobalStormThreshold is how many distinct renamed paths spread
+	// across at least minGlobalStormDirs directories inside the window trip
+	// ClassGlobalRenameStorm.
+	DefaultGlobalStormThreshold = DefaultStormThreshold * 2
+	minGlobalStormDirs          = 3
 	// DefaultEncryptStormThreshold is how many distinct newly created files
 	// carrying a ransomware-encrypted extension in one directory inside the
 	// window trip ClassEncryptExtStorm.
 	DefaultEncryptStormThreshold = 30
+	// maxTrackedDirs caps the number of directories tracked simultaneously so
+	// low-rate activity across thousands of directories cannot grow memory
+	// without bound.
+	maxTrackedDirs = 4096
 )
 
 // ransomEncryptedExts are unambiguous encrypted-payload suffixes appended by
@@ -100,13 +112,16 @@ func isRansomEncryptedName(path string) bool {
 type Flux struct {
 	window           time.Duration
 	threshold        int
+	globalThreshold  int
 	encryptThreshold int
 
-	mu          sync.Mutex
-	dirs        map[string]*fluxWindow
-	encryptDirs map[string]*fluxWindow
-	now         func() time.Time
-	dirty       bool
+	mu           sync.Mutex
+	dirs         map[string]*fluxWindow
+	encryptDirs  map[string]*fluxWindow
+	globalFiring bool
+	lastPrune    time.Time
+	now          func() time.Time
+	dirty        bool
 }
 
 type fluxEntry struct {
@@ -132,6 +147,7 @@ func NewFlux() *Flux {
 	return &Flux{
 		window:           DefaultStormWindow,
 		threshold:        DefaultStormThreshold,
+		globalThreshold:  DefaultGlobalStormThreshold,
 		encryptThreshold: DefaultEncryptStormThreshold,
 		dirs:             map[string]*fluxWindow{},
 		encryptDirs:      map[string]*fluxWindow{},
@@ -160,6 +176,9 @@ func (f *Flux) Record(path string, renamed bool) {
 		if f.encryptDirs == nil {
 			f.encryptDirs = map[string]*fluxWindow{}
 		}
+		if len(f.encryptDirs) >= maxTrackedDirs && f.encryptDirs[dir] == nil {
+			f.evictMapLocked(f.encryptDirs, now)
+		}
 		w := f.encryptDirs[dir]
 		if w == nil {
 			w = &fluxWindow{seen: map[string]time.Time{}, since: now}
@@ -182,6 +201,9 @@ func (f *Flux) Record(path string, renamed bool) {
 	defer f.mu.Unlock()
 	now := f.now()
 	dir := filepath.Dir(path)
+	if len(f.dirs) >= maxTrackedDirs && f.dirs[dir] == nil {
+		f.evictMapLocked(f.dirs, now)
+	}
 	w := f.dirs[dir]
 	if w == nil {
 		w = &fluxWindow{seen: map[string]time.Time{}, since: now}
@@ -191,7 +213,7 @@ func (f *Flux) Record(path string, renamed bool) {
 	w.seen[path] = now
 	w.order = append(w.order, fluxEntry{path: path, at: now})
 	w.count = len(w.seen)
-	if w.count >= f.threshold {
+	if w.count >= f.threshold || len(f.dirs) >= minGlobalStormDirs {
 		f.dirty = true
 	}
 }
@@ -204,9 +226,16 @@ func (f *Flux) Findings() []Finding {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := f.now()
+	// Always sweep expired sub-threshold entries periodically even when nothing
+	// crossed a threshold, so long-running daemons never accumulate stale map keys.
 	if !f.dirty {
+		if len(f.dirs)+len(f.encryptDirs) > 0 && (f.lastPrune.IsZero() || now.Sub(f.lastPrune) >= f.window) {
+			f.pruneAllLocked(now)
+			f.lastPrune = now
+		}
 		return nil
 	}
+	f.lastPrune = now
 	var out []Finding
 	dirs := make([]string, 0, len(f.dirs))
 	for d := range f.dirs {
@@ -215,6 +244,8 @@ func (f *Flux) Findings() []Finding {
 	// Deterministic order: the report must not depend on map iteration.
 	slices.Sort(dirs)
 	anyActive := false
+	totalRenames := 0
+	activeDirs := 0
 	for _, d := range dirs {
 		w := f.dirs[d]
 		f.pruneLocked(w, now)
@@ -222,6 +253,8 @@ func (f *Flux) Findings() []Finding {
 			delete(f.dirs, d)
 			continue
 		}
+		totalRenames += w.count
+		activeDirs++
 		if w.count < f.threshold {
 			w.firing = false
 			continue
@@ -239,6 +272,26 @@ func (f *Flux) Findings() []Finding {
 				f.window.String() + ": the rename-storm shape, or a user moving that many files at once (a file-manager drag produces the same count and is why this corroborates rather than acts)",
 			Evidence: d,
 		})
+	}
+	globalThr := f.globalThreshold
+	if globalThr <= 0 {
+		globalThr = DefaultGlobalStormThreshold
+	}
+	if activeDirs >= minGlobalStormDirs && totalRenames >= globalThr {
+		anyActive = true
+		if !f.globalFiring {
+			f.globalFiring = true
+			out = append(out, Finding{
+				Class:     ClassGlobalRenameStorm,
+				Score:     StormScore,
+				Technique: stormTechnique,
+				Detail: strconv.Itoa(totalRenames) + " files were renamed across " + strconv.Itoa(activeDirs) +
+					" directories within " + f.window.String() + ": the multi-directory rename-storm shape (corroborating signal)",
+				Evidence: dirs[0],
+			})
+		}
+	} else {
+		f.globalFiring = false
 	}
 	encThr := f.encryptThreshold
 	if encThr <= 0 {
@@ -278,6 +331,47 @@ func (f *Flux) Findings() []Finding {
 		f.dirty = false
 	}
 	return out
+}
+
+func (f *Flux) pruneAllLocked(now time.Time) {
+	for d, w := range f.dirs {
+		f.pruneLocked(w, now)
+		if w.count == 0 {
+			delete(f.dirs, d)
+		}
+	}
+	for d, w := range f.encryptDirs {
+		f.pruneLocked(w, now)
+		if w.count == 0 {
+			delete(f.encryptDirs, d)
+		}
+	}
+}
+
+func (f *Flux) evictMapLocked(m map[string]*fluxWindow, now time.Time) {
+	for d, w := range m {
+		f.pruneLocked(w, now)
+		if w.count == 0 {
+			delete(m, d)
+		}
+	}
+	if len(m) < maxTrackedDirs {
+		return
+	}
+	// Still at capacity: drop the oldest quiet window to keep memory bounded.
+	oldestDir := ""
+	var oldest time.Time
+	for d, w := range m {
+		if w.firing {
+			continue
+		}
+		if oldestDir == "" || w.since.Before(oldest) {
+			oldestDir, oldest = d, w.since
+		}
+	}
+	if oldestDir != "" {
+		delete(m, oldestDir)
+	}
 }
 
 // pruneLocked drops entries that fell out of the window in amortized O(1) time.

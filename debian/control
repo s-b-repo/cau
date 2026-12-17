@@ -20,7 +20,7 @@ Depends:
  ${misc:Depends},
  adduser,
 Description: transparent open-source malware detection engine
- CAU is a malware detection and triage engine written in Go. Fourteen
+ CAU is a malware detection and triage engine written in Go. Fifteen
  detectors read every file once; every finding is explained with a labeled
  class and a MITRE ATT&CK technique, and every report is machine-readable
  with CI-friendly exit codes (JSON and SARIF output).

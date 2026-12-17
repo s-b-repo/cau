@@ -13,6 +13,9 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/klauspost/compress/zstd"
+
+	"github.com/s-b-repo/cau/internal/lzma"
 	"github.com/s-b-repo/cau/internal/safefs"
 )
 
@@ -42,12 +45,16 @@ var ErrNotThisLayer = errors.New("peeler: blob is not this layer")
 const minLayerLen = 16
 
 // DefaultUnwrappers is the built-in registry, ordered most-structural first so
-// the estimator's frontier ranking has a sensible default. All are stdlib-only.
+// the estimator's frontier ranking has a sensible default. Compression layers
+// are the stdlib codecs plus xz (in-tree internal/lzma) and zstd (vendored
+// klauspost/compress).
 func DefaultUnwrappers() []Unwrapper {
 	layers := []Unwrapper{
 		gzipLayer{},
 		zlibLayer{},
 		bzip2Layer{},
+		xzLayer{},
+		zstdLayer{},
 		zipLayer{},
 		flateLayer{},
 		base64Layer{},
@@ -165,6 +172,63 @@ func (l bzip2Layer) Unwrap(b []byte, limit int64) ([]byte, error) {
 	}
 	if l.shared != nil {
 		l.shared.Remember(b, out, limit)
+	}
+	if len(out) == 0 {
+		return nil, ErrNotThisLayer
+	}
+	return out, nil
+}
+
+// xzLayer decodes .xz streams with the in-tree internal/lzma decoder (which
+// verifies header CRCs, the index and block checks, and enforces the
+// declared dictionary bound). A stream that does not decode is not this
+// layer; the walk then reports it opaque rather than guessing.
+type xzLayer struct{}
+
+func (xzLayer) Name() string         { return "xz" }
+func (xzLayer) Detect(b []byte) bool { return lzma.IsXZ(b) }
+func (xzLayer) Unwrap(b []byte, limit int64) ([]byte, error) {
+	if limit <= 0 {
+		return nil, errBombCap
+	}
+	lim := limit
+	if lim > 1<<31-1 {
+		lim = 1<<31 - 1
+	}
+	out, err := lzma.Decode(b, int(lim))
+	if err != nil {
+		if errors.Is(err, lzma.ErrTooLarge) {
+			return nil, errBombCap
+		}
+		return nil, ErrNotThisLayer
+	}
+	if len(out) == 0 {
+		return nil, ErrNotThisLayer
+	}
+	return out, nil
+}
+
+func zstdMagic(b []byte) bool {
+	return len(b) >= 4 && b[0] == 0x28 && b[1] == 0xb5 && b[2] == 0x2f && b[3] == 0xfd
+}
+
+// zstdLayer decodes zstd frames with the vendored klauspost/compress.
+type zstdLayer struct{}
+
+func (zstdLayer) Name() string         { return "zstd" }
+func (zstdLayer) Detect(b []byte) bool { return zstdMagic(b) }
+func (zstdLayer) Unwrap(b []byte, limit int64) ([]byte, error) {
+	zr, err := zstd.NewReader(bytes.NewReader(b))
+	if err != nil {
+		return nil, ErrNotThisLayer
+	}
+	defer zr.Close()
+	out, err := readBounded(zr, limit)
+	if err != nil {
+		if errors.Is(err, errBombCap) {
+			return nil, err
+		}
+		return nil, ErrNotThisLayer
 	}
 	if len(out) == 0 {
 		return nil, ErrNotThisLayer

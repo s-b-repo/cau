@@ -31,3 +31,6 @@ func (*Watcher) AddRoot(string, int, func(string)) (int, bool) { return 0, false
 
 // RemoveRoot does nothing when watching is unsupported.
 func (*Watcher) RemoveRoot(string) {}
+
+// SetReportSymlinks does nothing when watching is unsupported.
+func (*Watcher) SetReportSymlinks(bool) {}

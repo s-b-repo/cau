@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/s-b-repo/cau/internal/safehttp"
 	"github.com/s-b-repo/cau/scanner"
 )
 
@@ -220,7 +221,9 @@ func TestFetch(t *testing.T) {
 		w.Write([]byte(`{"query_status":"ok","data":[]}`))
 	}))
 	defer srv.Close()
-	data, err := Fetch(context.Background(), srv.URL)
+	// httptest binds loopback by construction, so the test opts in explicitly;
+	// Fetch itself now refuses literal loopback/private hosts (S2-05).
+	data, err := FetchWithOptions(context.Background(), srv.URL, safehttp.Options{AllowPrivate: true})
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
@@ -234,7 +237,7 @@ func TestFetchNon200(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer srv.Close()
-	if _, err := Fetch(context.Background(), srv.URL); err == nil {
+	if _, err := FetchWithOptions(context.Background(), srv.URL, safehttp.Options{AllowPrivate: true}); err == nil {
 		t.Error("expected an error on HTTP 404")
 	}
 }

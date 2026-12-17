@@ -149,6 +149,11 @@ func checkManifest(b Bundle, engineVersion string) (Verified, error) {
 	if m.Schema != ManifestSchema {
 		return Verified{}, fmt.Errorf("%w: schema %d (want %d)", ErrBadManifest, m.Schema, ManifestSchema)
 	}
+	if m.Created != "" {
+		if _, err := time.Parse(time.RFC3339, m.Created); err != nil {
+			return Verified{}, fmt.Errorf("%w: invalid created timestamp %q", ErrBadManifest, m.Created)
+		}
+	}
 	sum := sha256.Sum256(b.Payload)
 	if !strings.EqualFold(m.SHA256, hex.EncodeToString(sum[:])) {
 		return Verified{}, ErrDigestMismatch
@@ -161,12 +166,17 @@ func checkManifest(b Bundle, engineVersion string) (Verified, error) {
 
 // CheckRollback returns ErrRollback when m is older than the bundle recorded as
 // installed at dbPath. With no record there is nothing to compare, so the first
-// install takes what it is given. Re-installing the same bundle is fine. A bundle
-// with no date cannot replace a dated one, or dropping the field would be the way
-// around this. A record that cannot be read fails closed.
+// install takes what it is given. Re-installing the same bundle (same payload
+// digest) is fine. A bundle with no date cannot replace a dated one, or dropping
+// the field would be the way around this. An installed record whose date is
+// missing or unparseable also fails closed: tampering the record's date must
+// not dissolve the floor it sets. A record that cannot be read fails closed.
 func CheckRollback(dbPath string, m Manifest) error {
 	raw, err := safefs.ReadFile(dbPath+StateSuffix, 4<<20)
 	if errors.Is(err, os.ErrNotExist) {
+		if _, perr := time.Parse(time.RFC3339, m.Created); perr != nil {
+			return fmt.Errorf("%w: bundle has missing or invalid created timestamp %q (cannot establish a rollback floor)", ErrRollback, m.Created)
+		}
 		return nil
 	}
 	if err != nil {
@@ -181,9 +191,15 @@ func CheckRollback(dbPath string, m Manifest) error {
 	}
 	installed, err := time.Parse(time.RFC3339, cur.Created)
 	if err != nil {
-		return nil // the installed bundle carries no date to hold a floor at
+		return fmt.Errorf("%w: installed record at %s%s has an unparseable date %q, so no rollback floor can be established; refusing to install over it",
+			ErrRollback, dbPath, StateSuffix, cur.Created)
 	}
-	if created, err := time.Parse(time.RFC3339, m.Created); err != nil || created.Before(installed) {
+	created, err := time.Parse(time.RFC3339, m.Created)
+	if err != nil || created.Before(installed) {
+		return fmt.Errorf("%w: installed db_version %s (%s), bundle db_version %s (%s)",
+			ErrRollback, cur.DBVersion, cur.Created, m.DBVersion, m.Created)
+	}
+	if created.Equal(installed) && cur.DBVersion != "" && m.DBVersion != "" && !engineAtLeast(m.DBVersion, cur.DBVersion) {
 		return fmt.Errorf("%w: installed db_version %s (%s), bundle db_version %s (%s)",
 			ErrRollback, cur.DBVersion, cur.Created, m.DBVersion, m.Created)
 	}
@@ -281,19 +297,19 @@ func decodeSig(data []byte) []byte {
 }
 
 // engineAtLeast reports whether running >= minimum under a lenient dotted
-// numeric comparison. A blank minimum means "no floor". A running version the
-// updater cannot parse (e.g. a dev string) is treated as satisfying the floor,
-// because a local build should not be blocked from installing a release DB; the
-// signature is the real gate.
+// numeric comparison. A blank minimum means "no floor". An unparseable
+// running or minimum version fails closed (false): a version string with no
+// numeric core cannot be shown to satisfy the floor, and the signature gate
+// remains primary — this only ever refuses, never admits on its own.
 func engineAtLeast(running, minimum string) bool {
 	minimum = strings.TrimSpace(minimum)
 	if minimum == "" {
 		return true
 	}
 	rp, rok := parseVersion(running)
-	mp, _ := parseVersion(minimum)
-	if !rok {
-		return true
+	mp, mok := parseVersion(minimum)
+	if !rok || !mok {
+		return false
 	}
 	for i := 0; i < len(mp); i++ {
 		var r int

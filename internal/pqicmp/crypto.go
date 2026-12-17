@@ -179,10 +179,13 @@ func ParsePrivateKey(data []byte) (*PrivateKey, error) {
 	return &PrivateKey{MLKEM: dk, X25519: xk}, nil
 }
 
-// WriteKeyFile writes key material atomically with strict mode 0600 (private)
-// or 0644 (public).
+// WriteKeyFile writes key material atomically with the given mode (0600 for
+// private keys, 0644 for public): the temp file is fchmodded to perm and
+// fsynced before the rename and the directory is fsynced after, so a
+// pre-existing looser-mode file is replaced at exactly perm and a crash
+// cannot leave a half-written key. A symlink at path is refused.
 func WriteKeyFile(path string, data []byte, perm os.FileMode) error {
-	return os.WriteFile(path, data, perm)
+	return safefs.WriteFileAtomic(path, data, perm)
 }
 
 // LoadPublicKeyFile reads and parses a hybrid PQ public key from disk.

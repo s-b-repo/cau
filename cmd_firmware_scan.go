@@ -139,7 +139,7 @@ func cmdFirmwareScan(args []string, stdout, stderr io.Writer) int {
 // firmwareScanEngine builds the engine the members are scanned with.
 func firmwareScanEngine(dbFlag, rulesFlag string, noStatic bool, stderr io.Writer) (*scanner.Engine, func(), error) {
 	closer := func() {}
-	e := &scanner.Engine{Heuristics: true, Static: !noStatic}
+	e := &scanner.Engine{Heuristics: true, Static: !noStatic, Tradecraft: true, Peel: true}
 	if dbPath, _ := findResource(dbFlag, envSignatures, relSignatures); dbPath != "" {
 		db, err := scanner.LoadSignatures(dbPath)
 		if err != nil {

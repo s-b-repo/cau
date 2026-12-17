@@ -114,22 +114,32 @@ func (o Options) maxEvents() int {
 // file over one line would lose the rest.
 func ParseLine(data []byte, opts Options) ([]correlate.Signal, error) {
 	data = bytes.TrimSpace(data)
-	if len(data) == 0 || data[0] != '{' {
+	if len(data) == 0 {
+		return nil, nil
+	}
+	host := opts.Host
+	if host == "" {
+		host = UnknownHost
+	}
+	// Support CEF/Syslog lines (e.g. "<134>CEF:0|Vendor|Product|..." or "CEF:0|...").
+	if data[0] != '{' {
+		if idx := bytes.Index(data, []byte("CEF:0|")); idx >= 0 {
+			return fromCEF(string(data[idx:]), host)
+		}
 		return nil, nil
 	}
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("not JSON: %w", err)
 	}
-	host := opts.Host
-	if host == "" {
-		host = UnknownHost
-	}
 	// An event older than the window is dropped here rather than in the caller:
 	// a telemetry file left behind by a sensor that stopped weeks ago would
 	// otherwise raise its last incident again every time a daemon restarts.
 	if opts.MaxAge > 0 {
 		if ts, ok := eventTime(doc["time"]); ok && opts.now().Sub(ts) > opts.MaxAge {
+			return nil, nil
+		}
+		if ts, ok := eventTime(doc["timestamp"]); ok && opts.now().Sub(ts) > opts.MaxAge {
 			return nil, nil
 		}
 	}
@@ -152,6 +162,16 @@ func ParseLine(data []byte, opts Options) ([]correlate.Signal, error) {
 	}
 	if _, ok := doc["class_uid"]; ok {
 		return fromOCSF(data, host)
+	}
+	if _, ok := doc["event_type"]; ok {
+		if _, hasAlert := doc["alert"]; hasAlert {
+			return fromSuricataEVE(data, host)
+		}
+	}
+	if _, hasRule := doc["rule"]; hasRule {
+		if _, hasPrio := doc["priority"]; hasPrio {
+			return fromFalco(data, host)
+		}
 	}
 	return fromPlain(data, host)
 }
@@ -179,6 +199,12 @@ func fromIncident(raw json.RawMessage, host, _ string) ([]correlate.Signal, erro
 		s.EvidenceLayer = ""
 		if len(s.Peers) == 0 {
 			s.Peers = inc.Peers
+		}
+		if len(s.FileHashes) == 0 {
+			s.FileHashes = inc.FileHashes
+		}
+		if len(s.Domains) == 0 {
+			s.Domains = inc.Domains
 		}
 		out = append(out, s)
 	}
@@ -262,8 +288,33 @@ func fromOCSF(data []byte, host string) ([]correlate.Signal, error) {
 			} `json:"file"`
 		} `json:"process"`
 		File struct {
-			Path string `json:"path"`
+			Path   string `json:"path"`
+			Hashes []struct {
+				Algorithm string `json:"algorithm"`
+				Value     string `json:"value"`
+			} `json:"hashes"`
 		} `json:"file"`
+		Evidences []struct {
+			File struct {
+				Path   string `json:"path"`
+				Hashes []struct {
+					Algorithm string `json:"algorithm"`
+					Value     string `json:"value"`
+				} `json:"hashes"`
+			} `json:"file"`
+			DstEndpoint struct {
+				IP       string `json:"ip"`
+				Hostname string `json:"hostname"`
+			} `json:"dst_endpoint"`
+			SrcEndpoint struct {
+				IP string `json:"ip"`
+			} `json:"src_endpoint"`
+		} `json:"evidences"`
+		Observables []struct {
+			Name  string `json:"name"`
+			Type  string `json:"type"`
+			Value string `json:"value"`
+		} `json:"observables"`
 	}
 	if err := json.Unmarshal(data, &ev); err != nil {
 		return nil, fmt.Errorf("reading an OCSF event: %w", err)
@@ -278,16 +329,53 @@ func fromOCSF(data []byte, host string) ([]correlate.Signal, error) {
 			techs = append(techs, a.Technique.UID)
 		}
 	}
-	var peers []string
-	for _, p := range []string{ev.SrcEndpoint.IP, ev.DstEndpoint.IP} {
-		if correlate.LinkablePeer(p) {
-			peers = append(peers, p)
+	seenPeer, seenFile, seenHash, seenDom := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+	var peers, files, hashes, domains []string
+	addPeer := func(p string) {
+		if c := correlate.CanonicalPeer(p); c != "" && !seenPeer[c] {
+			seenPeer[c] = true
+			peers = append(peers, c)
 		}
 	}
-	var files []string
-	for _, f := range []string{ev.File.Path, ev.Process.File.Path} {
-		if f != "" && correlate.Linkable(f) {
+	addFile := func(f string) {
+		if f != "" && correlate.Linkable(f) && !seenFile[f] {
+			seenFile[f] = true
 			files = append(files, f)
+		}
+	}
+	addHash := func(h string) {
+		if c := correlate.CanonicalHash(h); c != "" && !seenHash[c] {
+			seenHash[c] = true
+			hashes = append(hashes, c)
+		}
+	}
+	addDom := func(d string) {
+		if c := correlate.CanonicalDomain(d); c != "" && !seenDom[c] {
+			seenDom[c] = true
+			domains = append(domains, c)
+		}
+	}
+	addPeer(ev.SrcEndpoint.IP)
+	addPeer(ev.DstEndpoint.IP)
+	addFile(ev.File.Path)
+	addFile(ev.Process.File.Path)
+	for _, h := range ev.File.Hashes {
+		addHash(h.Value)
+	}
+	for _, e := range ev.Evidences {
+		addFile(e.File.Path)
+		for _, h := range e.File.Hashes {
+			addHash(h.Value)
+		}
+		addPeer(e.DstEndpoint.IP)
+		addPeer(e.SrcEndpoint.IP)
+		addDom(e.DstEndpoint.Hostname)
+	}
+	for _, o := range ev.Observables {
+		addPeer(o.Value)
+		addHash(o.Value)
+		if strings.Contains(strings.ToLower(o.Type+o.Name), "domain") || strings.Contains(strings.ToLower(o.Type+o.Name), "host") {
+			addDom(o.Value)
 		}
 	}
 	product := ev.Metadata.Product.Name
@@ -314,12 +402,207 @@ func fromOCSF(data []byte, host string) ([]correlate.Signal, error) {
 		Score:     score,
 		Technique: strings.Join(techs, ","),
 		Detail:    detail,
-		Files:     files, Peers: peers,
+		Files:     files, FileHashes: hashes, Domains: domains, Peers: peers,
 		// The PID belongs to the reporting host, and PlanFor refuses to act on a
 		// remote signal, so carrying it is a help to an analyst and a risk to
 		// nobody.
 		PID:  ev.Process.PID,
 		Host: firstNonEmpty(ev.Device.Hostname, ev.Device.Name, ev.SrcEndpoint.Hostname, host),
+	}}, nil
+}
+
+// fromSuricataEVE parses Suricata eve.json alert records into LayerExternal signals.
+func fromSuricataEVE(data []byte, host string) ([]correlate.Signal, error) {
+	var ev struct {
+		Host   string `json:"host"`
+		SrcIP  string `json:"src_ip"`
+		DestIP string `json:"dest_ip"`
+		Alert  struct {
+			Signature string `json:"signature"`
+			Category  string `json:"category"`
+			Severity  int    `json:"severity"` // 1=High, 2=Medium, 3=Low
+		} `json:"alert"`
+		DNS struct {
+			RRName string `json:"rrname"`
+		} `json:"dns"`
+		TLS struct {
+			SNI string `json:"sni"`
+		} `json:"tls"`
+		HTTP struct {
+			Hostname string `json:"hostname"`
+		} `json:"http"`
+	}
+	if err := json.Unmarshal(data, &ev); err != nil {
+		return nil, fmt.Errorf("reading Suricata EVE event: %w", err)
+	}
+	if ev.Alert.Signature == "" {
+		return nil, nil
+	}
+	score := 4
+	switch ev.Alert.Severity {
+	case 1:
+		score = 7
+	case 2:
+		score = 4
+	case 3:
+		score = 2
+	}
+	var peers []string
+	for _, p := range []string{ev.SrcIP, ev.DestIP} {
+		if c := correlate.CanonicalPeer(p); c != "" {
+			peers = append(peers, c)
+		}
+	}
+	var domains []string
+	for _, d := range []string{ev.DNS.RRName, ev.TLS.SNI, ev.HTTP.Hostname} {
+		if c := correlate.CanonicalDomain(d); c != "" {
+			domains = append(domains, c)
+		}
+	}
+	cls := "external.suricata.alert"
+	if ev.Alert.Category != "" {
+		cls += "." + slug(ev.Alert.Category)
+	}
+	return []correlate.Signal{{
+		Layer:   correlate.LayerExternal,
+		Class:   cls,
+		Score:   score,
+		Detail:  ev.Alert.Signature,
+		Peers:   peers,
+		Domains: domains,
+		Host:    firstNonEmpty(ev.Host, host),
+	}}, nil
+}
+
+// fromFalco parses Falco JSON alert records into LayerExternal signals.
+func fromFalco(data []byte, host string) ([]correlate.Signal, error) {
+	var ev struct {
+		Hostname     string         `json:"hostname"`
+		Rule         string         `json:"rule"`
+		Priority     string         `json:"priority"`
+		Output       string         `json:"output"`
+		Tags         []string       `json:"tags"`
+		OutputFields map[string]any `json:"output_fields"`
+	}
+	if err := json.Unmarshal(data, &ev); err != nil {
+		return nil, fmt.Errorf("reading Falco event: %w", err)
+	}
+	if ev.Rule == "" {
+		return nil, nil
+	}
+	score := 4
+	switch strings.ToLower(strings.TrimSpace(ev.Priority)) {
+	case "emergency", "alert", "critical":
+		score = 9
+	case "error":
+		score = 7
+	case "warning":
+		score = 4
+	case "notice":
+		score = 2
+	case "informational", "info", "debug":
+		score = 1
+	}
+	var peers, files []string
+	var pid int
+	for k, v := range ev.OutputFields {
+		switch k {
+		case "fd.rip", "fd.sip", "fd.cip":
+			if s, ok := v.(string); ok {
+				if c := correlate.CanonicalPeer(s); c != "" {
+					peers = append(peers, c)
+				}
+			}
+		case "fd.name", "proc.exepath":
+			if s, ok := v.(string); ok && correlate.Linkable(s) {
+				files = append(files, s)
+			}
+		case "proc.pid":
+			if f, ok := v.(float64); ok && f > 0 {
+				pid = int(f)
+			}
+		}
+	}
+	return []correlate.Signal{{
+		Layer:  correlate.LayerExternal,
+		Class:  "external.falco." + slug(ev.Rule),
+		Score:  score,
+		Detail: firstNonEmpty(ev.Output, ev.Rule),
+		Files:  files,
+		Peers:  peers,
+		PID:    pid,
+		Host:   firstNonEmpty(ev.Hostname, host),
+	}}, nil
+}
+
+// fromCEF parses Common Event Format lines ("CEF:0|Vendor|Product|Ver|SigID|Name|Sev|Ext").
+func fromCEF(line, host string) ([]correlate.Signal, error) {
+	parts := strings.SplitN(line, "|", 8)
+	if len(parts) < 8 || parts[0] != "CEF:0" {
+		return nil, nil
+	}
+	product := firstNonEmpty(parts[2], parts[1], "cef")
+	name := strings.TrimSpace(parts[5])
+	if name == "" {
+		name = strings.TrimSpace(parts[4])
+	}
+	if name == "" {
+		return nil, nil
+	}
+	score := 4
+	sev := strings.ToLower(strings.TrimSpace(parts[6]))
+	switch sev {
+	case "9", "10", "very-high", "critical":
+		score = 9
+	case "7", "8", "high":
+		score = 7
+	case "4", "5", "6", "medium":
+		score = 4
+	case "1", "2", "3", "low":
+		score = 2
+	case "0", "unknown":
+		score = 1
+	}
+	var peers, files, hashes, domains []string
+	evHost := ""
+	for _, tok := range strings.Fields(parts[7]) {
+		k, v, ok := strings.Cut(tok, "=")
+		if !ok || v == "" {
+			continue
+		}
+		switch k {
+		case "dst", "src":
+			if c := correlate.CanonicalPeer(v); c != "" {
+				peers = append(peers, c)
+			}
+		case "filePath", "fname":
+			if correlate.Linkable(v) {
+				files = append(files, v)
+			}
+		case "fileHash":
+			if c := correlate.CanonicalHash(v); c != "" {
+				hashes = append(hashes, c)
+			}
+		case "dhost":
+			if c := correlate.CanonicalDomain(v); c != "" {
+				domains = append(domains, c)
+			}
+		case "dvchost", "shost":
+			if evHost == "" {
+				evHost = v
+			}
+		}
+	}
+	return []correlate.Signal{{
+		Layer:      correlate.LayerExternal,
+		Class:      "external." + slug(product) + "." + slug(name),
+		Score:      score,
+		Detail:     name,
+		Files:      files,
+		FileHashes: hashes,
+		Domains:    domains,
+		Peers:      peers,
+		Host:       firstNonEmpty(evHost, host),
 	}}, nil
 }
 
@@ -376,7 +659,8 @@ func fromPlain(data []byte, host string) ([]correlate.Signal, error) {
 		Layer: correlate.LayerExternal, Class: class, Score: score,
 		Technique: ev.Technique, Detail: firstNonEmpty(ev.Detail, ev.Message),
 		Files: files, Peers: keep, PID: ev.PID,
-		Live: ev.Live, Definitive: ev.Definitive, Advisory: ev.Advisory,
+		// Remote plain events cannot self-certify Live or Definitive status.
+		Live: false, Definitive: false, Advisory: ev.Advisory,
 		Host: firstNonEmpty(ev.Host, ev.Source, host),
 	}}, nil
 }
@@ -474,6 +758,15 @@ func (r *Reader) Collect(paths []string) ([]correlate.Signal, []string) {
 	return out, warnings
 }
 
+// withinDir reports whether target (both already EvalSymlinks-resolved) is
+// dir itself or lives underneath it.
+func withinDir(dir, target string) bool {
+	if target == dir {
+		return true
+	}
+	return strings.HasPrefix(target, dir+string(os.PathSeparator))
+}
+
 func expand(paths []string, warnings *[]string) []string {
 	var out []string
 	for _, p := range paths {
@@ -506,14 +799,32 @@ func expand(paths []string, warnings *[]string) []string {
 			// the message, while safefs at open is the guarantee, because a stat
 			// here and an open later are two different files on a directory
 			// somebody else can write to.
+			//
+			// One rescue is made: a symlink whose target is a regular file
+			// INSIDE the expanded directory (both sides resolved with
+			// EvalSymlinks, so "..", symlinked parents and chains cannot
+			// smuggle the target out). A symlink to anywhere outside p is
+			// skipped with a warning naming that containment failure, so a
+			// telemetry directory cannot silently ingest a file the
+			// operator never pointed at.
+			full := filepath.Join(p, e.Name())
 			if !e.Type().IsRegular() {
-				if fi, err := os.Stat(filepath.Join(p, e.Name())); err != nil || !fi.Mode().IsRegular() {
+				fi, err := os.Stat(full)
+				if err != nil || !fi.Mode().IsRegular() {
 					*warnings = append(*warnings, fmt.Sprintf("ingest %s: skipped, not a regular file (%s)",
-						filepath.Join(p, e.Name()), e.Type().String()))
+						full, e.Type().String()))
 					continue
 				}
+				if e.Type()&os.ModeSymlink != 0 {
+					dirResolved, derr := filepath.EvalSymlinks(p)
+					targetResolved, terr := filepath.EvalSymlinks(full)
+					if derr != nil || terr != nil || !withinDir(dirResolved, targetResolved) {
+						*warnings = append(*warnings, fmt.Sprintf("ingest %s: skipped, symlink target outside the ingested directory", full))
+						continue
+					}
+				}
 			}
-			files = append(files, filepath.Join(p, e.Name()))
+			files = append(files, full)
 		}
 		sort.Strings(files)
 		out = append(out, files...)
@@ -545,6 +856,13 @@ func (r *Reader) readFile(path string, budget int) ([]correlate.Signal, []string
 		return out, []string{fmt.Sprintf("ingest %s: %v", path, err)}, false
 	}
 	defer f.Close()
+	var warnings []string
+	warn := func(format string, args ...any) {
+		warnings = append(warnings, fmt.Sprintf("ingest %s: %s", path, fmt.Sprintf(format, args...)))
+	}
+	if cursor.info == nil && st.Mode().Perm()&0o002 != 0 {
+		warn("telemetry file is world-writable (mode %04o): untrusted local users could inject corroborating events", st.Mode().Perm())
+	}
 
 	if cursor.info == nil || !os.SameFile(cursor.info, st) || st.Size() < cursor.offset ||
 		(cursor.offset > 0 && (cursor.tail == "" || cursor.tail != tailDigest(f, cursor.offset))) {
@@ -561,10 +879,6 @@ func (r *Reader) readFile(path string, budget int) ([]correlate.Signal, []string
 	}
 	window := min(available, opts.maxBytes())
 	reader := bufio.NewReaderSize(io.NewSectionReader(f, cursor.offset, window), 32<<10)
-	var warnings []string
-	warn := func(format string, args ...any) {
-		warnings = append(warnings, fmt.Sprintf("ingest %s: %s", path, fmt.Sprintf(format, args...)))
-	}
 	for len(out) < budget {
 		chunk, err := reader.ReadSlice('\n')
 		if len(chunk) == 0 {

@@ -18,41 +18,57 @@ var rpmHeaderMagic = []byte{0x8e, 0xad, 0xe8}
 
 // RPM header tags for the install scriptlets and their interpreters.
 const (
-	rpmtagName          = 1000
-	rpmtagPrein         = 1023
-	rpmtagPostin        = 1024
-	rpmtagPreun         = 1025
-	rpmtagPostun        = 1026
-	rpmtagPreinProg     = 1085
-	rpmtagPostinProg    = 1086
-	rpmtagPreunProg     = 1087
-	rpmtagPostunProg    = 1088
-	rpmtagPretrans      = 1151
-	rpmtagPosttrans     = 1152
-	rpmtagPretransProg  = 1153
-	rpmtagPosttransProg = 1154
+	rpmtagName                   = 1000
+	rpmtagPrein                  = 1023
+	rpmtagPostin                 = 1024
+	rpmtagPreun                  = 1025
+	rpmtagPostun                 = 1026
+	rpmtagTriggerScripts         = 1065
+	rpmtagVerifyScript           = 1079
+	rpmtagPreinProg              = 1085
+	rpmtagPostinProg             = 1086
+	rpmtagPreunProg              = 1087
+	rpmtagPostunProg             = 1088
+	rpmtagVerifyScriptProg       = 1091
+	rpmtagTriggerScriptProg      = 1092
+	rpmtagPretrans               = 1151
+	rpmtagPosttrans              = 1152
+	rpmtagPretransProg           = 1153
+	rpmtagPosttransProg          = 1154
+	rpmtagFileTriggerScripts     = 5066
+	rpmtagFileTriggerScriptProg  = 5067
+	rpmtagTransFileTriggerScript = 5076
+	rpmtagTransFileTriggerProg   = 5077
 )
 
 // scriptletTags maps a scriptlet tag to the human label used in evidence.
 var scriptletTags = map[uint32]string{
-	rpmtagPrein:     "%pre",
-	rpmtagPostin:    "%post",
-	rpmtagPreun:     "%preun",
-	rpmtagPostun:    "%postun",
-	rpmtagPretrans:  "%pretrans",
-	rpmtagPosttrans: "%posttrans",
+	rpmtagPrein:                  "%pre",
+	rpmtagPostin:                 "%post",
+	rpmtagPreun:                  "%preun",
+	rpmtagPostun:                 "%postun",
+	rpmtagPretrans:               "%pretrans",
+	rpmtagPosttrans:              "%posttrans",
+	rpmtagVerifyScript:           "%verifyscript",
+	rpmtagTriggerScripts:         "%trigger",
+	rpmtagFileTriggerScripts:     "%filetrigger",
+	rpmtagTransFileTriggerScript: "%transfiletrigger",
 }
 
 // progTags maps an interpreter-program tag to the scriptlet it belongs to, so an
 // unusual interpreter (e.g. a scriptlet declared to run under python/perl rather
 // than /bin/sh) can be surfaced.
 var progTags = map[uint32]string{
-	rpmtagPreinProg:     "%pre",
-	rpmtagPostinProg:    "%post",
-	rpmtagPreunProg:     "%preun",
-	rpmtagPostunProg:    "%postun",
-	rpmtagPretransProg:  "%pretrans",
-	rpmtagPosttransProg: "%posttrans",
+	rpmtagPreinProg:             "%pre",
+	rpmtagPostinProg:            "%post",
+	rpmtagPreunProg:             "%preun",
+	rpmtagPostunProg:            "%postun",
+	rpmtagPretransProg:          "%pretrans",
+	rpmtagPosttransProg:         "%posttrans",
+	rpmtagVerifyScriptProg:      "%verifyscript",
+	rpmtagTriggerScriptProg:     "%trigger",
+	rpmtagFileTriggerScriptProg: "%filetrigger",
+	rpmtagTransFileTriggerProg:  "%transfiletrigger",
 }
 
 const (
@@ -96,17 +112,22 @@ func parseRPM(data []byte) *container {
 			}
 		case scriptletTags[e.tag] != "":
 			label := scriptletTags[e.tag]
-			if body := rpmString(store, e); body != "" {
+			for _, body := range rpmStrings(store, e) {
+				if body == "" || len(c.scripts) >= maxScripts {
+					continue
+				}
 				c.scripts = append(c.scripts, scriptSource{name: label, body: capStr(body)})
 				c.scriptNames = append(c.scriptNames, label)
 			}
 		case progTags[e.tag] != "":
-			if interp := rpmString(store, e); interp != "" && unusualInterp(interp) {
-				c.findings = append(c.findings, Finding{
-					Class: "linuxpkg.rpm.scriptlet-interpreter", Score: 3, Technique: techUnixShell,
-					Detail:   "a scriptlet is declared to run under a non-shell interpreter",
-					Evidence: progTags[e.tag] + " -> " + interp,
-				})
+			for _, interp := range rpmStrings(store, e) {
+				if interp != "" && unusualInterp(interp) {
+					c.findings = append(c.findings, Finding{
+						Class: "linuxpkg.rpm.scriptlet-interpreter", Score: 3, Technique: techUnixShell,
+						Detail:   "a scriptlet is declared to run under a non-shell interpreter",
+						Evidence: progTags[e.tag] + " -> " + interp,
+					})
+				}
 			}
 		}
 	}
@@ -164,6 +185,37 @@ func rpmString(store []byte, e rpmEntry) string {
 		z = len(seg)
 	}
 	return string(seg[:z])
+}
+
+// rpmStrings returns all string values of a STRING / I18NSTRING / STRING_ARRAY
+// entry (bounded by maxScripts so a malformed count cannot spin).
+func rpmStrings(store []byte, e rpmEntry) []string {
+	if e.typ != rpmTypeString && e.typ != rpmTypeI18NString && e.typ != rpmTypeStringArray {
+		return nil
+	}
+	if uint64(e.offset) >= uint64(len(store)) {
+		return nil
+	}
+	count := e.count
+	if e.typ == rpmTypeString || count == 0 {
+		count = 1
+	}
+	if count > maxScripts {
+		count = maxScripts
+	}
+	var out []string
+	off := int(e.offset)
+	for i := uint32(0); i < count && off < len(store); i++ {
+		seg := store[off:]
+		z := bytes.IndexByte(seg, 0x00)
+		if z < 0 {
+			out = append(out, string(seg))
+			break
+		}
+		out = append(out, string(seg[:z]))
+		off += z + 1
+	}
+	return out
 }
 
 func align8(n int) int {

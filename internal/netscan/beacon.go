@@ -104,39 +104,69 @@ func (h *History) observe(socks []Socket, now time.Time) []Finding {
 		if ip := net.ParseIP(s.Remote.IP); ip == nil || ip.IsLoopback() {
 			continue
 		}
-		key := s.beaconKey()
-		t := h.conns[key]
-		if t == nil {
-			if len(h.conns) >= maxTracks {
-				h.evict()
-			}
-			t = &track{ports: map[int]time.Time{}}
-			h.conns[key] = t
+		keys := []string{s.beaconKey()}
+		// Also track executable-level (PID-independent) cadences for non-system
+		// binaries so cron/systemd-timer beacons spawning a new PID each check-in
+		// still accumulate into a schedule without merging system daemons.
+		if exeKey := s.cronBeaconKey(); exeKey != "" {
+			keys = append(keys, exeKey)
 		}
-		t.comm, t.exe, t.pid, t.kind = s.Comm, s.Exe, s.PID, s.ExeKind
-		t.startTicks = s.startTicks
-		t.peer = s.Remote.String()
-		t.last = now
-		if _, seen := t.ports[s.Local.Port]; !seen {
-			if len(t.ports) >= maxPorts {
-				t.ports = map[int]time.Time{}
+		for _, key := range keys {
+			t := h.conns[key]
+			if t == nil {
+				if len(h.conns) >= maxTracks {
+					h.evict()
+				}
+				t = &track{ports: map[int]time.Time{}}
+				h.conns[key] = t
 			}
-			t.ports[s.Local.Port] = now
-			if len(t.starts) >= maxStarts {
-				t.starts = t.starts[1:]
+			t.comm, t.exe, t.pid, t.kind = s.Comm, s.Exe, s.PID, s.ExeKind
+			t.startTicks = s.startTicks
+			t.peer = s.Remote.String()
+			t.last = now
+			if _, seen := t.ports[s.Local.Port]; !seen {
+				if len(t.ports) >= maxPorts {
+					t.ports = map[int]time.Time{}
+				}
+				t.ports[s.Local.Port] = now
+				if len(t.starts) >= maxStarts {
+					t.starts = t.starts[1:]
+				}
+				t.starts = append(t.starts, now)
 			}
-			t.starts = append(t.starts, now)
 		}
 	}
 	h.prune(now)
 
 	var out []Finding
+	pidReported := map[string]bool{}
+	var exeFallback []Finding
 	for _, key := range sortedKeys(h.conns) {
-		if f, ok := beacon(h.conns[key]); ok {
+		f, ok := beacon(h.conns[key])
+		if !ok {
+			continue
+		}
+		if strings.Contains(key, "|exe|") {
+			exeFallback = append(exeFallback, f)
+			continue
+		}
+		pidReported[f.Exe+"|"+f.Peer] = true
+		out = append(out, f)
+	}
+	for _, f := range exeFallback {
+		if !pidReported[f.Exe+"|"+f.Peer] {
 			out = append(out, f)
 		}
 	}
 	return out
+}
+
+func (s Socket) cronBeaconKey() string {
+	exe := TrimDeleted(s.Exe)
+	if exe == "" || procscan.SystemPath(exe) || s.PID == 0 {
+		return ""
+	}
+	return s.NetNS + "|exe|" + exe + "|" + s.Remote.String()
 }
 
 // evict drops the least recently seen half of the record, so a host that opens

@@ -137,10 +137,15 @@ type Process struct {
 
 // Result is the whole-scan outcome.
 type Result struct {
-	Scanned       int       `json:"scanned"`
-	Unreadable    int       `json:"unreadable"`
-	Threshold     int       `json:"threshold"`
-	Flagged       []Process `json:"flagged,omitempty"`
+	Scanned    int       `json:"scanned"`
+	Unreadable int       `json:"unreadable"`
+	Threshold  int       `json:"threshold"`
+	Flagged    []Process `json:"flagged,omitempty"`
+	// Observations holds sub-threshold processes carrying corroborating signals
+	// (such as known-system-name exe mismatches, LD_PRELOAD/LD_AUDIT hooks, or
+	// /tmp execution) so higher-level correlators can join them with network,
+	// file, or persistence evidence without lowering cau ps's reporting bar.
+	Observations  []Process `json:"observations,omitempty"`
 	Warnings      []string  `json:"warnings,omitempty"`
 	Source        string    `json:"source,omitempty"`
 	Coverage      string    `json:"coverage,omitempty"`
@@ -194,7 +199,9 @@ type rawProc struct {
 	cmdline          string // argv joined with spaces
 	argv0            string
 	libs             []string // file-backed pathnames from maps
+	execMemfd        []string // executable /memfd: mappings (dlopen from memfd)
 	preload          string   // LD_PRELOAD from environ
+	audit            string   // LD_AUDIT from environ
 	libpath          string   // LD_LIBRARY_PATH from environ
 	tracerPID        int
 	anonRWX          int    // anonymous rwx mappings
@@ -226,9 +233,12 @@ var knownSystemNames = map[string]bool{
 	"systemd": true, "systemd-journald": true, "systemd-journal": true,
 	"systemd-logind": true, "systemd-resolved": true, "systemd-resolve": true,
 	"systemd-udevd": true, "networkd-dispatcher": true, "networkd-dispat": true,
-	"sshd": true, "cron": true, "crond": true, "init": true,
+	"sshd": true, "sshd-session": true, "cron": true, "crond": true, "init": true,
 	"bash": true, "dbus-daemon": true, "rsyslogd": true, "nginx": true,
-	"docker": true, "containerd": true, "gnome-shell": true, "Xorg": true,
+	"docker": true, "dockerd": true, "containerd": true, "kubelet": true,
+	"polkitd": true, "NetworkManager": true, "chronyd": true, "auditd": true,
+	"apache2": true, "httpd": true, "mysqld": true, "postgres": true, "agetty": true,
+	"gnome-shell": true, "Xorg": true,
 	// common tools a user watches, whose name a miner/implant likes to borrow:
 	"btop": true, "htop": true, "top": true, "ps": true, "sshd:": true,
 }
@@ -326,9 +336,12 @@ func Scan(opts Options) *Result {
 	for _, p := range scored {
 		if p.Score >= th {
 			res.Flagged = append(res.Flagged, p)
+		} else if p.Score > 0 && hasCorroboratingFinding(p.Findings) {
+			res.Observations = append(res.Observations, p)
 		}
 	}
 	sortFlagged(res.Flagged)
+	sortFlagged(res.Observations)
 	return res
 }
 
@@ -494,9 +507,10 @@ func detect(rp rawProc, th int) Process {
 	var out []Finding
 
 	// 1) Fileless / RAM-only execution.
-	if cls, detail := filelessExe(rp.exeTarget, rp.exeErr); cls != "" {
-		out = append(out, Finding{Class: cls, Score: 9, Technique: techFileless,
-			Detail: detail, Evidence: rp.exeTarget})
+	filelessCls, filelessDetail := filelessExe(rp.exeTarget, rp.exeErr)
+	if filelessCls != "" {
+		out = append(out, Finding{Class: filelessCls, Score: 9, Technique: techFileless,
+			Detail: filelessDetail, Evidence: rp.exeTarget})
 	}
 
 	// 2) Name masquerading. The advertised name impersonates a known process but
@@ -505,7 +519,7 @@ func detect(rp rawProc, th int) Process {
 		out = append(out, Finding{Class: cls, Score: score, Technique: tech, Detail: detail, Evidence: ev})
 	}
 
-	// 3) Injected / preloaded libraries.
+	// 3) Injected / preloaded / audited libraries.
 	for _, lib := range rp.libs {
 		if suspiciousLibPath(lib) {
 			out = append(out, Finding{Class: "procscan.hook.injected-library", Score: 7, Technique: techPreload,
@@ -514,6 +528,11 @@ func detect(rp rawProc, th int) Process {
 			break
 		}
 	}
+	if len(rp.execMemfd) > 0 && !strings.HasPrefix(rp.exeTarget, "/memfd:") && !strings.HasPrefix(rp.exeTarget, "memfd:") {
+		out = append(out, Finding{Class: "procscan.hook.memfd-library", Score: 8, Technique: techFileless,
+			Detail:   "an anonymous memfd mapping is executable (in-memory shared-object injection)",
+			Evidence: trunc(rp.execMemfd[0], 160)})
+	}
 	if p := firstSuspiciousPreload(rp.preload); p != "" {
 		out = append(out, Finding{Class: "procscan.hook.ld-preload", Score: 7, Technique: techPreload,
 			Detail: "LD_PRELOAD points at a world-writable, hidden, or deleted library", Evidence: trunc(p, 160)})
@@ -521,16 +540,32 @@ func detect(rp rawProc, th int) Process {
 		out = append(out, Finding{Class: "procscan.hook.ld-preload-set", Score: 2, Technique: techPreload,
 			Detail: "LD_PRELOAD is set in the process environment", Evidence: trunc(rp.preload, 160)})
 	}
+	if p := firstSuspiciousPreload(rp.audit); p != "" {
+		out = append(out, Finding{Class: "procscan.hook.ld-audit", Score: 7, Technique: techPreload,
+			Detail: "LD_AUDIT points at a world-writable, hidden, or deleted library", Evidence: trunc(p, 160)})
+	} else if rp.audit != "" {
+		out = append(out, Finding{Class: "procscan.hook.ld-audit-set", Score: 4, Technique: techPreload,
+			Detail: "LD_AUDIT is set in the process environment (dynamic-linker audit hook)", Evidence: trunc(rp.audit, 160)})
+	}
 	if firstSuspiciousPreload(rp.libpath) != "" {
 		out = append(out, Finding{Class: "procscan.hook.ld-library-path", Score: 3, Technique: techPreload,
 			Detail: "LD_LIBRARY_PATH includes a world-writable or hidden directory", Evidence: trunc(rp.libpath, 160)})
+	}
+	// 3b) Execution directly from a world-writable temp drop zone (/tmp, /var/tmp).
+	// Corroborating only (score 4): installers and build scripts sometimes run
+	// helpers from /tmp, so it joins with network, masquerade, or file evidence
+	// rather than flagging standalone.
+	if filelessCls == "" && (strings.HasPrefix(rp.exeTarget, "/tmp/") || strings.HasPrefix(rp.exeTarget, "/var/tmp/")) {
+		out = append(out, Finding{Class: "procscan.fileless.tmp-exec", Score: 4, Technique: techFileless,
+			Detail:   "process executes directly from a world-writable temp directory",
+			Evidence: trunc(rp.exeTarget, 160)})
 	}
 
 	// 4) Malicious command line: the package and tradecraft recognisers.
 	out = append(out, cmdlineFindings(rp.cmdline)...)
 
 	// 5) A network shell: the wiring, not the argv.
-	if rp.stdioPeer != "" && isInterpreter(rp.comm) {
+	if rp.stdioPeer != "" && isInterpreterProc(rp.comm, rp.exeTarget) {
 		out = append(out, Finding{Class: "procscan.netshell.socket-stdio", Score: 9, Technique: techUnixShell,
 			Detail:   "an interpreter's stdin and stdout are a live TCP connection (reverse or bind shell)",
 			Evidence: "peer " + rp.stdioPeer})
@@ -550,7 +585,7 @@ func detect(rp rawProc, th int) Process {
 			Detail:   "an interpreter's output feeds a network tool through a pipe while its input is also piped (a relayed shell)",
 			Evidence: rp.pipeRelay})
 	}
-	if rp.hasUID && rp.ruid != rp.euid && isInterpreter(rp.comm) {
+	if rp.hasUID && rp.ruid != rp.euid && isInterpreterProc(rp.comm, rp.exeTarget) {
 		out = append(out, Finding{Class: "procscan.privesc.setuid-shell", Score: 9, Technique: techSetuid,
 			Detail:   "an interpreter runs with an effective uid other than its real uid: nothing legitimate runs a set-uid shell",
 			Evidence: "ruid=" + strconv.Itoa(rp.ruid) + " euid=" + strconv.Itoa(rp.euid)})
@@ -647,8 +682,9 @@ func masquerade(rp rawProc) (class string, score int, technique, detail, evidenc
 
 	// A kernel-thread-looking name with a real userspace exe is a classic
 	// hider. The brackets are optional: the kernel writes them, prctl does not.
-	if styledKthreadName(rp.comm) &&
-		rp.exeTarget != "" && !rp.exeErr && !strings.HasSuffix(rp.exeTarget, " (deleted)") {
+	// Real kernel threads have no /proc/<pid>/exe target at all (exeTarget == ""),
+	// so even a deleted userspace binary masquerading as kthreadd is flagged.
+	if styledKthreadName(rp.comm) && rp.exeTarget != "" && !rp.exeErr {
 		return "procscan.masquerade.kthread", 8, techMasqProc,
 			"a process styled as a kernel thread (" + rp.comm + ") has a real userspace executable (" + exeBase + ")",
 			rp.comm + " -> " + rp.exeTarget
@@ -674,12 +710,53 @@ func masquerade(rp rawProc) (class string, score int, technique, detail, evidenc
 	// same binary as sshd, so the trailing colon is not a mismatch, and Linux
 	// truncates /proc/<pid>/comm at 15 characters (TASK_COMM_LEN-1).
 	trimmedName := strings.TrimSuffix(name, ":")
-	sameExe := exeBase == trimmedName || (len(trimmedName) == 15 && strings.HasPrefix(exeBase, trimmedName))
+	sameExe := exeBase == trimmedName || (len(trimmedName) == 15 && strings.HasPrefix(exeBase, trimmedName)) || knownAliasExe(trimmedName, exeBase)
 	if systemExePath(rp.exeTarget) && !sameExe {
 		return "procscan.masquerade.exe-name-mismatch", 3, techMasqName,
 			"process advertises the name " + name + " but its executable is " + exeBase, name + " -> " + rp.exeTarget
 	}
 	return "", 0, "", "", ""
+}
+
+// knownAliasExe excuses well-known distro symlink/wrapper binary names for
+// legitimate system daemons so exe-name-mismatch stays quiet on ordinary hosts.
+func knownAliasExe(name, exeBase string) bool {
+	switch name {
+	case "init":
+		return exeBase == "systemd" || exeBase == "init"
+	case "sshd", "sshd-session":
+		return exeBase == "sshd" || exeBase == "sshd-session" || exeBase == "sshd-auth"
+	case "cron", "crond":
+		return exeBase == "cron" || exeBase == "crond"
+	case "Xorg":
+		return exeBase == "Xorg" || exeBase == "Xorg.wrap"
+	case "mysqld":
+		return exeBase == "mariadbd" || exeBase == "mysqld"
+	case "apache2", "httpd":
+		return exeBase == "apache2" || exeBase == "httpd"
+	case "nginx":
+		return strings.HasPrefix(exeBase, "nginx")
+	}
+	return false
+}
+
+// hasCorroboratingFinding reports whether a sub-threshold process carries a
+// signal meaningful enough to feed cross-layer correlation (omitting ubiquitous
+// JIT anon-rwx or bare LD_PRELOAD-set observations).
+func hasCorroboratingFinding(findings []Finding) bool {
+	for _, f := range findings {
+		switch f.Class {
+		case "procscan.masquerade.exe-name-mismatch",
+			"procscan.hook.ld-preload",
+			"procscan.hook.ld-audit",
+			"procscan.hook.ld-audit-set",
+			"procscan.hook.injected-library",
+			"procscan.fileless.tmp-exec",
+			"procscan.lineage.parent-younger-than-child":
+			return true
+		}
+	}
+	return false
 }
 
 // styledKthreadName reports whether comm is styled as a kernel thread: either

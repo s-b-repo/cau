@@ -127,12 +127,26 @@ func TestDefendVMDiskImageSkipVsSmallDisguisedPayloadRegression(t *testing.T) {
 	dir := t.TempDir()
 	bigDisk := filepath.Join(dir, "guest.qcow2")
 	createSparseFile(t, bigDisk, 20<<20)
+	if df, err := os.OpenFile(bigDisk, os.O_WRONLY, 0); err != nil {
+		t.Fatal(err)
+	} else {
+		_, _ = df.WriteAt([]byte{'Q', 'F', 'I', 0xfb, 0, 0, 0, 3}, 0)
+		_ = df.Close()
+	}
+	bigDisguised := filepath.Join(dir, "dropper.sav")
+	createSparseFile(t, bigDisguised, 20<<20)
+	if df, err := os.OpenFile(bigDisguised, os.O_WRONLY, 0); err != nil {
+		t.Fatal(err)
+	} else {
+		_, _ = df.WriteAt([]byte(fixtureShell), 0)
+		_ = df.Close()
+	}
 	tinyFake := filepath.Join(dir, "disguised.vmdk")
 	if err := os.WriteFile(tinyFake, []byte(fixtureShell), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	// Large .qcow2 must be skipped cleanly in BOTH enqueue and scanFile (zero file.too-large noise).
+	// Large .qcow2 with valid QCOW2 magic must be skipped cleanly in BOTH enqueue and scanFile.
 	f.d.enqueue(bigDisk)
 	if f.d.scanFile(bigDisk, bigDisk) {
 		t.Fatal("scanFile should skip 20 MiB .qcow2 virtual disk image")
@@ -142,6 +156,11 @@ func TestDefendVMDiskImageSkipVsSmallDisguisedPayloadRegression(t *testing.T) {
 	f.d.mu.Unlock()
 	if bigHit {
 		t.Fatal("20 MiB .qcow2 must not emit file.too-large or any hit")
+	}
+
+	// Large >16 MiB disguised payload with a VM extension but non-VM magic MUST be scanned!
+	if !f.d.scanFile(bigDisguised, bigDisguised) {
+		t.Fatal("20 MiB disguised .sav without VM disk magic must NOT be skipped")
 	}
 
 	// Small 4 KiB disguised .vmdk MUST be scanned and flagged!

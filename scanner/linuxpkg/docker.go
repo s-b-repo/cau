@@ -6,8 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"sort"
 	"strings"
 )
+
+// dockerImageBudget is the total budget one docker image may spend on
+// slurped member bytes plus decompressed layer bytes. Past it the walk
+// stops and says so in the result warning instead of reading as complete.
+// A variable (like the package Threshold) so a test can shrink it.
+var dockerImageBudget = int64(256 << 20)
 
 // Docker / OCI image tarballs (`docker save`, `podman save`, an OCI layout) are
 // plain tar archives. The highest-signal build-time tradecraft does not need the
@@ -68,10 +75,14 @@ func parseDocker(data, have []byte) *container {
 		c.warning = warn
 	}
 
-	members := slurpTar(body)
+	budget := int64(dockerImageBudget)
+	members, slurpTruncated := slurpTarBudget(body, &budget)
 	if members == nil {
 		c.warning = joinWarn(c.warning, "could not read image tar")
 		return c
+	}
+	if slurpTruncated {
+		c.warning = joinWarn(c.warning, "docker image member budget exhausted: later members were not inspected")
 	}
 
 	// 1) Image config: history created_by lines + runtime Cmd/Entrypoint/Env.
@@ -98,17 +109,39 @@ func parseDocker(data, have []byte) *container {
 	}
 
 	// 2) Layer tars: pull out well-known entrypoint scripts (bounded).
-	for name, blob := range members {
+	// Iteration is sorted for determinism (map order must not change which
+	// layers fit the budget or the script order), and every decompressed
+	// layer is charged to the one global budget; when it runs out the walk
+	// stops with a visible truncation warning.
+	names := make([]string, 0, len(members))
+	for name := range members {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		blob := members[name]
 		if len(c.scripts) >= maxScripts {
 			break
 		}
 		if !strings.HasSuffix(name, "layer.tar") && !strings.HasPrefix(strings.TrimPrefix(name, "./"), "blobs/") {
 			continue
 		}
-		layer, _ := decompressAny(blob) // gzip layers handled; xz/zstd skipped
+		if budget <= 0 {
+			c.warning = joinWarn(c.warning, "docker layer decompression budget exhausted: later layers were not inspected")
+			break
+		}
+		layerLimit := int64(maxDecompressBytes)
+		if budget < layerLimit {
+			layerLimit = budget
+		}
+		layer, lwarn := decompressAnyLimit(blob, layerLimit)
+		if lwarn != "" {
+			c.warning = joinWarn(c.warning, "layer "+name+": "+lwarn)
+		}
 		if layer == nil {
 			continue
 		}
+		budget -= int64(len(layer))
 		c.extractTarScripts(layer, func(n string) (string, bool) {
 			if isEntrypointScript(n) {
 				return "layer:" + n, true
@@ -139,7 +172,13 @@ func dockerConfigNames(members map[string][]byte) []string {
 	}
 	if len(out) == 0 {
 		// OCI / fallback: any .json that parses as an image config (has history).
-		for name, blob := range members {
+		names := make([]string, 0, len(members))
+		for name := range members {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			blob := members[name]
 			if !strings.HasSuffix(name, ".json") || name == "manifest.json" || name == "index.json" {
 				continue
 			}
@@ -168,28 +207,51 @@ func dockerStripShellPrefix(s string) string {
 	return s
 }
 
-// slurpTar reads a tar into a bounded name→bytes map for random access.
-func slurpTar(tarData []byte) map[string][]byte {
+// slurpTarBudget reads a tar into a bounded name→bytes map for random
+// access, charging every stored byte to the shared budget. A member that
+// would take the total over budget is not stored (its bytes are not
+// silently cut in half and handed to the JSON/layer parsers as if whole);
+// the walk stops there and truncated reports the coverage gap. The
+// per-member cap remains maxDecompressBytes, charged the same way.
+func slurpTarBudget(tarData []byte, budget *int64) (map[string][]byte, bool) {
 	tr := tar.NewReader(bytes.NewReader(tarData))
 	out := make(map[string][]byte)
 	for i := 0; i < maxMembers; i++ {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return out
+			return out, false
 		}
 		if err != nil {
 			if len(out) == 0 {
-				return nil
+				return nil, false
 			}
-			return out
+			return out, true
 		}
 		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
 			continue
 		}
-		b, _ := io.ReadAll(io.LimitReader(tr, maxDecompressBytes))
+		if *budget <= 0 {
+			return out, true
+		}
+		limit := int64(maxDecompressBytes)
+		if *budget < limit {
+			limit = *budget
+		}
+		b, err := io.ReadAll(io.LimitReader(tr, limit+1))
+		if err != nil {
+			// A corrupted or truncated member stream must not be stored as
+			// complete content; mark the tar read truncated so callers warn.
+			return out, true
+		}
+		if int64(len(b)) > limit {
+			// This member alone crosses the per-member cap or the shared
+			// budget: not stored whole, so not stored at all.
+			return out, true
+		}
+		*budget -= int64(len(b))
 		out[strings.TrimPrefix(hdr.Name, "./")] = b
 	}
-	return out
+	return out, true
 }
 
 func itoa(n int) string {

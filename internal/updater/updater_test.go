@@ -160,7 +160,7 @@ func TestEngineAtLeast(t *testing.T) {
 		{"1.0.0", "0.9.9", true},
 		{"0.4.0-dev", "0.4.0", true},
 		{"0.4.0", "", true},
-		{"garbage", "0.4.0", true}, // unparseable running → not blocked
+		{"garbage", "0.4.0", false}, // unparseable running → fail closed (S2-09; was compat=true)
 	}
 	for _, c := range cases {
 		if got := engineAtLeast(c.running, c.min); got != c.want {

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -220,11 +221,13 @@ func TestReportAfterShutdownDoesNotPanic(t *testing.T) {
 	f.d.emit(correlate.Incident{ID: "late"}, nil)
 }
 
-// A response is seen through: a half-done one is worse than a late exit.
+// A response is seen through within the stop deadline: a half-done one is
+// worse than a late exit, but the wait is bounded (S2-14 — it reuses
+// stopWait and logs what was unfinished rather than waiting for ever).
 func TestStopWaitsForResponses(t *testing.T) {
 	f := newFixture(t)
 	f.d.process, f.d.persistence = false, false
-	f.d.stopWait = time.Millisecond
+	f.d.stopWait = 5 * time.Second // the 0.3s helper finishes well inside it
 	f.d.blockExe = true
 	began, marker := filepath.Join(f.dir, "began"), filepath.Join(f.dir, "finished")
 	helper := filepath.Join(f.dir, "helper")
@@ -248,5 +251,56 @@ func TestStopWaitsForResponses(t *testing.T) {
 	<-done
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("exited with a response half done: %v", err)
+	}
+}
+
+// S2-14: past the deadline the stop proceeds and says how many responses
+// were unfinished, instead of waiting on a wedged helper indefinitely.
+func TestStopAbandonsResponsePastDeadline(t *testing.T) {
+	f := newFixture(t)
+	f.d.process, f.d.persistence = false, false
+	f.d.stopWait = time.Millisecond
+	f.d.blockExe = true
+	began, marker := filepath.Join(f.dir, "began"), filepath.Join(f.dir, "finished")
+	helper := filepath.Join(f.dir, "helper")
+	if err := os.WriteFile(helper, []byte("#!/bin/sh\ntouch "+began+"\nsleep 30\ntouch "+marker+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.d.kernelBin = helper
+	impl := f.implant(t)
+	f.d.out = &syncWriter{}
+	f.d.publish(viewPersistence, []correlate.Signal{{Layer: correlate.LayerPersistence, Class: "persist.cron.x", Score: 8, Files: []string{"/etc/cron.d/j", impl}}})
+	stop, done := make(chan struct{}), make(chan struct{})
+	var mu sync.Mutex
+	var logs []string
+	status := func(format string, args ...interface{}) {
+		mu.Lock()
+		logs = append(logs, fmt.Sprintf(format, args...))
+		mu.Unlock()
+	}
+	go func() { f.d.run(nil, time.Hour, stop, status); close(done) }()
+	f.d.enqueue(impl)
+	waitFor(t, "a response to begin", func() bool {
+		_, err := os.Stat(began)
+		return err == nil
+	})
+	start := time.Now()
+	close(stop)
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stop waited past its response deadline")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("stop took %s past a 1ms response deadline", elapsed)
+	}
+	mu.Lock()
+	joined := strings.Join(logs, "\n")
+	mu.Unlock()
+	if !strings.Contains(joined, "response(s) unfinished") {
+		t.Errorf("nothing logged the unfinished response; logs:\n%s", joined)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the abandoned helper finished anyway; the deadline did not abandon it")
 	}
 }

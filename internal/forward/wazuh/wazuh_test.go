@@ -163,6 +163,30 @@ func TestSendContextCancelled(t *testing.T) {
 	}
 }
 
+// S2-05: the client follows no redirects, so neither an https->http
+// downgrade nor a redirect onto another host can carry credentials or
+// events anywhere. The 302 surfaces as the unexpected status it is.
+func TestSendRefusesRedirectToPlaintext(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/security/user/authenticate", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "http://127.0.0.1:1/steal")
+		w.WriteHeader(http.StatusFound)
+	})
+	mux.HandleFunc("/events", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	c, err := New(Options{URL: srv.URL, User: "admin", Password: "pw", Insecure: true})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	res := c.Send(context.Background(), []map[string]any{{"x": 1}})
+	if res.Err == nil || res.Delivered != 0 {
+		t.Fatalf("redirecting manager: res = %+v, want an error and no delivery", res)
+	}
+}
+
 func TestTrimSnippetKeepsItShort(t *testing.T) {
 	long := strings.Repeat("a", 500)
 	got := trimSnippet([]byte(long + "\x1b[2K\n"))

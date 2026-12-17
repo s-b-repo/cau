@@ -335,6 +335,9 @@ func (s *Server) toolEvalReport(raw json.RawMessage) (interface{}, *rpcError) {
 	if err != nil {
 		return toolErr("eval_report: %v", err)
 	}
+	if err := s.deps.Sandbox.Verify(real); err != nil {
+		return toolErr("eval_report: %v", err)
+	}
 	data, _, err := safefs.ReadFileNoFollow(real, s.deps.Sandbox.MaxBytes())
 	if err != nil {
 		return toolErr("eval_report: %v", err)

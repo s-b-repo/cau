@@ -164,6 +164,13 @@ func Compare(baseline, current *Snapshot) ([]Difference, error) {
 			}
 			add(d)
 		}
+		for _, idx := range extendedPCRIndices {
+			d := compareField(fmt.Sprintf("tpm.pcr.%d", idx), pcr(bt.ExtendedPCRs, idx), pcr(ct.ExtendedPCRs, idx))
+			if d != nil && d.Kind == KindChanged {
+				d.Detail = "the OS/bootloader measured PCR differs from the baseline (GRUB, kernel/initrd, IMA, or MOK change)"
+			}
+			add(d)
+		}
 	}
 
 	// ── entropy source: health, not identity ──

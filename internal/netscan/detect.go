@@ -318,7 +318,7 @@ func socketFindings(s Socket, ctx detectCtx) []Finding {
 	}
 
 	switch {
-	case listening && !localOnly && procscan.IsShellRelay(s.Comm):
+	case listening && !localOnly && procscan.IsShellRelayOrExe(s.Comm, s.Exe):
 		// nc, ncat, socat or telnet waiting for a peer. The program is the
 		// behaviour: there is no configuration in which one of these is a
 		// service, and the port it offers is whatever connects to it.
@@ -327,7 +327,7 @@ func socketFindings(s Socket, ctx detectCtx) []Finding {
 			Detail:   fmt.Sprintf("%s, a network relay, is listening on %s: the bind-shell shape", s.procName(), s.Local.String()),
 			Evidence: s.Comm + " " + s.Local.String(), Port: s.Local.Port,
 		}))
-	case listening && !localOnly && procscan.IsInterpreter(s.Comm):
+	case listening && !localOnly && procscan.IsInterpreterOrExe(s.Comm, s.Exe):
 		out = append(out, at(Finding{
 			Class: "netscan.listen.interpreter", Score: 4, Technique: techUnixShell,
 			Detail:   fmt.Sprintf("the interpreter %s is listening on %s", s.procName(), s.Local.String()),
@@ -341,10 +341,28 @@ func socketFindings(s Socket, ctx detectCtx) []Finding {
 		}))
 	}
 
-	if talking && !loopbackPeer && procscan.IsShellRelay(s.Comm) {
+	if listening && s.wildcard() {
+		if svc, ok := exposedDatastorePorts[s.Local.Port]; ok {
+			out = append(out, at(Finding{
+				Class: "netscan.listen.exposed-service", Score: 5, Technique: "T1190",
+				Detail:   fmt.Sprintf("%s exposes sensitive service %s on wildcard %s", s.procName(), svc, s.Local.String()),
+				Evidence: s.Local.String(), Port: s.Local.Port,
+			}))
+		}
+	}
+
+	if talking && !loopbackPeer && procscan.IsShellRelayOrExe(s.Comm, s.Exe) {
 		out = append(out, at(Finding{
-			Class: "netscan.egress.relay-tool", Score: 4, Technique: techUnixShell,
+			Class: "netscan.egress.relay-tool", Score: 5, Technique: techUnixShell,
 			Detail:   fmt.Sprintf("%s, a network relay, is connected out to %s", s.procName(), s.Remote.String()),
+			Evidence: s.Comm + " → " + s.Remote.String(), Peer: s.peerAddr(), Port: s.Remote.Port,
+		}))
+	} else if talking && !loopbackPeer && procscan.IsInterpreterOrExe(s.Comm, s.Exe) && !ordinaryWebOrAdminPort[s.Remote.Port] {
+		// Interactive shell/interpreter talking to a non-web external port
+		// (reverse shell / C2 shape, excluding 80/443/53/22/8080/8443).
+		out = append(out, at(Finding{
+			Class: "netscan.egress.interpreter", Score: 5, Technique: techUnixShell,
+			Detail:   fmt.Sprintf("interpreter %s holds an external connection to non-web port %s", s.procName(), s.Remote.String()),
 			Evidence: s.Comm + " → " + s.Remote.String(), Peer: s.peerAddr(), Port: s.Remote.Port,
 		}))
 	}
@@ -600,8 +618,49 @@ func dnsFindings(s Socket, ctx detectCtx, at func(Finding) Finding) []Finding {
 				s.procName(), s.Remote.String()),
 			Evidence: s.Remote.String(), Peer: s.peerAddr(), Port: s.Remote.Port,
 		})}
+	case 443:
+		if dohResolverIPs[s.Remote.IP] && !browserComms[strings.ToLower(s.Comm)] {
+			score := 4
+			if procscan.IsInterpreterOrExe(s.Comm, s.Exe) || (s.Exe != "" && !procscan.SystemPath(TrimDeleted(s.Exe))) {
+				score = 5
+			}
+			return []Finding{at(Finding{
+				Class: "netscan.dns.doh-escape", Score: score, Technique: techProtoTunnel,
+				Detail: fmt.Sprintf("%s is connecting over port 443 to public DoH resolver IP %s, bypassing host DNS",
+					s.procName(), s.Remote.String()),
+				Evidence: s.Remote.String(), Peer: s.peerAddr(), Port: 443,
+			})}
+		}
 	}
 	return nil
+}
+
+var exposedDatastorePorts = map[int]string{
+	2375:  "unauthenticated Docker API",
+	2379:  "etcd client API",
+	6379:  "Redis",
+	9200:  "Elasticsearch",
+	11211: "Memcached",
+	27017: "MongoDB",
+}
+
+var ordinaryWebOrAdminPort = map[int]bool{
+	22: true, 53: true, 80: true, 443: true, 8080: true, 8443: true,
+}
+
+var dohResolverIPs = map[string]bool{
+	"1.1.1.1": true, "1.0.0.1": true,
+	"8.8.8.8": true, "8.8.4.4": true,
+	"9.9.9.9": true, "149.112.112.112": true,
+	"2606:4700:4700::1111": true, "2606:4700:4700::1001": true,
+	"2001:4860:4860::8888": true, "2001:4860:4860::8844": true,
+	"2620:fe::fe": true, "2620:fe::9": true,
+}
+
+var browserComms = map[string]bool{
+	"firefox": true, "firefox-esr": true, "chromium": true, "chrome": true,
+	"google-chrome": true, "brave": true, "vivaldi-bin": true, "msedge": true,
+	"opera": true, "epiphany": true, "librewolf": true, "waterfox": true,
 }
 
 // sweepFindings looks for one process reaching many peers at once: connections

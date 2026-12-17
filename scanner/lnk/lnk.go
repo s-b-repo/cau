@@ -417,6 +417,16 @@ func parse(data []byte) *parsed {
 
 	// StringData — each section is a CountCharacters-prefixed string, in this
 	// fixed order, present only when its LinkFlag is set.
+	//
+	// Spec check ([MS-SHLLINK] §2.4, StringData ABNF): the complete layout is
+	//   STRING_DATA = [NAME_STRING] [RELATIVE_PATH] [WORKING_DIR]
+	//                 [COMMAND_LINE_ARGUMENTS] [ICON_LOCATION]
+	// There is no MachineID entry in StringData and no LinkFlag that makes
+	// one present. "MachineID" in the format is the fixed 16-byte field
+	// inside the TrackerDataBlock ExtraData block (§2.5.10, signature
+	// 0xA0000003), which parseExtraData below walks as an opaque block.
+	// Consuming a phantom MachineID string here would misalign every
+	// following field, so the five strings above are the whole layout.
 	if flags&flagHasName != 0 {
 		if p.name, ok = p.readString(c); !ok {
 			p.warn("truncated NAME_STRING")

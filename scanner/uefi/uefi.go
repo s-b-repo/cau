@@ -266,7 +266,7 @@ func ScanFile(path string, opts Options) *Result {
 		return &Result{FilePath: path, Threshold: opts.threshold(), Skipped: "stat: " + err.Error()}
 	}
 	if fi.Size() > max {
-		return &Result{FilePath: path, Threshold: opts.threshold(), Size: int(fi.Size()), Skipped: "file over the in-memory size limit"}
+		return &Result{FilePath: path, Threshold: opts.threshold(), Size: int(min64(fi.Size(), 1<<62)), Skipped: "file over the in-memory size limit"}
 	}
 	data, err := safefs.ReadFile(path, max)
 	if err != nil {
@@ -311,12 +311,30 @@ func (w *walker) parseFV(data []byte, off int) (uint64, bool) {
 	p := fileStart
 	for p+24 <= fvEnd && len(s.Inventory) < maxFFSFiles {
 		size := int(data[p+0x14]) | int(data[p+0x15])<<8 | int(data[p+0x16])<<16
+		attr := data[p+0x13]
 		state := data[p+0x17]
+		hdrSize := 24
 		// An erased/free region: the whole 24-byte file header is 0xFF. Stop
 		// the walk. The name alone is not the test: a pad file (type 0xF0),
 		// which edk2 places first in every volume that has an extended header,
 		// has an all-0xFF name and is a real file with files after it.
-		if size < 24 || allFF(data[p:p+24]) {
+		if allFF(data[p : p+24]) {
+			break
+		}
+		// FFS v3 large-file header (EFI_FFS_FILE_HEADER2): FFS_ATTRIB_LARGE_FILE
+		// (0x01) with 24-bit Size == 0 stores a 64-bit ExtendedSize at offset 24.
+		if attr&0x01 != 0 && size == 0 {
+			if p+32 > fvEnd {
+				break
+			}
+			ext := le64(data, p+24)
+			if ext < 32 || ext > uint64(fvEnd-p) {
+				break
+			}
+			size = int(ext)
+			hdrSize = 32
+		}
+		if size < hdrSize {
 			break
 		}
 		if p+size > fvEnd {
@@ -329,7 +347,7 @@ func (w *walker) parseFV(data []byte, off int) (uint64, bool) {
 			Size: size,
 		}
 		_ = state
-		secs := walkSections(data, p+24, p+size)
+		secs := walkSections(data, p+hdrSize, p+size)
 		if secs.cut {
 			s.sectionsCut = true
 		}
@@ -649,6 +667,14 @@ func allFF(b []byte) bool {
 
 func align4(n int) int { return (n + 3) &^ 3 }
 func align8(n int) int { return (n + 7) &^ 7 }
+
+// min64 clamps a file size before it is narrowed to int on any architecture.
+func min64(a, b int64) int64 {
+	if a < b {
+		return a
+	}
+	return b
+}
 
 func le16(b []byte, off int) uint16 {
 	if off+2 > len(b) {

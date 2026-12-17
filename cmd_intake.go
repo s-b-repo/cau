@@ -11,6 +11,7 @@ import (
 
 	"github.com/s-b-repo/cau/internal/intake"
 	"github.com/s-b-repo/cau/internal/report"
+	"github.com/s-b-repo/cau/internal/safehttp"
 	"github.com/s-b-repo/cau/scanner"
 )
 
@@ -42,6 +43,8 @@ Flags:
   --auth-env <VAR> environment variable holding the Authorization header value
                   for --taxii (default CAU_INTAKE_AUTH; never on argv)
   --allow-http    permit a cleartext http:// TAXII collection (off by default)
+  --allow-private-url  with --url: permit a literal loopback/private/link-local
+                   IP host (off by default; redirects there are refused too)
   --provenance <file>  append one JSON line per new signature: source, origin,
                   retrieved-at and the confidence the source stated
   --db <path>     signature database (default: auto-discovered)
@@ -73,6 +76,7 @@ func cmdIntake(args []string, stdout, stderr io.Writer) int {
 	taxiiState := fs.String("taxii-state", "", "with --taxii: file holding the polling cursor between runs")
 	authEnv := fs.String("auth-env", "CAU_INTAKE_AUTH", "environment variable holding the Authorization header value for --taxii")
 	allowHTTP := fs.Bool("allow-http", false, "permit a cleartext http:// TAXII collection")
+	allowPrivateURL := fs.Bool("allow-private-url", false, "with --url: permit literal loopback/private/link-local IP hosts")
 	provenance := fs.String("provenance", "", "append a JSON-lines provenance record per new signature to this file")
 	if err := fs.Parse(interspersed(fs, args)); err != nil {
 		return report.ExitUsage
@@ -86,6 +90,9 @@ func cmdIntake(args []string, stdout, stderr io.Writer) int {
 		}
 	} else if *addedAfter != "" || *taxiiState != "" || *allowHTTP {
 		return fail(stderr, report.ExitUsage, "--added-after, --taxii-state and --allow-http need --taxii")
+	}
+	if *allowPrivateURL && *url == "" {
+		return fail(stderr, report.ExitUsage, "--allow-private-url needs --url")
 	}
 	if *format == "" {
 		return fail(stderr, report.ExitUsage, "--format is required (one of %s)", strings.Join(intake.Formats(), ", "))
@@ -116,6 +123,7 @@ func cmdIntake(args []string, stdout, stderr io.Writer) int {
 		opts := intake.TAXIIOptions{
 			CollectionURL: *taxii, AddedAfter: *addedAfter,
 			Authorization: os.Getenv(*authEnv), AllowHTTP: *allowHTTP,
+			AllowPrivateURL: *allowPrivateURL,
 		}
 		if *taxiiState != "" {
 			if cursor, err = intake.LoadTAXIIState(*taxiiState, *taxii); err != nil {
@@ -153,7 +161,10 @@ func cmdIntake(args []string, stdout, stderr io.Writer) int {
 		origin = *url
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
-		data, err = intake.Fetch(ctx, *url)
+		if strings.HasPrefix(*url, "http://") {
+			fmt.Fprintf(stderr, "[WARN] fetching an unsigned feed over plaintext HTTP from %s: anyone on the path can rewrite it\n", *url)
+		}
+		data, err = intake.FetchWithOptions(ctx, *url, safehttp.Options{AllowPrivate: *allowPrivateURL})
 	case *input == "-":
 		origin = "stdin"
 		data, err = readStdinCapped(maxInputBytes)

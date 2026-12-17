@@ -2,8 +2,11 @@ package scanner
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/s-b-repo/cau/internal/peeler"
+	"github.com/s-b-repo/cau/scanner/stego"
+	"github.com/s-b-repo/cau/scanner/tradecraft"
 )
 
 // The decode-to-indicator pass. The peeler reveals what a chain hid; this
@@ -24,6 +27,21 @@ const (
 	// maxLeafRescanLeafBytes is the largest single leaf that is rescanned.
 	maxLeafRescanLeafBytes = 1 << 20
 )
+
+// hasPeelRuleMatch reports whether a YARA signature matched a deliberately
+// encoded layer decoded by the peeler, licensing definitive MALICIOUS verdict
+// promotion (just like a direct YARA hit on the outer bytes).
+func hasPeelRuleMatch(pr *peeler.Result) bool {
+	if pr == nil {
+		return false
+	}
+	for _, f := range pr.Findings {
+		if f.Class == "peel.rule-match" {
+			return true
+		}
+	}
+	return false
+}
 
 // rescanLeaves runs the rules and the indicators over the peeler's leaves.
 //
@@ -111,6 +129,35 @@ func (e *Engine) rescanLeaf(pr *peeler.Result, path, signature string, data []by
 				Class:  "peel.indicator-match",
 				Score:  25,
 				Detail: fmt.Sprintf("a heuristic indicator matched the layer decoded through %s", signature),
+			})
+		}
+	}
+	if e.Tradecraft {
+		tr := tradecraft.Analyze(data, tradecraft.Options{Threshold: e.tradecraftThreshold()})
+		if tr != nil && tr.Detected() {
+			tech := ""
+			var classes []string
+			for _, f := range tr.Findings {
+				if tech == "" && f.Technique != "" {
+					tech = f.Technique
+				}
+				classes = append(classes, f.Class)
+			}
+			pr.AddEvidence(peeler.Finding{
+				Class:     "peel.tradecraft-match",
+				Score:     55,
+				Technique: tech,
+				Detail:    fmt.Sprintf("tradecraft matched the layer decoded through %s (%s)", signature, strings.Join(classes, ", ")),
+			})
+		}
+	}
+	if e.Stego {
+		sr := stego.Scan(data, stego.Options{Threshold: e.stegoThreshold()})
+		if sr != nil && sr.Detected() {
+			pr.AddEvidence(peeler.Finding{
+				Class:  "peel.stego-match",
+				Score:  30,
+				Detail: fmt.Sprintf("invisible-codepoint channel matched the layer decoded through %s", signature),
 			})
 		}
 	}

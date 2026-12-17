@@ -533,7 +533,7 @@ The formats it recognises from their public structure alone:
 
 | Format | What it reads |
 |---|---|
-| Debian `.deb` | `ar` → `control.tar` maintainer scripts (`preinst`/`postinst`/`prerm`/`postrm`); `xz`/`zstd`-packed control members are noted "present but not decoded" |
+| Debian `.deb` | `ar` → `control.tar` maintainer scripts (`preinst`/`postinst`/`prerm`/`postrm`); `xz`-packed members are decoded with the in-tree LZMA decoder and `zstd`-packed members with the vendored zstd decoder, both capped (a truncated stream warns) |
 | RPM `.rpm` | the uncompressed header's scriptlets (`%pre`/`%post`/`%preun`/`%postun`/`%pretrans`/`%posttrans`) and their declared interpreter |
 | Arch `.pkg.tar(.zst/.xz/.gz)` | `.INSTALL` hooks and `PKGBUILD` recipes (`package()`/`prepare()`) |
 | Flatpak | flatpak-builder manifests (`finish-args` sandbox-escape grants) and single-file bundles (OSTree payload not unpacked) |
@@ -554,10 +554,12 @@ the APT-source and Snap structural notes. Findings carry small additive weights
 `postinst` that runs `ldconfig` or `update-desktop-database` scores zero, while a
 single reverse-shell or remote-download scriptlet crosses on its own.
 
-Every parser is bounded (member, script, decompression and header-size caps) and
-the codebase is stdlib-only, so members packed with `xz`/`zstd` and the SquashFS
-inside an AppImage or Snap are recorded as "present but not inspected" rather than
-guessed at. It is SUSPICIOUS-tier, never MALICIOUS alone, and feeds the fusion
+Every parser is bounded (member, script, decompression and header-size caps).
+Members packed with `xz` are decoded with the in-tree LZMA decoder and members
+packed with `zstd` with the vendored zstd decoder, both under those caps; a
+truncated stream warns rather than passing as inspected. The SquashFS inside
+an AppImage or Snap is still not unpacked and is recorded as "present but not
+inspected" rather than guessed at. It is SUSPICIOUS-tier, never MALICIOUS alone, and feeds the fusion
 lattice (so `--quarantine-level suspicious` can auto-block a packaged dropper).
 `--no-pkg` disables it and `--pkg-threshold` tunes the score.
 

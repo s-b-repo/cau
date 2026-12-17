@@ -16,6 +16,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
 	"encoding/binary"
 	"errors"
@@ -66,9 +67,15 @@ const (
 	scoreSingleExec    = 5
 	scoreEncrypted     = 3
 	scoreScriptMember  = 3
+	scoreSizeMismatch  = 3
 	scoreExecMember    = 2
 	scoreNested        = 2
 )
+
+// maxActualCountBytes bounds the total inflated bytes streamed to cross-check
+// declared member sizes against reality (see analyzeZip). Past it, remaining
+// members are scored on their declared sizes and the summary says so.
+const maxActualCountBytes = 256 << 20
 
 // ATT&CK techniques this detector maps to.
 const (
@@ -364,6 +371,16 @@ type collector struct {
 	nested        []string
 	notInspected  string
 	truncated     bool
+	// Actual-size cross-check state (analyzeZip): the shared counting
+	// budget, and the first member whose inflated size materially exceeds
+	// its declared size.
+	actualBudget int64
+	countCapped  bool
+	lieName      string
+	lieDeclared  int64
+	lieActual    int64
+	lieCapped    bool
+	lieCount     int
 	// ooxml holds the findings read out of an Office document's members
 	// (ooxml.go); vbaMember names the VBA project they came from.
 	ooxml     []Finding
@@ -414,7 +431,9 @@ func (c *collector) result(r *Result) {
 	add := func(class string, score int, tech, detail, evidence string) {
 		r.Findings = append(r.Findings, Finding{Class: class, Score: score, Technique: tech, Detail: detail, Evidence: evidence})
 	}
-	// Decompression bomb (declared sizes; a lying header is itself the tell).
+	// Decompression bomb, on effective sizes: max(declared, actually
+	// inflated) per member, so a header that under-declares its member
+	// cannot hide the expansion from this scoring.
 	ratio := int64(0)
 	if c.compressed > 0 {
 		ratio = c.uncompressed / c.compressed
@@ -422,6 +441,18 @@ func (c *collector) result(r *Result) {
 	if (ratio >= bombRatio && c.uncompressed >= bombRatioAbs) || c.uncompressed >= bombAbsolute {
 		add("archive.bomb", scoreBomb, "",
 			fmt.Sprintf("decompresses to %d bytes from %d (%dx): decompression-bomb profile", c.uncompressed, c.compressed, ratio), "")
+	}
+	if c.lieCount > 0 {
+		atLeast := ""
+		if c.lieCapped {
+			atLeast = "at least "
+		}
+		add("archive.size-mismatch", scoreSizeMismatch, techObfuscated,
+			fmt.Sprintf("%d member(s) inflate to %smore than their central-directory header declares (first: %q declares %d bytes, inflates to %d): lying size header",
+				c.lieCount, atLeast, c.lieName, c.lieDeclared, c.lieActual), firstOf([]string{c.lieName}))
+	}
+	if c.countCapped {
+		c.addNotInspected("actual-size counting budget reached: remaining members were scored on declared sizes only")
 	}
 	if len(c.traversal) > 0 {
 		add("archive.path-traversal", scorePathTraversal, "",
@@ -496,6 +527,7 @@ func (r *Result) analyzeZip(data []byte, opts Options) {
 		c.notInspected = "zip central directory unreadable: " + err.Error()
 		return
 	}
+	c.actualBudget = maxActualCountBytes
 	var office ooxml
 	var apk apkInfo
 	peeked := 0
@@ -506,17 +538,36 @@ func (r *Result) analyzeZip(data []byte, opts Options) {
 		}
 		// bit 0 of the general-purpose flag marks an encrypted entry.
 		encrypted := f.Flags&0x1 != 0
-		c.note(f.Name, int64(f.UncompressedSize64), int64(f.CompressedSize64), encrypted)
+		declared := clampSize64(f.UncompressedSize64)
+		compressed := clampSize64(f.CompressedSize64)
+		// Cross-check the declared size against reality: stream the member
+		// and count what it actually inflates to (never materialising it),
+		// under one shared budget. The peek for magic classification rides
+		// the same stream. Encrypted members cannot be counted and keep
+		// their declared size.
+		effective := declared
+		var content []byte
+		if !encrypted && !f.FileInfo().IsDir() {
+			peekCap := 0
+			if peeked < maxMembersPeeked {
+				peeked++
+				peekCap = maxMagicPeek
+			}
+			peek, actual, counted, capped := c.countMember(f, declared, compressed, peekCap)
+			content = peek
+			if counted && actual > effective {
+				effective = actual
+			}
+			if counted && materiallyExceeds(actual, declared) {
+				c.noteLie(f.Name, declared, actual, capped)
+			}
+		}
+		c.note(f.Name, effective, compressed, encrypted)
 		if f.FileInfo().IsDir() {
 			continue
 		}
 		office.note(f)
 		apk.note(f)
-		var content []byte
-		if !encrypted && peeked < maxMembersPeeked {
-			peeked++
-			content = peekZip(f)
-		}
 		c.classify(f.Name, content)
 	}
 	// An Office Open XML document: the only zip whose members are opened
@@ -649,15 +700,108 @@ func findZipDirectoryEnd(data []byte) int {
 	return -1
 }
 
-func peekZip(f *zip.File) []byte {
-	rc, err := f.Open()
-	if err != nil {
-		return nil
+// clampSize64 narrows a declared 64-bit size to a sum-safe int64.
+func clampSize64(v uint64) int64 {
+	const maxSafe = int64(1) << 62
+	if v > uint64(maxSafe) {
+		return maxSafe
 	}
-	defer rc.Close()
-	buf := make([]byte, maxMagicPeek)
-	n, _ := io.ReadFull(io.LimitReader(rc, maxMagicPeek), buf)
-	return buf[:n]
+	return int64(v)
+}
+
+// lieTolerance is how far actual may exceed declared before it is a lie
+// rather than rounding: 1 MiB flat, or a tenth of a large declared size.
+func lieTolerance(declared int64) int64 {
+	tol := int64(1 << 20)
+	if tenth := declared / 10; tenth > tol {
+		tol = tenth
+	}
+	return tol
+}
+
+func materiallyExceeds(actual, declared int64) bool {
+	return actual > declared+lieTolerance(declared)
+}
+
+// noteLie records the first materially-lying member as evidence and counts
+// all of them.
+func (c *collector) noteLie(name string, declared, actual int64, capped bool) {
+	c.lieCount++
+	if c.lieCount == 1 {
+		c.lieName, c.lieDeclared, c.lieActual, c.lieCapped = name, declared, actual, capped
+	}
+}
+
+// countMember streams one member, counting its inflated bytes against the
+// collector's shared budget and capturing up to peekCap leading bytes for
+// magic classification. Nothing is materialised beyond the peek. Counting
+// stops early once the bomb profile is already proven for this member
+// (actual past the ratio floor at bomb ratio) or when the shared budget is
+// spent; capped reports that the returned actual is a lower bound. counted
+// is false only when the member cannot be opened at all.
+//
+// The stream is inflated directly from the raw compressed bytes, NOT via
+// f.Open(): the standard reader's checksum wrapper refuses any read that
+// crosses the declared uncompressed size and discards it, which is exactly
+// the lying-header case this count exists to catch. A member with a
+// compression method other than store/deflate keeps the old peek-only
+// behaviour (counted=false, scored on its declared size).
+func (c *collector) countMember(f *zip.File, declared, compressed int64, peekCap int) (peek []byte, actual int64, counted bool, capped bool) {
+	if f.Method != zip.Store && f.Method != zip.Deflate {
+		if peekCap == 0 {
+			return nil, 0, false, false
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return nil, 0, false, false
+		}
+		defer rc.Close()
+		buf := make([]byte, peekCap)
+		n, err := io.ReadFull(rc, buf)
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			return buf[:n], 0, false, false
+		}
+		return buf[:n], 0, false, false
+	}
+	raw, err := f.OpenRaw()
+	if err != nil {
+		return nil, 0, false, false
+	}
+	var rc io.Reader = raw
+	if f.Method == zip.Deflate {
+		fr := flate.NewReader(raw)
+		defer fr.Close()
+		rc = fr
+	}
+	tol := lieTolerance(declared)
+	var buf [32 << 10]byte
+	for {
+		if c.actualBudget <= 0 {
+			c.countCapped = true
+			return peek, actual, true, true
+		}
+		if compressed > 0 && actual >= bombRatioAbs && actual > declared+tol && actual/compressed >= bombRatio {
+			return peek, actual, true, true
+		}
+		chunk := int64(len(buf))
+		if chunk > c.actualBudget {
+			chunk = c.actualBudget
+		}
+		n, rerr := rc.Read(buf[:chunk])
+		if n > 0 {
+			actual += int64(n)
+			c.actualBudget -= int64(n)
+			if len(peek) < peekCap {
+				peek = append(peek, buf[:min(n, peekCap-len(peek))]...)
+			}
+		}
+		if rerr != nil {
+			return peek, actual, true, capped
+		}
+		if n == 0 {
+			return peek, actual, true, capped
+		}
+	}
 }
 
 func (r *Result) analyzeTar(data []byte) {

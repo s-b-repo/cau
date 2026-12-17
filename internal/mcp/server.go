@@ -80,6 +80,16 @@ type Deps struct {
 	// PubKeyErr is set when a key was supplied but could not be used, so the
 	// index can say the signature was not checked and why.
 	PubKeyErr string
+
+	// HTTPToken, when set, is required as `Authorization: Bearer <token>` on
+	// every HTTP request (compared in constant time). It is operator
+	// configuration (--token / $CAU_MCP_TOKEN in cau-mcp), never client input.
+	// Independently of this field, the mutating add_signature tool refuses
+	// over HTTP unless a token is both configured and presented validly —
+	// loopback alone does not authenticate a browser-reachable endpoint.
+	// The stdio transport ignores HTTPToken: its trust boundary is the
+	// parent process that spawned the server.
+	HTTPToken string
 }
 
 // Server serves MCP requests over a line-delimited JSON-RPC transport.
@@ -210,9 +220,21 @@ func (s *Server) handle(req *rpcRequest) error {
 	return s.write(resp)
 }
 
+// transportEnv describes how a request arrived, for the one tool whose
+// authority differs by transport. tokenOK means a configured HTTP token was
+// presented and verified.
+type transportEnv struct {
+	http    bool
+	tokenOK bool
+}
+
 // dispatch routes a method to its handler. It returns either a result or a
 // JSON-RPC error.
 func (s *Server) dispatch(req *rpcRequest) (interface{}, *rpcError) {
+	return s.dispatchEnv(req, transportEnv{})
+}
+
+func (s *Server) dispatchEnv(req *rpcRequest, env transportEnv) (interface{}, *rpcError) {
 	switch req.Method {
 	case "initialize":
 		return s.onInitialize(req.Params)
@@ -224,7 +246,7 @@ func (s *Server) dispatch(req *rpcRequest) (interface{}, *rpcError) {
 	case "tools/list":
 		return s.onToolsList()
 	case "tools/call":
-		return s.onToolsCall(req.Params)
+		return s.onToolsCallEnv(req.Params, env)
 	case "resources/list":
 		return s.onResourcesList()
 	case "resources/templates/list":

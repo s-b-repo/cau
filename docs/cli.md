@@ -890,6 +890,12 @@ skipped and counted as *unreadable* rather than failing the scan.
 | `--threshold N` | 8 | per-process score at which a process is flagged |
 | `--feed <path>` | search path | abuse-intel feed to match process command lines against (empty = none) |
 | `--proc-root <dir>` | `/proc` | override the procfs root (testing) |
+| `--allow-live-pids` | off | with `--respond` and a non-default `--proc-root`: acknowledge that fixture PIDs are signalled on the live kernel |
+
+With `--respond` and a non-default `--proc-root`, `cau ps` prints a warning
+that fixture PIDs are signalled on the live kernel — process identity is read
+from the fixture, but the signal reaches whatever really holds the PID — and
+refuses to run without `--allow-live-pids`.
 
 Exit codes: `0` nothing flagged, `1` one or more processes flagged, `2` unavailable
 or incomplete collection, `4` usage.

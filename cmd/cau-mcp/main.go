@@ -48,6 +48,10 @@ const (
 // pinned public key from.
 const envSelftestKey = "CAU_SELFTEST_PUBKEY"
 
+// envMCPToken names the environment variable the HTTP bearer token is read
+// from when --token is not given.
+const envMCPToken = "CAU_MCP_TOKEN"
+
 // maxPubKeyBytes bounds a public key file: a hex Ed25519 key is 64 characters.
 const maxPubKeyBytes = 4096
 
@@ -118,6 +122,10 @@ func run(args []string, stdin *os.File, stdout, stderr *os.File) int {
 	maxBytes := fs.Int64("max-bytes", mcp.DefaultMaxBytes, "per-file size cap for file tools")
 	maxFiles := fs.Int("max-files", mcp.DefaultMaxDirFiles, "max files a single scan_dir may enumerate")
 	httpAddr := fs.String("http", "", "serve the streamable-HTTP transport on this address (e.g. 127.0.0.1:8923) instead of stdio")
+	httpToken := fs.String("token", "", "bearer token required on HTTP requests (Authorization: Bearer <token>); prefer --token-file or $"+envMCPToken+" so the token is not exposed in /proc/pid/cmdline")
+	httpTokenFile := fs.String("token-file", "", "file holding the HTTP bearer token (mode 0600); overrides $"+envMCPToken)
+	tlsCert := fs.String("tls-cert", "", "TLS certificate PEM file for HTTPS when --http is set")
+	tlsKey := fs.String("tls-key", "", "TLS private key PEM file for HTTPS when --http is set")
 	expect := fs.String("expect", "", "coverage expectation file for the honesty index (default: "+honestyDefaultExpect+" if present)")
 	evalPath := fs.String("eval", "", "evaluation report written by `cau eval run --out`, for the honesty index (default: "+honestyDefaultEval+" if present)")
 	manifest := fs.String("manifest", "", "integrity baseline for the honesty index (default: integrity.json next to the signature DB)")
@@ -234,6 +242,22 @@ func run(args []string, stdin *os.File, stdout, stderr *os.File) int {
 		logf("[warn] %s", pubKeyErr)
 	}
 
+	// The HTTP bearer token: --token wins over --token-file, which wins over
+	// $CAU_MCP_TOKEN. Reading from a file or env var avoids exposing the token
+	// in /proc/<pid>/cmdline.
+	token := *httpToken
+	if token == "" && *httpTokenFile != "" {
+		b, terr := safefs.ReadOperatorFile(*httpTokenFile, 4096, 5*time.Second)
+		if terr != nil {
+			logf("reading --token-file %s: %v", *httpTokenFile, terr)
+			return 1
+		}
+		token = strings.TrimSpace(string(b))
+	}
+	if token == "" {
+		token = os.Getenv(envMCPToken)
+	}
+
 	srv := mcp.NewServer(mcp.Deps{
 		Engine:       engine,
 		Yara:         ys,
@@ -248,9 +272,17 @@ func run(args []string, stdin *os.File, stdout, stderr *os.File) int {
 		ManifestPath: *manifest,
 		PubKey:       pubKey,
 		PubKeyErr:    pubKeyErr,
+		HTTPToken:    token,
 	})
 
 	if *httpAddr != "" {
+		// A non-loopback bind without a token is a refusal, not a warning:
+		// the previous behaviour logged once and served anyone who could
+		// reach the socket, sandbox included.
+		if err := mcp.CheckHTTPBind(*httpAddr, token); err != nil {
+			logf("%v", err)
+			return 1
+		}
 		mux := http.NewServeMux()
 		mux.Handle(httpPath, srv.HTTPHandler())
 		httpSrv := &http.Server{
@@ -261,9 +293,25 @@ func run(args []string, stdin *os.File, stdout, stderr *os.File) int {
 			ReadTimeout: 30 * time.Second,
 			IdleTimeout: 2 * time.Minute,
 		}
-		logf("serving MCP over HTTP on %s%s (protocol %s)", *httpAddr, httpPath, mcp.ProtocolVersion)
-		if host, _, err := net.SplitHostPort(*httpAddr); err != nil || !mcp.IsLoopbackHost(host) {
-			logf("[warn] bound to a non-loopback address: anyone who can reach it can drive the scanner within the --root sandbox")
+		if token != "" {
+			logf("serving MCP over HTTP on %s%s (protocol %s, bearer token required)", *httpAddr, httpPath, mcp.ProtocolVersion)
+		} else {
+			logf("serving MCP over HTTP on %s%s (protocol %s, loopback only, no token configured: add_signature over HTTP is refused)", *httpAddr, httpPath, mcp.ProtocolVersion)
+		}
+		if host, _, _ := net.SplitHostPort(*httpAddr); !mcp.IsLoopbackHost(host) {
+			logf("[warn] bound to a non-loopback address: the bearer token is the only credential between a caller and the --root sandbox")
+		}
+		if (*tlsCert != "") != (*tlsKey != "") {
+			logf("--tls-cert and --tls-key must both be given together")
+			return 1
+		}
+		if *tlsCert != "" {
+			logf("serving MCP over HTTPS (TLS) on %s%s", *httpAddr, httpPath)
+			if err := httpSrv.ListenAndServeTLS(*tlsCert, *tlsKey); err != nil {
+				logf("https serve: %v", err)
+				return 1
+			}
+			return 0
 		}
 		if err := httpSrv.ListenAndServe(); err != nil {
 			logf("http serve: %v", err)

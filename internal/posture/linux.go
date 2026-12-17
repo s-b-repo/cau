@@ -194,3 +194,123 @@ func readSmall(path string) (string, error) {
 	b, err := io.ReadAll(io.LimitReader(f, 4<<10))
 	return strings.TrimSpace(string(b)), err
 }
+
+// readIPTablesFirewall parses `iptables -S INPUT` (or `iptables-save`) output
+// to decide whether legacy x_tables filters inbound traffic.
+func readIPTablesFirewall(result *Firewall, rules []byte) {
+	text := string(rules)
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	policyDrop := false
+	finalDeny := false
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "-P INPUT DROP") || strings.HasPrefix(line, ":INPUT DROP"):
+			policyDrop = true
+		case strings.HasPrefix(line, "-A INPUT "):
+			// Only an unconditional trailing drop/reject counts as a default deny.
+			fields := strings.Fields(line)
+			if len(fields) == 4 && fields[2] == "-j" && (fields[3] == "DROP" || fields[3] == "REJECT") {
+				finalDeny = true
+			} else {
+				finalDeny = false
+			}
+		}
+	}
+	result.Source = "iptables-filter"
+	result.Status = observed
+	result.Profiles = []FirewallProfile{{Name: "input", Enabled: policyDrop || finalDeny}}
+}
+
+// readLinuxMAC reads SELinux, AppArmor and active kernel LSMs under sysRoot.
+func readLinuxMAC(sysRoot string) *MACPosture {
+	mac := &MACPosture{SELinux: unavailable, AppArmor: unavailable}
+	if v, err := readSmall(filepath.Join(sysRoot, "fs/selinux/enforce")); err == nil {
+		switch v {
+		case "1":
+			mac.SELinux = "enforcing"
+		case "0":
+			mac.SELinux = "permissive"
+		}
+	} else if _, serr := os.Stat(filepath.Join(sysRoot, "fs/selinux")); os.IsNotExist(serr) {
+		mac.SELinux = "disabled"
+	}
+	if v, err := readSmall(filepath.Join(sysRoot, "module/apparmor/parameters/enabled")); err == nil {
+		switch strings.ToUpper(v) {
+		case "Y", "1":
+			mac.AppArmor = "enabled"
+		case "N", "0":
+			mac.AppArmor = "disabled"
+		}
+	}
+	if v, err := readSmall(filepath.Join(sysRoot, "kernel/security/lsm")); err == nil && v != "" {
+		for _, tok := range strings.Split(v, ",") {
+			if tok = strings.TrimSpace(tok); tok != "" {
+				mac.LSMs = append(mac.LSMs, tok)
+			}
+		}
+	}
+	return mac
+}
+
+// readLinuxKernelHardening reads kernel lockdown, Secure Boot state, and
+// security-critical hardening sysctls under procRoot and sysRoot.
+func readLinuxKernelHardening(procRoot, sysRoot string) *KernelHardening {
+	kh := &KernelHardening{
+		Lockdown:   unavailable,
+		SecureBoot: unavailable,
+		Sysctls:    map[string]string{},
+	}
+	if raw, err := readSmall(filepath.Join(sysRoot, "kernel/security/lockdown")); err == nil && raw != "" {
+		// Format: "[none] integrity confidentiality"
+		for _, tok := range strings.Fields(raw) {
+			if strings.HasPrefix(tok, "[") && strings.HasSuffix(tok, "]") {
+				kh.Lockdown = strings.TrimSuffix(strings.TrimPrefix(tok, "["), "]")
+				break
+			}
+		}
+	}
+	sbPath := filepath.Join(sysRoot, "firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c")
+	if buf, err := readSmallBytes(sbPath, 16); err == nil && len(buf) >= 5 {
+		if buf[4] == 1 {
+			kh.SecureBoot = "enabled"
+		} else {
+			kh.SecureBoot = "disabled"
+		}
+	}
+	checks := []struct {
+		key, rel string
+		weak     func(string) bool
+	}{
+		{"kernel.randomize_va_space", "sys/kernel/randomize_va_space", func(v string) bool { return v != "2" }},
+		{"kernel.kptr_restrict", "sys/kernel/kptr_restrict", func(v string) bool { return v == "0" }},
+		{"kernel.dmesg_restrict", "sys/kernel/dmesg_restrict", func(v string) bool { return v == "0" }},
+		{"kernel.yama.ptrace_scope", "sys/kernel/yama/ptrace_scope", func(v string) bool { return v == "0" }},
+		{"kernel.unprivileged_bpf_disabled", "sys/kernel/unprivileged_bpf_disabled", func(v string) bool { return v == "0" }},
+		{"fs.protected_symlinks", "sys/fs/protected_symlinks", func(v string) bool { return v != "1" }},
+		{"fs.protected_hardlinks", "sys/fs/protected_hardlinks", func(v string) bool { return v != "1" }},
+		{"fs.suid_dumpable", "sys/fs/suid_dumpable", func(v string) bool { return v != "0" }},
+	}
+	for _, c := range checks {
+		v, err := readSmall(filepath.Join(procRoot, c.rel))
+		if err != nil || v == "" {
+			continue
+		}
+		kh.Sysctls[c.key] = v
+		if c.weak(v) {
+			kh.WeakenedSysctls = append(kh.WeakenedSysctls, c.key+"="+v)
+		}
+	}
+	return kh
+}
+
+func readSmallBytes(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, limit))
+}

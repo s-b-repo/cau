@@ -139,6 +139,7 @@ var classCatalog = []Class{
 	{"format.section-overlap", CatFormat, 2, techObfuscated, fmtPE, "sections overlap on disk"},
 	{"format.no-sections", CatFormat, 2, "", fmtPE, "PE image declares no sections"},
 	{"format.unparseable", CatFormat, 2, "", fmtBoth, "looks like an image but the headers cannot be parsed"},
+	{"format.mismatch", CatFormat, 3, techMasquerade, fmtAny, "non-executable document/media/text extension carries executable or script magic"},
 	{"format.program-table-invalid", CatFormat, 2, "", fmtELF, "program header table the kernel cannot load"},
 	{"format.section-table-invalid", CatFormat, 2, techObfuscated, fmtELF, "section table the loader ignores and analysis tools trip over"},
 	{"format.interp-without-dynamic", CatFormat, 2, "", fmtELF, "program interpreter requested but no dynamic section"},

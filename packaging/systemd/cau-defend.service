@@ -13,15 +13,12 @@
 # it just changes nothing. The same switch lives in /etc/cau/cau.conf as
 # `report-only = true`, which does not need this unit edited.
 #
-# The vault needs the same attention. The default is under $HOME, which for this
-# unit — running as root — is /root, and ReadWritePaths below does not include it,
-# so ProtectSystem=strict leaves it read-only and every quarantine fails against
-# the daemon's own sandbox: confirmed incidents, an empty vault, nothing in the
-# log to say why. Set `quarantine-store = /var/lib/cau/quarantine` in
-# /etc/cau/cau.conf, or pass --quarantine-store below; either way re-run
-# `cau selftest --record` so the change is the trusted one. /var/lib/cau is
-# already created for this unit by packaging/cau.tmpfiles and is already in
-# ReadWritePaths.
+# The vault defaults to /var/lib/cau/quarantine below via --quarantine-store so
+# confirmed files move into /var/lib/cau (already created by
+# packaging/cau.tmpfiles and listed in ReadWritePaths) instead of /root, which
+# ProtectSystem=strict + ProtectHome=read-only keep read-only. Override it via
+# `quarantine-store = ...` in /etc/cau/cau.conf or a systemd drop-in, then
+# re-run `cau selftest --record`.
 #
 # A cau.conf that is
 # broken or refused — wrong owner, group-writable, a line the parser rejects —
@@ -119,7 +116,8 @@ MemoryMax=512M
 # file would stop the daemon, which is the off switch this unit exists to avoid.
 ExecStartPre=-/usr/bin/cau selftest
 # --kernel-events is safe without the guard: a missing log only means no events.
-ExecStart=/usr/bin/cau defend --kernel-events /run/cau/kernel-events.jsonl --format json
+# --quarantine-store pins the vault under /var/lib/cau (writable inside the sandbox).
+ExecStart=/usr/bin/cau defend --kernel-events /run/cau/kernel-events.jsonl --quarantine-store /var/lib/cau/quarantine --format json
 StandardOutput=append:/var/log/cau/defend.jsonl
 StandardError=journal
 

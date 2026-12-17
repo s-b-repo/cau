@@ -53,7 +53,7 @@ verify-self bundle completion version help"
                         flags="-log -from-start -min-score -max-per-minute -once -dry-run"
                         ;;
                     pq-icmp)
-                        flags="-out -key -http -listen -transport -token-env -acl -audit-log -totp-skew -cf-tunnel-hostname -cf-tunnel-id -cf-trusted-proxies -cf-access-aud -cf-require-access -cf-access-id-env -cf-access-secret-env -log -max-alerts -relay-target -relay-pubkey -relay-channels -relay-transport -target -pubkey -channels -message -file -url -limit -user -role -agents -cidrs -issuer -quorum -seed -seed-env -algo -totp1 -totp2 -action -targets -artifact -reason -approve -hostname -tunnel-id -service -credentials-file -systemd -dir -mode -bin -service-user -admin -admin2 -force -json"
+                        flags="-out -key -http -listen -transport -token-env -acl -audit-log -totp-skew -state -tls-cert -tls-key -require-enroll-token -bootstrap-enroll-token-env -verify-sender -cf-tunnel-hostname -cf-tunnel-id -cf-trusted-proxies -cf-access-aud -cf-access-team-domain -cf-require-access -cf-access-id-env -cf-access-secret-env -log -max-alerts -relay-target -relay-pubkey -relay-channels -relay-transport -target -pubkey -channels -message -file -url -limit -user -role -agents -cidrs -issuer -quorum -seed -seed-env -algo -totp1 -totp2 -action -targets -artifact -reason -approve -hostname -tunnel-id -service -credentials-file -systemd -dir -mode -bin -service-user -admin -admin2 -force -json -agent-id -group -poll-interval -enroll-token-env -insecure"
                         ;;
                     capabilities)
                         flags="-format -kernel-report"
@@ -111,20 +111,20 @@ verify-self bundle completion version help"
                         if [[ ${COMP_WORDS[2]} == dns ]]; then
                             flags="-format -expect -scope -etc-root -run-root"
                         else
-                            flags="-format -threshold -feed -proc-root -etc-root -interval -packet-interface -packet-window -respond -block-ttl -sever -dry-run -backend -ledger -reason"
+                            flags="-format -threshold -feed -proc-root -etc-root -interval -packet-interface -packet-window -respond -block-ttl -sever -dry-run -backend -ledger -reason -allow"
                         fi
                         ;;
                     persist)
                         flags="-root -format -threshold -all"
                         ;;
                     defend)
-                        flags="-once -interval -watch -no-watch -no-external -no-wine -no-vms -respond -quarantine -quarantine-store -block-exe -kernel-bin -kernel-events -canary-manifest -package-interval -selftest-interval -selftest-manifest -selftest-pubkey -feed-reload -rules -db -fuzzy-db -feed -format -no-process -no-persistence -no-network -packet-interface -packet-window -no-selftest -netblock -block-ttl -sever -netblock-dry-run -ingest -ingest-max-age -etc-root -wazuh-url -wazuh-user -wazuh-password-env -wazuh-ca -wazuh-insecure -wazuh-timeout -forward-queue -pq-icmp-target -pq-icmp-pubkey -pq-icmp-channels -pq-icmp-transport -config -report-only -siem -persist-root -dpkg-info -pacman-local -proc-root"
+                        flags="-once -interval -watch -no-watch -no-external -no-wine -no-vms -respond -quarantine -quarantine-store -block-exe -kernel-bin -kernel-events -canary-manifest -package-interval -selftest-interval -selftest-manifest -selftest-pubkey -feed-reload -rules -db -fuzzy-db -feed -format -no-process -no-persistence -no-network -packet-interface -packet-window -no-selftest -netblock -block-ttl -sever -netblock-dry-run -ingest -ingest-max-age -etc-root -host-root -wazuh-url -wazuh-user -wazuh-password-env -wazuh-ca -wazuh-insecure -wazuh-timeout -sink-url -sink-format -sink-index -sink-auth-env -sink-ca -sink-insecure -sink-timeout -forward-queue -pq-icmp-target -pq-icmp-pubkey -pq-icmp-channels -pq-icmp-transport -pq-icmp-token-env -cf-access-id-env -cf-access-secret-env -config -report-only -siem -persist-root -dpkg-info -pacman-local -proc-root"
                         ;;
                     installed)
                         flags="-format -threshold -feed -dpkg-info -pacman-local"
                         ;;
                     intake)
-                        flags="-input -url -taxii -added-after -taxii-state -auth-env -allow-http -provenance -format -db -output -dry-run"
+                        flags="-input -url -taxii -added-after -taxii-state -auth-env -allow-http -allow-private-url -provenance -format -db -output -dry-run"
                         ;;
                     selftest)
                         flags="-db -rules -fuzzy-db -manifest -record -sign-key
@@ -178,7 +178,8 @@ verify-self bundle completion version help"
             quarantine)  sub="add list restore verify delete help" ;;
             canary)      sub="plant check help" ;;
             feed)        sub="list check update help" ;;
-            pq-icmp)     sub="keygen acl dashboard send fetch command tunnel deploy help" ;;
+            net)         sub="block unblock blocks clear isolate unisolate dns" ;;
+            pq-icmp)     sub="keygen acl dashboard agent send fetch command tunnel deploy help" ;;
             bundle)      sub="update checksums sbom keygen" ;;
             completion)  sub="bash zsh fish" ;;
             help)        sub="$top" ;;

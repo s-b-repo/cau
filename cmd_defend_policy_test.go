@@ -31,7 +31,7 @@ func TestConfigDoesNotOverrideAnExplicitFlag(t *testing.T) {
 		"netblock": true, "report-only": true, "feed": true,
 	}
 	cfg.QuarantineStore = ""
-	applyConfigDefaults(cfg, given, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store, &exclude)
+	applyConfigDefaults(cfg, given, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store, &exclude, false)
 	if respond != "stop" || !quarantine || !blockExe || !netblock || reportOnly || feed != "" || store != "" {
 		t.Errorf("an explicit flag must win over the config file: respond=%q q=%v b=%v n=%v ro=%v feed=%q store=%q",
 			respond, quarantine, blockExe, netblock, reportOnly, feed, store)
@@ -46,7 +46,7 @@ func TestConfigFillsWhatWasNotTyped(t *testing.T) {
 		Respond: "kill", Quarantine: boolp(false), BlockExe: boolp(false),
 		Netblock: boolp(false), ReportOnly: boolp(true), Feed: "/from/config", QuarantineStore: store,
 	}
-	applyConfigDefaults(cfg, map[string]bool{}, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store, &exclude)
+	applyConfigDefaults(cfg, map[string]bool{}, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store, &exclude, false)
 	if respond != "kill" || quarantine || blockExe || netblock || !reportOnly || feed != "/from/config" {
 		t.Errorf("the config file should fill in untyped settings, got respond=%q q=%v b=%v n=%v ro=%v feed=%q",
 			respond, quarantine, blockExe, netblock, reportOnly, feed)
@@ -67,7 +67,7 @@ func TestConfigFillsTheVaultLocation(t *testing.T) {
 		Netblock: boolp(false), ReportOnly: boolp(true), Feed: "/from/config",
 		QuarantineStore: "/var/lib/cau/quarantine",
 	}
-	applyConfigDefaults(cfg, map[string]bool{}, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store, &exclude)
+	applyConfigDefaults(cfg, map[string]bool{}, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store, &exclude, false)
 	if store != "/var/lib/cau/quarantine" {
 		t.Errorf("the config file should set the vault location, got %q", store)
 	}
@@ -75,7 +75,7 @@ func TestConfigFillsTheVaultLocation(t *testing.T) {
 	// And the flag still wins, because it is the more recent statement of intent.
 	store = "/from/argv"
 	applyConfigDefaults(cfg, map[string]bool{"quarantine-store": true},
-		&respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store, &exclude)
+		&respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store, &exclude, false)
 	if store != "/from/argv" {
 		t.Errorf("an explicit --quarantine-store must win, got %q", store)
 	}
@@ -87,7 +87,7 @@ func TestEmptyConfigKeepsDefaults(t *testing.T) {
 	respond, quarantine, blockExe, netblock, reportOnly := "stop", true, true, true, false
 	feed, store := "", ""
 	exclude := []string{}
-	applyConfigDefaults(trust.Config{}, map[string]bool{}, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store, &exclude)
+	applyConfigDefaults(trust.Config{}, map[string]bool{}, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store, &exclude, false)
 	if respond != "stop" || !quarantine || !blockExe || !netblock || reportOnly || store != "" {
 		t.Errorf("an empty config must change nothing, got respond=%q q=%v b=%v n=%v ro=%v store=%q",
 			respond, quarantine, blockExe, netblock, reportOnly, store)
@@ -873,6 +873,67 @@ func TestAHostileExclusionLeavesNothingExcluded(t *testing.T) {
 	}
 	if want := "defend.tamper.config-unusable"; !strings.Contains(seen, want) {
 		t.Error("an unusable exclusion should be raised as a tamper incident, not quietly ignored")
+	}
+}
+
+// S2-10: a cau.conf that drifted from its signed baseline must not move
+// the response posture. The configured report-only=true is frozen at the
+// default, and the drift is raised as a tamper incident (here via the same
+// startFault->tamper path cmdDefend uses). First-run/no-baseline applies.
+func TestConfigDriftFreezesResponseKeys(t *testing.T) {
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "cau.conf")
+	good := "report-only = false\nrespond = stop\n"
+	if err := os.WriteFile(conf, []byte(good), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := selftest.Compute([]selftest.Resource{{Name: selftestResConfig, Path: conf}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	man := filepath.Join(dir, "integrity.json")
+	if err := selftest.WriteManifest(man, m); err != nil {
+		t.Fatal(err)
+	}
+	// The attacker edits the baselined file: report-only on, respond kill.
+	if err := os.WriteFile(conf, []byte("report-only = true\nrespond = kill\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := trust.LoadConfig(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drifted, reason := configDrifted(cfg, man, nil, nil)
+	if !drifted {
+		t.Fatalf("configDrifted = false (%q), want true for a drifted cau.conf", reason)
+	}
+	respond, quarantine, blockExe, netblock, reportOnly := "stop", true, true, true, false
+	feed, store := "", ""
+	exclude := []string{}
+	applyConfigDefaults(cfg, map[string]bool{}, &respond, &quarantine, &blockExe, &netblock, &reportOnly, &feed, &store, &exclude, drifted)
+	if respond != "stop" || reportOnly {
+		t.Errorf("drifted config applied: respond=%q reportOnly=%v, want the frozen defaults (stop/false)", respond, reportOnly)
+	}
+	// The incident path cmdDefend takes for this fault.
+	f := newFixture(t)
+	f.d.tamper(tamperConfig, reason, "drift detail: "+reason)
+	if !hasClass(f.d.cycle(), tamperConfig) {
+		t.Error("a drifted configuration must raise the tamper incident")
+	}
+	// No baseline at all: apply as today (first run).
+	if drifted, _ := configDrifted(cfg, filepath.Join(dir, "missing.json"), nil, nil); drifted {
+		t.Error("no-baseline host reported drifted; first run must apply the file")
+	}
+	// Restoring the baselined bytes clears the drift.
+	if err := os.WriteFile(conf, []byte(good), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg2, err := trust.LoadConfig(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if drifted, reason := configDrifted(cfg2, man, nil, nil); drifted {
+		t.Errorf("restored config reported drifted (%q)", reason)
 	}
 }
 

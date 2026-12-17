@@ -31,12 +31,27 @@ type DiskEncryption struct {
 	Volume     string `json:"volume"`
 }
 
+type MACPosture struct {
+	SELinux  string   `json:"selinux,omitempty"`  // enforcing, permissive, disabled, unavailable
+	AppArmor string   `json:"apparmor,omitempty"` // enabled, disabled, unavailable
+	LSMs     []string `json:"lsms,omitempty"`
+}
+
+type KernelHardening struct {
+	Lockdown        string            `json:"lockdown,omitempty"`    // none, integrity, confidentiality, unavailable
+	SecureBoot      string            `json:"secure_boot,omitempty"` // enabled, disabled, unavailable
+	Sysctls         map[string]string `json:"sysctls,omitempty"`
+	WeakenedSysctls []string          `json:"weakened_sysctls,omitempty"`
+}
+
 type Report struct {
-	SchemaVersion  string         `json:"schema_version"`
-	OS             string         `json:"os"`
-	ObservedAt     time.Time      `json:"observed_at"`
-	Firewall       Firewall       `json:"firewall"`
-	DiskEncryption DiskEncryption `json:"disk_encryption"`
+	SchemaVersion   string           `json:"schema_version"`
+	OS              string           `json:"os"`
+	ObservedAt      time.Time        `json:"observed_at"`
+	Firewall        Firewall         `json:"firewall"`
+	DiskEncryption  DiskEncryption   `json:"disk_encryption"`
+	MAC             *MACPosture      `json:"mac,omitempty"`
+	KernelHardening *KernelHardening `json:"kernel_hardening,omitempty"`
 }
 
 func Read(ctx context.Context) Report {

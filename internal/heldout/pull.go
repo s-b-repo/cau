@@ -8,9 +8,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/s-b-repo/cau/internal/safefs"
+	"github.com/s-b-repo/cau/internal/safehttp"
 )
 
 // MalwareBazaar CSV exports. "full" is the entire dataset; "recent" is the
@@ -30,9 +34,13 @@ type PullOptions struct {
 	// Cache is where the downloaded zip is stored so an interrupted pull
 	// resumes the download instead of restarting it. Defaults to a temp file.
 	Cache string
-	// Client is the HTTP client (injectable for tests). Defaults to a client
-	// with a generous timeout disabled in favour of per-attempt context.
+	// Client is the HTTP client (injectable for tests). Defaults to a
+	// safehttp client: bounded redirects, no https downgrade.
 	Client *http.Client
+	// Timeout bounds the whole download phase; zero means
+	// DefaultDownloadTimeout. A trickling server cannot hold a pull open
+	// for ever.
+	Timeout time.Duration
 	// Batch is how many NEW records to accept between checkpoints. A
 	// checkpoint re-encrypts and saves the whole database, so this trades
 	// durability against speed. Defaults to 20,000.
@@ -50,12 +58,26 @@ type PullOptions struct {
 	now func() time.Time
 }
 
+// DefaultDownloadTimeout bounds one pull's download phase when the caller
+// names no deadline of its own.
+const DefaultDownloadTimeout = 15 * time.Minute
+
 func (o *PullOptions) defaults() {
 	if o.URL == "" {
 		o.URL = MBFullCSV
 	}
 	if o.Client == nil {
-		o.Client = &http.Client{}
+		o.Client = safehttp.Client(safehttp.Options{})
+	} else if o.Client.CheckRedirect == nil {
+		// An injected client (tests, a pinned transport) keeps its transport
+		// but gains the redirect guard, cloned so the caller's client is
+		// not mutated.
+		c := *o.Client
+		c.CheckRedirect = safehttp.Client(safehttp.Options{}).CheckRedirect
+		o.Client = &c
+	}
+	if o.Timeout <= 0 {
+		o.Timeout = DefaultDownloadTimeout
 	}
 	if o.Batch <= 0 {
 		o.Batch = 20_000
@@ -100,7 +122,9 @@ func Pull(ctx context.Context, db *DB, save func(*DB) error, opts PullOptions) (
 	}
 	defer cleanup()
 
-	n, resumed, err := downloadResumable(ctx, opts.URL, cache, opts.Client, opts.Retries, opts.now)
+	dlCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
+	defer cancel()
+	n, resumed, err := downloadResumable(dlCtx, opts.URL, cache, opts.Client, opts.Retries, opts.now)
 	if err != nil {
 		return stats, fmt.Errorf("heldout pull: download: %w", err)
 	}
@@ -293,8 +317,21 @@ func downloadResumable(ctx context.Context, url, dest string, client *http.Clien
 }
 
 func downloadOnce(ctx context.Context, url, dest string, client *http.Client) (int64, bool, error) {
+	u, err := neturl.Parse(url)
+	if err != nil {
+		return 0, false, fmt.Errorf("heldout pull: parse url: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return 0, false, fmt.Errorf("heldout pull: refusing non-http(s) scheme %q", u.Scheme)
+	}
 	var have int64
-	if fi, err := os.Stat(dest); err == nil {
+	if fi, err := os.Lstat(dest); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return 0, false, fmt.Errorf("heldout pull: download cache %s is a symbolic link; refusing to follow it", dest)
+		}
+		if !fi.Mode().IsRegular() {
+			return 0, false, fmt.Errorf("heldout pull: download cache %s is not a regular file", dest)
+		}
 		have = fi.Size()
 	}
 
@@ -316,10 +353,10 @@ func downloadOnce(ctx context.Context, url, dest string, client *http.Client) (i
 	switch resp.StatusCode {
 	case http.StatusPartialContent: // 206: server honoured the Range
 		resumed = true
-		f, err = os.OpenFile(dest, os.O_WRONLY|os.O_APPEND, 0o600)
+		f, err = safefs.OpenFileNoFollow(dest, os.O_WRONLY|os.O_APPEND, 0o600)
 	case http.StatusOK: // 200: full body; (re)start the file
 		have = 0
-		f, err = os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+		f, err = safefs.OpenFileNoFollow(dest, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) // audit:ok O_NOFOLLOW via safefs.OpenFileNoFollow; overwrites cached download on HTTP 200
 	case http.StatusRequestedRangeNotSatisfiable: // 416: already complete
 		return have, true, nil
 	default:
@@ -327,6 +364,10 @@ func downloadOnce(ctx context.Context, url, dest string, client *http.Client) (i
 	}
 	if err != nil {
 		return 0, false, err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return 0, false, fmt.Errorf("heldout pull: chmod download cache: %w", err)
 	}
 
 	const maxDownloadBytes int64 = 1 << 30 // 1 GiB safety cap against runaway/hostile responses

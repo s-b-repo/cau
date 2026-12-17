@@ -62,17 +62,44 @@ done
 
 umask 077
 keyfile=$(mktemp)
-trap 'shred -u -- "$keyfile" || rm -f -- "$keyfile"' EXIT
+trusted_tmp=
+trap 'shred -u -- "$keyfile" || rm -f -- "$keyfile"; [ -n "$trusted_tmp" ] && rm -rf -- "$trusted_tmp"' EXIT
 printf '%s' "$CAU_RELEASE_SIGNING_KEY" > "$keyfile"
 unset CAU_RELEASE_SIGNING_KEY
 chmod 0755 "$engine" "$dist/cau-mcp-$version-linux-amd64"
 
-"$engine" bundle update --db signatures/hashes.txt --sign-key "$keyfile" \
+# Trusted engine: the steps that create and verify the signed material
+# (bundle, selftest record, checksums, verify-self) must not run under the
+# staged dist binary — that binary is itself release output about to be
+# authenticated, so trusting it to authenticate itself is circular. Prefer
+# an operator-pinned CAU_TRUSTED_ENGINE (verified executable, never a
+# symlink); otherwise build the engine from this source checkout (plain
+# `go build` from the repository root, script-relative) and fail loudly if
+# that build fails. The staged binary is still exactly what gets signed
+# and published.
+if [[ -n ${CAU_TRUSTED_ENGINE:-} ]]; then
+    if [[ ! -f $CAU_TRUSTED_ENGINE || -L $CAU_TRUSTED_ENGINE || ! -x $CAU_TRUSTED_ENGINE ]]; then
+        printf 'CAU_TRUSTED_ENGINE is not an executable file: %q\n' "$CAU_TRUSTED_ENGINE" >&2
+        exit 1
+    fi
+    trusted_engine=$CAU_TRUSTED_ENGINE
+else
+    script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+    repo_root=$(dirname -- "$script_dir")
+    trusted_tmp=$(mktemp -d)
+    if ! (cd "$repo_root" && go build -trimpath -o "$trusted_tmp/cau-trusted" .); then
+        echo "building the trusted engine from $repo_root failed; refusing to sign with the staged binary" >&2
+        exit 1
+    fi
+    trusted_engine="$trusted_tmp/cau-trusted"
+fi
+
+"$trusted_engine" bundle update --db signatures/hashes.txt --sign-key "$keyfile" \
     --out "$dist" --db-version "$version" --min-engine "$version"
-"$engine" selftest --record --sign-key "$keyfile" --manifest "$dist/integrity.json"
+"$trusted_engine" selftest --record --sign-key "$keyfile" --manifest "$dist/integrity.json"
 printf '%s\n' "$CAU_RELEASE_PUBLIC_KEY" > "$dist/release-pubkey.hex"
-"$engine" bundle checksums --sign-key "$keyfile" --out "$dist" "$dist"/*
-"$engine" verify-self --from "$dist" --pubkey "$dist/release-pubkey.hex"
+"$trusted_engine" bundle checksums --sign-key "$keyfile" --out "$dist" "$dist"/*
+"$trusted_engine" verify-self --from "$dist" --pubkey "$dist/release-pubkey.hex"
 (
     cd "$dist"
     sha256sum --strict --check SHA256SUMS

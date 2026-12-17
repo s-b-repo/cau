@@ -83,6 +83,10 @@ func (w *nativeWatch) attachmentError(err error) {
 // Dirs counts directly subscribed directories. Each subscription is recursive.
 func (w *nativeWatch) Dirs() int { return len(w.roots) }
 
+// SetReportSymlinks is a no-op on native recursive watchers (FSEvents / Win32
+// directory notifications already emit symlink creation paths).
+func (w *nativeWatch) SetReportSymlinks(bool) {}
+
 func (w *nativeWatch) Truncated() bool { return w.truncated.Load() }
 
 // Lost is always zero. These platforms recover a lost subscription in place:

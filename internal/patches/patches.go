@@ -83,11 +83,7 @@ func Assess(ctx context.Context, online bool) Assessment {
 	case "linux":
 		result.OS = readLinuxOS()
 		result.Restart = readRestartMarker(os.Lstat, "/run/reboot-required")
-		if _, err := os.Stat(aptGet); errors.Is(err, os.ErrNotExist) {
-			result.Warnings = append(result.Warnings, "no APT patch provider on this host")
-		} else {
-			collectAPT(ctx, &result, nativecmd.Unix, os.Stat, time.Now)
-		}
+		collectLinux(ctx, &result)
 	case "darwin":
 		result.OS.ID = "macos"
 		result.OS.Version = readMacOS(ctx, "-productVersion")

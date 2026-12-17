@@ -1,6 +1,7 @@
 #!/bin/sh
 # Regression checks for source selection and release artifact preservation.
 set -eu
+umask 022
 scripts=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT HUP INT TERM
@@ -106,6 +107,7 @@ Architecture: $1
 Maintainer: Test fixture <test@example.invalid>
 Description: Harmless package-boundary fixture
 EOF
+    chmod 0755 "$deb/DEBIAN"
     dpkg-deb --build --root-owner-group "$deb" "$2" >/dev/null
 }
 

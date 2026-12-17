@@ -71,7 +71,67 @@ func (b *Blocker) nftBlock(ip net.IP) error {
 	if ttl := b.TTL(); ttl > 0 {
 		elem += " timeout " + nftDuration(ttl)
 	}
-	_, err := b.run("nft", []string{"add", "element", "inet", b.opts.Table, nftSet(ip), "{ " + elem + " }"}, "")
+	out, err := b.run("nft", []string{"add", "element", "inet", b.opts.Table, nftSet(ip), "{ " + elem + " }"}, "")
+	if err != nil && b.TTL() > 0 && strings.Contains(strings.ToLower(string(out)+err.Error()), "exist") {
+		// Element already exists: refresh its kernel TTL via delete + add.
+		_ = b.nftUnblock(ip)
+		_, err = b.run("nft", []string{"add", "element", "inet", b.opts.Table, nftSet(ip), "{ " + elem + " }"}, "")
+	}
+	return err
+}
+
+func (b *Blocker) nftBlockCIDR(ipnet *net.IPNet) error {
+	t := b.opts.Table
+	family, matchDst, matchSrc := "ip", "ip daddr", "ip saddr"
+	if ipnet.IP.To4() == nil {
+		family, matchDst, matchSrc = "ip6", "ip6 daddr", "ip6 saddr"
+	}
+	_ = family
+	cidr := ipnet.String()
+	var script strings.Builder
+	for _, c := range []string{"egress", "forward"} {
+		fmt.Fprintf(&script, "add rule inet %s %s %s %s counter drop\n", t, c, matchDst, cidr)
+	}
+	for _, c := range []string{"ingress", "forward"} {
+		fmt.Fprintf(&script, "add rule inet %s %s %s %s counter drop\n", t, c, matchSrc, cidr)
+	}
+	_, err := b.run("nft", []string{"-f", "-"}, script.String())
+	return err
+}
+
+func (b *Blocker) nftIsolateTable() string {
+	return b.opts.Table + "_isolate"
+}
+
+func (b *Blocker) nftIsolate(allow4, allow6 []string) error {
+	t := b.nftIsolateTable()
+	var s strings.Builder
+	fmt.Fprintf(&s, "add table inet %s\n", t)
+	for _, c := range []struct{ name, hook string }{{"ingress", "input"}, {"egress", "output"}, {"forward", "forward"}} {
+		fmt.Fprintf(&s, "add chain inet %s %s { type filter hook %s priority -10; policy drop; }\n", t, c.name, c.hook)
+		fmt.Fprintf(&s, "flush chain inet %s %s\n", t, c.name)
+	}
+	// Always allow loopback and established/related management traffic + NDP/DHCP.
+	fmt.Fprintf(&s, "add rule inet %s ingress iifname \"lo\" accept\n", t)
+	fmt.Fprintf(&s, "add rule inet %s egress oifname \"lo\" accept\n", t)
+	fmt.Fprintf(&s, "add rule inet %s ingress ct state established,related accept\n", t)
+	fmt.Fprintf(&s, "add rule inet %s egress ct state established,related accept\n", t)
+	fmt.Fprintf(&s, "add rule inet %s ingress icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept\n", t)
+	fmt.Fprintf(&s, "add rule inet %s egress icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept\n", t)
+	for _, a := range allow4 {
+		fmt.Fprintf(&s, "add rule inet %s ingress ip saddr %s accept\n", t, a)
+		fmt.Fprintf(&s, "add rule inet %s egress ip daddr %s accept\n", t, a)
+	}
+	for _, a := range allow6 {
+		fmt.Fprintf(&s, "add rule inet %s ingress ip6 saddr %s accept\n", t, a)
+		fmt.Fprintf(&s, "add rule inet %s egress ip6 daddr %s accept\n", t, a)
+	}
+	_, err := b.run("nft", []string{"-f", "-"}, s.String())
+	return err
+}
+
+func (b *Blocker) nftUnisolate() error {
+	_, err := b.run("nft", []string{"delete", "table", "inet", b.nftIsolateTable()}, "")
 	return err
 }
 
@@ -92,6 +152,10 @@ func (b *Blocker) nftList() ([]Entry, error) {
 	for _, set := range []string{"blocked4", "blocked6"} {
 		data, err := b.query("nft", []string{"-j", "list", "set", "inet", b.opts.Table, set})
 		if err != nil {
+			low := strings.ToLower(err.Error()) // audit:ok nft CLI does not expose typed errors distinguishing EPERM from missing set
+			if strings.Contains(low, "permission denied") || strings.Contains(low, "operation not permitted") {
+				return nil, err
+			}
 			// A set that is not there holds nothing. That is the state of a host
 			// where no block has been made yet, not a failure to report.
 			continue

@@ -2,8 +2,13 @@ cau (0.8.0-1) unstable; urgency=medium
 
   * Add removable-storage, Wine/Proton and VM target discovery.
   * Improve scanner, file queue and dashboard concurrency.
+  * Harden Linux EDR/NDR/SDR/XDR coverage, reversible host isolation
+    (`cau net isolate`/`unisolate`), multi-distro provenance/patches/posture,
+    UEFI/firmware/boot-chain inspection, and SIEM/Suricata/Falco/CEF/OCSF ingest.
+  * Close red-team evasion gaps (F1-F12), S1-S4 audit findings, Zip64/Flux/
+    updater/selftest/MCP safety bugs, and CI/RPM/Debian/Arch supply-chain pins.
 
- -- Stephan Botes <stephanbotes0@gmail.com>  Tue, 08 Dec 2026 15:40:14 +0200
+ -- Stephan Botes <stephanbotes0@gmail.com>  Thu, 17 Dec 2026 14:30:00 +0200
 
 cau (0.7.0-1) unstable; urgency=medium
 

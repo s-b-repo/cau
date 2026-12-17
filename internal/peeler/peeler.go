@@ -143,8 +143,8 @@ type Result struct {
 	// Archive says what the zip layer did: members read, walked, screened out,
 	// and the ones it could not read (encrypted, or a method it does not decode).
 	Archive *ArchiveStats `json:"archive,omitempty"`
-	// Opaque lists the paths that ended in a layer this package recognises and
-	// cannot decode (xz). What is under one was not looked at.
+	// Opaque lists the paths that ended in a recognised-but-undecodable
+	// layer (a corrupt xz or zstd stream). What is under one was not looked at.
 	Opaque []string `json:"opaque,omitempty"`
 	// Leaves are the decoded blobs at the bottom of the tree, for a caller that
 	// rescans them. Empty unless the Peeler was built WithLeaves.
@@ -401,7 +401,7 @@ func pathLayers(path []string) (layers int, encoded bool) {
 			} else {
 				layers = 0
 			}
-		case "gzip", "zlib", "bzip2", "flate":
+		case "gzip", "zlib", "bzip2", "xz", "zstd", "flate":
 			layers++
 		default:
 			layers++
@@ -444,9 +444,13 @@ func (st *peel) walk(blob []byte, h [32]byte, path []string, depth int) {
 		return
 	}
 	if xzMagic(blob) {
-		// Recognised and not decodable here: said, rather than left as a leaf
-		// that looks explored.
+		// Recognised: provisionally opaque, cleared below if the xz layer
+		// actually decodes this blob (a corrupt stream stays opaque and is
+		// said, rather than left as a leaf that looks explored).
 		st.noteOpaque(path, "xz")
+	}
+	if zstdMagic(blob) {
+		st.noteOpaque(path, "zstd")
 	}
 
 	// A carrier run is an encoding embedded in text the base layers do not
@@ -529,6 +533,11 @@ func (st *peel) walk(blob []byte, h [32]byte, path []string, depth int) {
 			opened = true
 			spawned++
 			childPath := append(append([]string(nil), path...), d.Label)
+			if d.Label == "xz" || d.Label == "zstd" {
+				// Decoded after all: the provisional opaque note for this
+				// exact path no longer applies.
+				st.clearOpaque(strings.Join(childPath, ">"))
+			}
 			st.notify(Event{Kind: EventLayer, Path: childPath, Depth: layerCount(childPath)})
 			st.spawn(&wg, d.Data, id, childPath, depth+1)
 		}
@@ -564,6 +573,19 @@ func (st *peel) noteOpaque(path []string, kind string) {
 	}
 	if len(st.opaque) < maxOpaque {
 		st.opaque = append(st.opaque, sig)
+	}
+}
+
+// clearOpaque removes a provisional opaque note (see walk) once the layer
+// it names has in fact decoded.
+func (st *peel) clearOpaque(sig string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for i, have := range st.opaque {
+		if have == sig {
+			st.opaque = append(st.opaque[:i], st.opaque[i+1:]...)
+			return
+		}
 	}
 }
 
@@ -865,9 +887,18 @@ func score(r Result) int {
 		s += 40
 	case OutcomePeelExhausted:
 		// The floor is for a chain the budget cut short. A plain archive the
-		// budget could not read through is incomplete, not suspicious.
-		if s < 30 && !r.ExhaustSoft {
-			s = 30
+		// budget could not read through is incomplete, not suspicious. Past
+		// depth 2 (nested encoding/obfuscation tree), exhausting the wall clears
+		// the default threshold so wide-branch budget traps cannot hide as
+		// low-signal observations.
+		if !r.ExhaustSoft {
+			floor := 30
+			if r.MaxDepth >= 3 {
+				floor = 50
+			}
+			if s < floor {
+				s = floor
+			}
 		}
 	}
 	// A substitution counts as one more layer: it reads as deliberate at any depth.

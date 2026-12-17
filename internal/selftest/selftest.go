@@ -437,20 +437,48 @@ func VerifyWithOverrides(baseline Manifest, overrides map[string]string) ([]Drif
 	return drift, nil
 }
 
-// WriteManifest persists a manifest as indented JSON (0644 — it is public
-// integrity metadata, not a secret).
+// WriteManifest persists a manifest atomically as indented JSON (0644 — it is
+// public integrity metadata, not a secret), refusing to follow a symlink at
+// the destination path.
 func WriteManifest(path string, m Manifest) error {
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return fmt.Errorf("selftest: encode manifest: %w", err)
 	}
-	if dir := filepath.Dir(path); dir != "" {
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("selftest: refusing to write manifest through symlink %s", path)
+	}
+	dir := filepath.Dir(path)
+	if dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return fmt.Errorf("selftest: create manifest dir: %w", err)
 		}
+	} else {
+		dir = "."
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	tmp, err := os.CreateTemp(dir, ".cau-selftest-*.tmp")
+	if err != nil {
+		return fmt.Errorf("selftest: create manifest temp file: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
 		return fmt.Errorf("selftest: write manifest: %w", err)
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		return fmt.Errorf("selftest: chmod manifest: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return fmt.Errorf("selftest: sync manifest: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("selftest: close manifest: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("selftest: install manifest: %w", err)
 	}
 	return nil
 }

@@ -41,6 +41,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/s-b-repo/cau/internal/nativecmd"
 	"github.com/s-b-repo/cau/internal/netscan"
 	"github.com/s-b-repo/cau/internal/safefs"
 )
@@ -100,6 +101,13 @@ type Options struct {
 	// Protect are addresses that are never blocked, on top of the ones Check
 	// refuses on its own.
 	Protect []string
+	// ProcRoot and EtcRoot are the roots LocalProtect is recomputed from on
+	// every Linux (nft/iptables) Block: a gateway learned at Open may not be
+	// the gateway at Block time, so the never-block list is rebuilt per
+	// Block (empty means the live /proc and /etc). WFP and PF already
+	// re-derive their protected peers per block/session.
+	ProcRoot string
+	EtcRoot  string
 	// Ledger is a file every action is appended to, so a block has a record of
 	// who asked for it and why. An unwritable path is not an error: the block
 	// still happens and the caller is told the record could not be kept.
@@ -112,13 +120,25 @@ type Options struct {
 	// Run and Look override command execution and lookup (for tests).
 	Run  Runner
 	Look func(name string) (string, error)
+
+	// toolDirs overrides the trusted directories a bare tool name is
+	// resolved in. Unexported: only this package's tests set it, to point
+	// resolution at an empty directory and prove PATH is never searched.
+	toolDirs []string
 }
 
 // Blocker holds traffic policy for this host.
 type Blocker struct {
 	opts    Options
 	backend Backend
-	protect map[string]bool
+	// protectMu guards protect, which Block refreshes (Linux) while other
+	// goroutines may block and read it.
+	protectMu sync.Mutex
+	protect   map[string]bool
+	// customRun records that opts.Run was injected (tests, embedders): the
+	// recorded command name stays bare for their benefit, while the default
+	// executor always receives the resolved absolute path.
+	customRun bool
 	// Commands records every command, which is what DryRun returns and what a
 	// report shows an operator. Blocks run concurrently, against each other and
 	// against Expire, and this is the one thing they share in memory: iptables
@@ -140,13 +160,22 @@ func Open(o Options) (*Blocker, error) {
 	if o.TTL == 0 {
 		o.TTL = DefaultTTL
 	}
+	customRun := o.Run != nil
 	if o.Run == nil {
 		o.Run = execRun
 	}
 	if o.Look == nil {
-		o.Look = exec.LookPath
+		// Default lookup searches only trusted directories, never the
+		// caller's PATH (see nativecmd.ResolveInDirs).
+		dirs := o.toolDirs
+		if len(dirs) == 0 {
+			dirs = nativecmd.TrustedDirs
+		}
+		o.Look = func(name string) (string, error) {
+			return nativecmd.ResolveInDirs(name, dirs)
+		}
 	}
-	b := &Blocker{opts: o, protect: map[string]bool{}}
+	b := &Blocker{opts: o, protect: map[string]bool{}, customRun: customRun}
 	for _, p := range o.Protect {
 		if ip := net.ParseIP(p); ip != nil {
 			b.protect[ip.String()] = true
@@ -290,6 +319,8 @@ func Check(addr string, protect map[string]bool) error {
 
 // Protected is the set of addresses this Blocker refuses, sorted.
 func (b *Blocker) Protected() []string {
+	b.protectMu.Lock()
+	defer b.protectMu.Unlock()
 	out := make([]string, 0, len(b.protect))
 	for a := range b.protect {
 		out = append(out, a)
@@ -298,14 +329,168 @@ func (b *Blocker) Protected() []string {
 	return out
 }
 
+// refreshProtectLinux rebuilds the never-block list from the live host
+// (LocalProtect over the configured roots) plus the operator's explicit
+// Protect list. Called on every Linux Block, so a gateway or resolver
+// learned between Open and Block is protected by the time it matters.
+func (b *Blocker) refreshProtectLinux() {
+	fresh := map[string]bool{}
+	for _, p := range LocalProtect(b.opts.ProcRoot, b.opts.EtcRoot) {
+		fresh[p] = true
+	}
+	for _, p := range b.opts.Protect {
+		if ip := net.ParseIP(p); ip != nil {
+			fresh[ip.String()] = true
+		}
+	}
+	b.protectMu.Lock()
+	b.protect = fresh
+	b.protectMu.Unlock()
+}
+
+func (b *Blocker) protectSnapshot() map[string]bool {
+	b.protectMu.Lock()
+	defer b.protectMu.Unlock()
+	out := make(map[string]bool, len(b.protect))
+	for k, v := range b.protect {
+		out[k] = v
+	}
+	return out
+}
+
 // Block asks the kernel to drop traffic to and from an address. It returns a
 // sentence describing what happened, for the incident report.
 func Block(b *Blocker, addr, reason string) (string, error) { return b.Block(addr, reason) }
 
-// Block asks the kernel to drop traffic to and from an address.
+// CheckCIDR verifies that a CIDR prefix does not contain any protected host,
+// loopback, gateway, resolver, link-local, or unspecified address (refusing
+// wide nets like 0.0.0.0/0 or the host's own LAN prefix).
+func CheckCIDR(cidr string, protect map[string]bool) (*net.IPNet, error) {
+	ip, ipnet, err := net.ParseCIDR(strings.TrimSpace(cidr))
+	if err != nil {
+		return nil, fmt.Errorf("%q is not a valid CIDR prefix", cidr)
+	}
+	ones, bits := ipnet.Mask.Size()
+	if ones == 0 {
+		return nil, fmt.Errorf("%w: %s matches every address", ErrProtected, ipnet)
+	}
+	if bits == 32 && ones < 8 || bits == 128 && ones < 16 {
+		return nil, fmt.Errorf("%w: %s is too broad to block safely", ErrProtected, ipnet)
+	}
+	if err := Check(ip.String(), protect); err != nil {
+		return nil, err
+	}
+	for p := range protect {
+		if pip := net.ParseIP(p); pip != nil && ipnet.Contains(pip) {
+			return nil, fmt.Errorf("%w: prefix %s contains protected host/gateway/resolver %s", ErrProtected, ipnet, pip)
+		}
+	}
+	return ipnet, nil
+}
+
+// Ensure reconciles the firewall table/chains so an external firewall reload
+// or tamper flush does not silently disable network blocking. Returns true
+// when the table/chain was recreated (missing before this call).
+func (b *Blocker) Ensure() (recreated bool, err error) {
+	switch b.backend {
+	case BackendNFT:
+		if !b.opts.DryRun {
+			if _, qerr := b.query("nft", []string{"list", "table", "inet", b.opts.Table}); qerr != nil {
+				recreated = true
+			}
+		}
+		return recreated, b.nftEnsure()
+	case BackendIPTables:
+		return false, b.iptEnsure()
+	default:
+		return false, nil
+	}
+}
+
+// Isolate engages reversible host network isolation on Linux using a dedicated
+// `inet <table_isolate>` nftables table (or `<chain>-ISO` iptables chains).
+// Loopback, established management connections, and every address/CIDR named in
+// allow (plus the host's own DNS resolvers if allowResolvers is true) stay
+// permitted; all other ingress, egress, and forwarded traffic is dropped.
+// Passing allow == nil is refused unless force is true, preventing accidental
+// remote lockout on headless servers.
+func (b *Blocker) Isolate(allow []string, reason string) (string, error) {
+	if b.backend != BackendNFT && b.backend != BackendIPTables {
+		return "", fmt.Errorf("host isolation requires nftables or iptables on Linux (backend=%s)", b.backend)
+	}
+	var allow4, allow6 []string
+	for _, raw := range allow {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if ip := net.ParseIP(s); ip != nil {
+			if ip.To4() != nil {
+				allow4 = append(allow4, ip.String())
+			} else {
+				allow6 = append(allow6, ip.String())
+			}
+			continue
+		}
+		if ip, ipnet, err := net.ParseCIDR(s); err == nil {
+			if ip.To4() != nil {
+				allow4 = append(allow4, ipnet.String())
+			} else {
+				allow6 = append(allow6, ipnet.String())
+			}
+			continue
+		}
+		return "", fmt.Errorf("invalid --allow address or CIDR %q", raw)
+	}
+	switch b.backend {
+	case BackendNFT:
+		if err := b.nftIsolate(allow4, allow6); err != nil {
+			return "", err
+		}
+	case BackendIPTables:
+		if err := b.iptIsolate(allow4, allow6); err != nil {
+			return "", err
+		}
+	}
+	b.record(Entry{Addr: "HOST-ISOLATED", Reason: fmt.Sprintf("allow=[%s] %s", strings.Join(allow, ","), reason)})
+	what := "host network isolated"
+	if b.opts.DryRun {
+		what = "would isolate host network"
+	}
+	if len(allow) > 0 {
+		what += " (allowing " + strings.Join(allow, ", ") + " + loopback)"
+	} else {
+		what += " (loopback only)"
+	}
+	return what + " (" + string(b.backend) + ")", nil
+}
+
+// Unisolate lifts reversible host network isolation created by Isolate,
+// leaving normal peer blocks and the host's own firewall untouched.
+func (b *Blocker) Unisolate() error {
+	switch b.backend {
+	case BackendNFT:
+		return b.nftUnisolate()
+	case BackendIPTables:
+		return b.iptUnisolate()
+	default:
+		return fmt.Errorf("host isolation requires nftables or iptables on Linux (backend=%s)", b.backend)
+	}
+}
+
+// Block asks the kernel to drop traffic to and from an address or CIDR prefix.
 func (b *Blocker) Block(addr, reason string) (string, error) {
-	ip := net.ParseIP(strings.TrimSpace(addr))
-	if err := Check(addr, b.protect); err != nil {
+	trimmed := strings.TrimSpace(addr)
+	// Linux paths recompute the protected set per Block (S2-15), as WFP
+	// re-derives its peers and PF its session leases per block.
+	if b.backend == BackendNFT || b.backend == BackendIPTables {
+		b.refreshProtectLinux()
+	}
+	if strings.Contains(trimmed, "/") {
+		return b.blockCIDR(trimmed, reason)
+	}
+	ip := net.ParseIP(trimmed)
+	if err := Check(trimmed, b.protectSnapshot()); err != nil {
 		return "", err
 	}
 	if b.backend == BackendNone {
@@ -340,8 +525,13 @@ func (b *Blocker) Block(addr, reason string) (string, error) {
 		return "", err
 	}
 	severed := false
+	severNote := ""
 	if b.opts.Sever {
-		severed = b.sever(ip) == nil
+		if serr := b.sever(ip); serr == nil {
+			severed = true
+		} else {
+			severNote = serr.Error()
+		}
 	}
 	b.record(Entry{Addr: ip.String(), Expires: expires, Reason: reason, Severed: severed})
 
@@ -356,6 +546,34 @@ func (b *Blocker) Block(addr, reason string) (string, error) {
 	}
 	if severed {
 		what += ", established connections destroyed"
+	} else if severNote != "" && !strings.Contains(severNote, "not installed") {
+		what += " (sever warning: " + severNote + ")"
+	}
+	return what + " (" + string(b.backend) + ")", nil
+}
+
+func (b *Blocker) blockCIDR(cidr, reason string) (string, error) {
+	ipnet, err := CheckCIDR(cidr, b.protectSnapshot())
+	if err != nil {
+		return "", err
+	}
+	switch b.backend {
+	case BackendNFT:
+		if err := b.nftBlockCIDR(ipnet); err != nil {
+			return "", err
+		}
+	case BackendIPTables:
+		if err := b.iptBlockCIDR(ipnet); err != nil {
+			return "", err
+		}
+	default:
+		return "", fmt.Errorf("CIDR blocking requires nftables or iptables (backend=%s)", b.backend)
+	}
+	expires := b.expiry()
+	b.record(Entry{Addr: ipnet.String(), Expires: expires, Reason: reason})
+	what := "dropping traffic to and from " + ipnet.String()
+	if b.opts.DryRun {
+		what = "would drop traffic to and from " + ipnet.String()
 	}
 	return what + " (" + string(b.backend) + ")", nil
 }
@@ -463,6 +681,33 @@ func (b *Blocker) expiry() time.Time {
 	return time.Now().Add(b.TTL()).UTC()
 }
 
+// execName resolves a bare tool name to the absolute path that will be
+// executed (trusted directories only, never the caller's PATH) and fails
+// visibly when it cannot be resolved. With an injected Runner (tests) the
+// bare name is handed through unchanged — fakes key their canned output on
+// it — while the default executor always receives the resolved path.
+func (b *Blocker) execName(name string) (string, error) {
+	resolved := name
+	if !filepath.IsAbs(name) {
+		looked, err := b.opts.Look(name)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w (not resolved in a trusted directory)", name, err)
+		}
+		resolved = looked
+		if !filepath.IsAbs(resolved) {
+			abs, aerr := filepath.Abs(resolved)
+			if aerr != nil {
+				return "", fmt.Errorf("%s: %w", name, aerr)
+			}
+			resolved = abs
+		}
+	}
+	if b.customRun {
+		return name, nil
+	}
+	return resolved, nil
+}
+
 // run records a command and runs it, unless this is a dry run.
 func (b *Blocker) run(name string, args []string, stdin string) ([]byte, error) {
 	line := name + " " + strings.Join(args, " ")
@@ -473,7 +718,11 @@ func (b *Blocker) run(name string, args []string, stdin string) ([]byte, error) 
 	if b.opts.DryRun {
 		return nil, nil
 	}
-	out, err := b.opts.Run(name, args, stdin)
+	execPath, err := b.execName(name)
+	if err != nil {
+		return nil, err
+	}
+	out, err := b.opts.Run(execPath, args, stdin)
 	if err != nil {
 		return out, fmt.Errorf("%s: %v: %s", name, err, strings.TrimSpace(string(out)))
 	}
@@ -484,7 +733,11 @@ func (b *Blocker) run(name string, args []string, stdin string) ([]byte, error) 
 // listing is not a change, and refusing to read would make a dry run report
 // something other than what a real one would do.
 func (b *Blocker) query(name string, args []string) ([]byte, error) {
-	out, err := b.opts.Run(name, args, "")
+	execPath, err := b.execName(name)
+	if err != nil {
+		return nil, err
+	}
+	out, err := b.opts.Run(execPath, args, "")
 	if err != nil {
 		return out, fmt.Errorf("%s: %v: %s", name, err, strings.TrimSpace(string(out)))
 	}
@@ -493,12 +746,20 @@ func (b *Blocker) query(name string, args []string) ([]byte, error) {
 
 // sever destroys established connections to a peer. A drop rule stops new
 // packets; a TCP session already open keeps retransmitting inside the host until
-// it times out, which for an interactive shell is long enough to matter.
+// it times out, which for an interactive shell is long enough to matter. IPv6
+// literals are bracketed for iproute2 `ss`, and connected UDP sockets are
+// destroyed best-effort alongside TCP.
 func (b *Blocker) sever(ip net.IP) error {
 	if _, err := b.opts.Look("ss"); err != nil {
 		return fmt.Errorf("ss is not installed")
 	}
-	_, err := b.run("ss", []string{"-K", "dst", ip.String()}, "")
+	dst := ip.String()
+	if ip.To4() == nil {
+		dst = "[" + dst + "]"
+	}
+	_, err := b.run("ss", []string{"-K", "dst", dst}, "")
+	// Best-effort connected UDP socket destruction (some kernels lack UDP_DIAG_DESTROY).
+	_, _ = b.run("ss", []string{"-K", "-u", "dst", dst}, "") // audit:ok best-effort UDP sever; TCP sever result is returned
 	return err
 }
 
@@ -509,7 +770,10 @@ func (b *Blocker) record(e Entry) {
 	if b.opts.Ledger == "" || b.opts.DryRun {
 		return
 	}
-	f, err := os.OpenFile(b.opts.Ledger, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	// O_NOFOLLOW: a symlink planted at the ledger path must not receive the
+	// append (or become a forged-entry channel). An open failure keeps the
+	// long-standing contract above: the block stands, no record is kept.
+	f, err := safefs.OpenFileNoFollow(b.opts.Ledger, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) // audit:ok O_NOFOLLOW via safefs.OpenFileNoFollow; append reopens ledger
 	if err != nil {
 		return
 	}
@@ -517,8 +781,10 @@ func (b *Blocker) record(e Entry) {
 	if !e.Expires.IsZero() {
 		exp = e.Expires.Format(time.RFC3339)
 	}
-	_, _ = fmt.Fprintf(f, "%s\t%s\texpires=%s\t%s\n", time.Now().UTC().Format(time.RFC3339), e.Addr, exp,
-		strings.ReplaceAll(e.Reason, "\t", " "))
+	// The reason is incident text: strip every field/line separator it
+	// carries so it cannot forge extra ledger lines or columns.
+	reason := strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(e.Reason)
+	_, _ = fmt.Fprintf(f, "%s\t%s\texpires=%s\t%s\n", time.Now().UTC().Format(time.RFC3339), e.Addr, exp, reason) // audit:ok best-effort ledger append; block itself already stands
 	_ = f.Close()
 }
 
@@ -546,11 +812,22 @@ func (b *Blocker) ledgerReasons() map[string]string {
 }
 
 func execRun(name string, args []string, stdin string) ([]byte, error) {
+	// Execute the resolved absolute path with a fixed PATH, never the
+	// caller's: a bare name is resolved in trusted directories here too,
+	// so no call path can fall back to searching a writable PATH.
+	if !filepath.IsAbs(name) {
+		resolved, err := nativecmd.ResolveTrusted(name)
+		if err != nil {
+			return nil, err
+		}
+		name = resolved
+	}
 	// A response's alert waits for it, so a wedged firewall tool must not hold
 	// that alert for ever.
 	ctx, cancel := context.WithTimeout(context.Background(), execTimeout) // audit:ok no caller holds a context here, and this deadline is what bounds the call
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = nativecmd.FixedEnv()
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}

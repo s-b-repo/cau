@@ -40,8 +40,11 @@ package collector
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -85,6 +88,13 @@ type Options struct {
 	CAFile string
 	// Insecure disables TLS verification and permits http://. Opt-in.
 	Insecure bool
+	// CertPins optionally requires a peer certificate's SPKI SHA-256 to match.
+	CertPins []string
+	// ObservePin is called when CertPins verification fails, with the offered pin.
+	ObservePin func(pin string)
+	// ClientCert and ClientKey optionally configure mTLS client authentication.
+	ClientCert string
+	ClientKey  string
 	// Timeout is per connection, write and request; zero uses DefaultTimeout.
 	Timeout time.Duration
 }
@@ -187,19 +197,90 @@ func New(opts Options) (*Client, error) {
 			}
 			c.tlsCfg.RootCAs = pool
 		}
+		if opts.ClientCert != "" || opts.ClientKey != "" {
+			cert, cerr := tls.LoadX509KeyPair(opts.ClientCert, opts.ClientKey)
+			if cerr != nil {
+				return nil, fmt.Errorf("collector: load client certificate: %w", cerr)
+			}
+			c.tlsCfg.Certificates = []tls.Certificate{cert}
+		}
+		if err := applyCollectorPins(c.tlsCfg, opts.CertPins, opts.ObservePin); err != nil {
+			return nil, err
+		}
 	}
 	if u.Scheme == "http" || u.Scheme == "https" {
 		httpTLS := c.tlsCfg.Clone()
 		httpTLS.ServerName = "" // net/http derives it per request
+		tr := &http.Transport{TLSClientConfig: httpTLS}
+		if def, ok := http.DefaultTransport.(*http.Transport); ok {
+			tr = def.Clone()
+			tr.TLSClientConfig = httpTLS
+		}
 		c.http = &http.Client{
 			Timeout:   c.timeout,
-			Transport: &http.Transport{TLSClientConfig: httpTLS},
+			Transport: tr,
 			// A redirect could carry findings to a host the operator never
 			// named; a collector endpoint does not redirect.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		}
 	}
 	return c, nil
+}
+
+func applyCollectorPins(tlsCfg *tls.Config, pins []string, observe func(string)) error {
+	var parsed [][32]byte
+	for _, raw := range pins {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		p = strings.TrimPrefix(p, "sha256/")
+		var sum []byte
+		var err error
+		if len(p) == 64 {
+			sum, err = hex.DecodeString(p)
+		} else {
+			sum, err = base64.StdEncoding.DecodeString(p)
+		}
+		if err != nil || len(sum) != sha256.Size {
+			return fmt.Errorf("collector: %q is not a valid SHA-256 public-key pin", raw)
+		}
+		parsed = append(parsed, [32]byte(sum))
+	}
+	if len(parsed) == 0 {
+		return nil
+	}
+	if tlsCfg.InsecureSkipVerify {
+		return errors.New("collector: cannot combine certificate pins with insecure TLS skip")
+	}
+	tlsCfg.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+		var first *x509.Certificate
+		for _, der := range rawCerts {
+			cert, err := x509.ParseCertificate(der)
+			if err != nil { // audit:ok unparseable cert cannot match pin
+				continue
+			}
+			if first == nil {
+				first = cert
+			}
+			sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+			for _, want := range parsed {
+				if sum == want {
+					return nil
+				}
+			}
+		}
+		if first == nil {
+			return errors.New("collector: peer presented no parseable certificate")
+		}
+		sum := sha256.Sum256(first.RawSubjectPublicKeyInfo)
+		pin := "sha256/" + base64.StdEncoding.EncodeToString(sum[:])
+		if observe != nil {
+			observe(pin)
+		}
+		return fmt.Errorf("collector: peer public key %s does not match any configured pin", pin)
+	}
+	return nil
 }
 
 // Cleartext reports whether the destination carries findings unencrypted, so

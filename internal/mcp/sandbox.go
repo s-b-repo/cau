@@ -188,6 +188,26 @@ func (s *Sandbox) ResolveRegular(path string) (real string, size int64, err erro
 	return real, info.Size(), nil
 }
 
+// Verify re-checks a previously resolved real path against the roots,
+// immediately before the caller opens it: a component swapped for an
+// out-of-root symlink after Resolve now fails here instead of being read.
+// It narrows — it does not close — the residual TOCTOU documented on
+// Sandbox: the window between this re-verification and the open remains.
+func (s *Sandbox) Verify(real string) error {
+	if s == nil || len(s.roots) == 0 {
+		return fmt.Errorf("file access is disabled: no scan root is configured")
+	}
+	resolved, err := filepath.EvalSymlinks(real)
+	if err != nil {
+		return err
+	}
+	resolved = filepath.Clean(resolved)
+	if !s.contains(resolved) {
+		return fmt.Errorf("path %q now resolves outside the allowed scan roots", real)
+	}
+	return nil
+}
+
 // ResolveDirEntry resolves path and requires it to be a directory inside a
 // root, without the file-count walk ResolveDir performs. It is for analysers
 // that read a fixed set of named entries under their own bounds (a sysfs or

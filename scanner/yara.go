@@ -116,7 +116,11 @@ type YaraMatchString struct {
 // creates its own yara.Scanner, because a YARA scanner object must not be
 // shared between concurrent scans.
 type YaraScanner struct {
-	rules *yara.Rules
+	// rules is the first compiled group, kept for Rules() compatibility;
+	// rulesList holds every group (file sources with includes, inline text
+	// without — see compileRuleSources) and scans run over all of them.
+	rules     *yara.Rules
+	rulesList []*yara.Rules
 
 	source     string
 	sources    []RuleSource
@@ -294,7 +298,7 @@ func newYaraScanner(source string, sources []RuleSource, cfg *yaraConfig) (*Yara
 		warn:      cfg.warn,
 	}
 
-	rules, sources, warnings, err := compileRuleSources(sources, nil)
+	rulesList, sources, warnings, err := compileRuleSources(sources, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -303,14 +307,19 @@ func newYaraScanner(source string, sources []RuleSource, cfg *yaraConfig) (*Yara
 		ys.warnf("YARA rule skipped: %s", w.Error())
 	}
 	ys.warnings = warnings
-	ys.rules = rules
+	ys.rulesList = rulesList
+	if len(rulesList) > 0 {
+		ys.rules = rulesList[0]
+	}
 	ys.sources = sources
 	for _, s := range sources {
 		if s.Path != "" {
 			ys.files = append(ys.files, s.Path)
 		}
 	}
-	ys.ruleCount = len(rules.GetRules())
+	for _, rs := range rulesList {
+		ys.ruleCount += len(rs.GetRules())
+	}
 	return ys, nil
 }
 
@@ -332,10 +341,22 @@ func normalizeTimeout(d time.Duration, set bool) (time.Duration, error) {
 	}
 }
 
-// Rules exposes the compiled ruleset. Callers that want to drive libyara
-// directly (custom callbacks, variables, process scanning) can use it; it must
-// not be used after Close.
+// Rules exposes the first compiled ruleset group (file sources when
+// present, else inline). Callers that want to drive libyara directly
+// (custom callbacks, variables, process scanning) can use it; it must not
+// be used after Close. Note a mixed file+inline scanner scans with every
+// group (see compileRuleSources); Rules() alone is only the first group.
 func (ys *YaraScanner) Rules() *yara.Rules { return ys.rules }
+
+// RuleSets exposes every compiled ruleset group (file sources and inline
+// sources compile separately so includes keep working for files; see
+// compileRuleSources). Scanning already unions all groups; this accessor
+// is for callers driving libyara directly and needing the full set.
+// The returned slice is a copy; the *yara.Rules values must not be used
+// after Close.
+func (ys *YaraScanner) RuleSets() []*yara.Rules {
+	return append([]*yara.Rules(nil), ys.rulesList...)
+}
 
 // Warnings returns the diagnostics collected while loading the ruleset: rule
 // sources that were skipped plus YARA's non-fatal compiler warnings.
@@ -369,10 +390,14 @@ func (ys *YaraScanner) Close() error {
 	if ys.closed.Swap(true) {
 		return nil
 	}
-	if ys.rules != nil {
-		ys.rules.Destroy()
-		ys.rules = nil
+	for i, rs := range ys.rulesList {
+		if rs != nil {
+			rs.Destroy()
+			ys.rulesList[i] = nil
+		}
 	}
+	ys.rulesList = nil
+	ys.rules = nil
 	return nil
 }
 
@@ -456,16 +481,17 @@ func (ys *YaraScanner) ScanMemYaraStrict(data []byte) ([]YaraMatch, error) {
 }
 
 func (ys *YaraScanner) usable() error {
-	if ys.rules == nil || ys.closed.Load() {
+	if len(ys.rulesList) == 0 || ys.closed.Load() {
 		return fmt.Errorf("yara scanner is closed")
 	}
 	return nil
 }
 
-// newScanScanner creates a per-scan YARA scanner. A YR_SCANNER must not be
-// used by two scans at once, so one is created per call.
-func (ys *YaraScanner) newScanScanner(cb yara.ScanCallback) (*yara.Scanner, error) {
-	sc, err := yara.NewScanner(ys.rules)
+// newScanScanner creates a per-scan YARA scanner for one compiled group. A
+// YR_SCANNER must not be used by two scans at once, so one is created per
+// call and group.
+func (ys *YaraScanner) newScanScanner(rs *yara.Rules, cb yara.ScanCallback) (*yara.Scanner, error) {
+	sc, err := yara.NewScanner(rs)
 	if err != nil {
 		return nil, fmt.Errorf("could not create YARA scanner: %w", err)
 	}
@@ -473,6 +499,32 @@ func (ys *YaraScanner) newScanScanner(cb yara.ScanCallback) (*yara.Scanner, erro
 	sc.SetFlags(ys.flags)
 	sc.SetCallback(cb)
 	return sc, nil
+}
+
+// dedupeMatches drops exact duplicate matches (same rule in two groups
+// reported the identical string offsets), keeping scan order stable.
+func dedupeMatches(matches []YaraMatch) []YaraMatch {
+	if len(matches) < 2 {
+		return matches
+	}
+	seen := make(map[string]bool, len(matches))
+	out := matches[:0]
+	for _, m := range matches {
+		var key strings.Builder
+		key.WriteString(m.RuleName)
+		key.WriteByte(0)
+		key.WriteString(m.Namespace)
+		for _, s := range m.Strings {
+			fmt.Fprintf(&key, "|%s@%d+%d", s.Name, s.Base, s.Offset)
+		}
+		k := key.String()
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, m)
+	}
+	return out
 }
 
 // scanMem scans a buffer.
@@ -484,19 +536,28 @@ func (ys *YaraScanner) newScanScanner(cb yara.ScanCallback) (*yara.Scanner, erro
 // offset, but Base+Offset is computed anyway so multi-block scans (YARA's
 // block iterators, e.g. process or split-file scanning) stay correct.
 func (ys *YaraScanner) scanMem(data []byte, origin string) ([]YaraMatch, error) {
-	var collected yara.MatchRules
-
-	sc, err := ys.newScanScanner(&collected)
-	if err != nil {
-		return nil, err
+	var matches []YaraMatch
+	var firstErr error
+	for _, rs := range ys.rulesList {
+		var collected yara.MatchRules
+		sc, err := ys.newScanScanner(rs, &collected)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		scanErr := sc.ScanMem(data)
+		sc.Destroy()
+		// Matches reported before the failure are kept on purpose.
+		matches = append(matches, convertMatches(collected, data)...)
+		if scanErr != nil && firstErr == nil {
+			firstErr = scanErr
+		}
 	}
-	defer sc.Destroy()
-
-	scanErr := sc.ScanMem(data)
-	// Matches reported before the failure are kept on purpose.
-	matches := convertMatches(collected, data)
-	if scanErr != nil {
-		return matches, fmt.Errorf("yara scan of %s: %w", origin, describeScanError(scanErr, ys.timeout))
+	matches = dedupeMatches(matches)
+	if firstErr != nil {
+		return matches, fmt.Errorf("yara scan of %s: %w", origin, describeScanError(firstErr, ys.timeout))
 	}
 	return matches, nil
 }
@@ -517,18 +578,27 @@ func (ys *YaraScanner) scanDescriptor(f *os.File, path string) ([]YaraMatch, err
 	if err := ys.usable(); err != nil {
 		return nil, err
 	}
-	var collected yara.MatchRules
-
-	sc, err := ys.newScanScanner(&collected)
-	if err != nil {
-		return nil, err
+	var matches []YaraMatch
+	var firstErr error
+	for _, rs := range ys.rulesList {
+		var collected yara.MatchRules
+		sc, err := ys.newScanScanner(rs, &collected)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		scanErr := sc.ScanFileDescriptor(f.Fd())
+		sc.Destroy()
+		matches = append(matches, convertMatches(collected, nil)...)
+		if scanErr != nil && firstErr == nil {
+			firstErr = scanErr
+		}
 	}
-	defer sc.Destroy()
-
-	scanErr := sc.ScanFileDescriptor(f.Fd())
-	matches := convertMatches(collected, nil)
-	if scanErr != nil {
-		return matches, fmt.Errorf("yara scan of %s: %w", path, describeScanError(scanErr, ys.timeout))
+	matches = dedupeMatches(matches)
+	if firstErr != nil {
+		return matches, fmt.Errorf("yara scan of %s: %w", path, describeScanError(firstErr, ys.timeout))
 	}
 	return matches, nil
 }
@@ -648,38 +718,40 @@ func (r RuleInfo) MetaTechnique() []string {
 
 // RuleInfos enumerates the compiled rules in namespace, then name order.
 func (ys *YaraScanner) RuleInfos() []RuleInfo {
-	if ys == nil || ys.rules == nil {
+	if ys == nil || len(ys.rulesList) == 0 {
 		return nil
 	}
 	var out []RuleInfo
-	for _, r := range ys.rules.GetRules() {
-		info := RuleInfo{
-			Name:      r.Identifier(),
-			Namespace: r.Namespace(),
-			Tags:      r.Tags(),
-			Meta:      map[string]string{},
-			Private:   r.IsPrivate(),
-			Global:    r.IsGlobal(),
-			Strings:   len(r.Strings()),
-		}
-		for _, m := range r.Metas() {
-			var v string
-			switch x := m.Value.(type) {
-			case string:
-				v = x
-			case int:
-				v = strconv.Itoa(x)
-			case bool:
-				v = strconv.FormatBool(x)
-			default:
-				v = fmt.Sprint(x)
+	for _, rs := range ys.rulesList {
+		for _, r := range rs.GetRules() {
+			info := RuleInfo{
+				Name:      r.Identifier(),
+				Namespace: r.Namespace(),
+				Tags:      r.Tags(),
+				Meta:      map[string]string{},
+				Private:   r.IsPrivate(),
+				Global:    r.IsGlobal(),
+				Strings:   len(r.Strings()),
 			}
-			if _, dup := info.Meta[m.Identifier]; !dup {
-				info.MetaOrder = append(info.MetaOrder, m.Identifier)
+			for _, m := range r.Metas() {
+				var v string
+				switch x := m.Value.(type) {
+				case string:
+					v = x
+				case int:
+					v = strconv.Itoa(x)
+				case bool:
+					v = strconv.FormatBool(x)
+				default:
+					v = fmt.Sprint(x)
+				}
+				if _, dup := info.Meta[m.Identifier]; !dup {
+					info.MetaOrder = append(info.MetaOrder, m.Identifier)
+				}
+				info.Meta[m.Identifier] = v
 			}
-			info.Meta[m.Identifier] = v
+			out = append(out, info)
 		}
-		out = append(out, info)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Namespace != out[j].Namespace {

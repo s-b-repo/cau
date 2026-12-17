@@ -3,7 +3,9 @@ package peeler
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base32"
 	"encoding/base64"
+	"encoding/hex"
 	"sort"
 	"strings"
 )
@@ -44,7 +46,7 @@ func (l Leaf) Encoded() bool {
 // substitution rather than packaging.
 func isEncoding(step string) bool {
 	switch step {
-	case "", "gzip", "zlib", "bzip2", "zip", "flate", "carve":
+	case "", "gzip", "zlib", "bzip2", "xz", "zstd", "zip", "flate", "carve":
 		return false
 	}
 	return true
@@ -96,23 +98,28 @@ func (st *peel) keepLeaf(blob []byte, hash [32]byte, path []string, depth int, t
 	}
 }
 
-// keepCarrierRuns decodes the base64 runs a text carrier hides and keeps each
-// plausible decode as a leaf, at the root only. Bounded the way the rest of
-// the walk is: the longest few runs, the run's own budget, and the same
-// plausibility gate the base layers use — a run that decodes to a known format
-// or to clean text is content, and anything else is a PGP armor block in a
-// README.
+// keepCarrierRuns decodes base64 (contiguous or line-wrapped), hex, and base32
+// runs hidden inside a carrier (even behind binary filler past the first 4 KiB)
+// and keeps each plausible decode as a leaf at the root. Bounded by
+// maxCarveRuns, per-leaf budget, and the plausibility gate so ordinary binaries
+// and README armor blocks stay fast and quiet.
 func (st *peel) keepCarrierRuns(path []string, blob []byte) {
-	if st.p.leafBytes <= 0 || len(blob) < minCarveRun || printableFraction(window(blob)) < 0.85 {
+	if st.p.leafBytes <= 0 || len(blob) < minCarveRun {
 		return
 	}
-	runs := base64Runs(blob)
-	if len(runs) == 0 {
-		return
+	// Bound scanning on huge blobs to the first 4 MiB so carrier carving stays
+	// linear and predictable even on large multi-megabyte binaries.
+	const maxCarrierScan = 4 << 20
+	scan := blob
+	if len(scan) > maxCarrierScan {
+		scan = scan[:maxCarrierScan]
 	}
-	carved := append(append([]string(nil), path...), "carve>base64")
 	budget := min(st.budget.remainingOutput(), int64(st.p.leafBytes)*maxLeaves)
-	for i, run := range runs {
+
+	// 1) Base64 runs (contiguous and line-wrapped >= 32 chars/line).
+	b64Runs := base64CarrierRuns(scan)
+	carvedB64 := append(append([]string(nil), path...), "carve>base64")
+	for i, run := range b64Runs {
 		if i >= maxCarveRuns || st.halted() || budget <= 0 {
 			break
 		}
@@ -121,8 +128,155 @@ func (st *peel) keepCarrierRuns(path []string, blob []byte) {
 			continue
 		}
 		budget -= int64(len(data))
-		st.keepLeaf(data, hashOf(data), carved, 1, "")
+		st.keepLeaf(data, hashOf(data), carvedB64, 1, "")
 	}
+
+	// 2) Hex runs (>= 96 hex digits, even length).
+	if budget > 0 && !st.halted() {
+		carvedHex := append(append([]string(nil), path...), "carve>hex")
+		for i, run := range hexCarrierRuns(scan) {
+			if i >= maxCarveRuns/2 || st.halted() || budget <= 0 {
+				break
+			}
+			if int64(len(run)/2) > budget {
+				continue
+			}
+			data := make([]byte, hex.DecodedLen(len(run))) // audit:ok len(run)/2 <= budget checked above
+			if n, err := hex.Decode(data, run); err == nil && n >= minLayerLen/2 && plausible(data[:n]) {
+				budget -= int64(n)
+				st.keepLeaf(data[:n], hashOf(data[:n]), carvedHex, 1, "")
+			}
+		}
+	}
+
+	// 3) Base32 runs (>= 96 base32 chars).
+	if budget > 0 && !st.halted() {
+		carvedB32 := append(append([]string(nil), path...), "carve>base32")
+		for i, run := range base32CarrierRuns(scan) {
+			if i >= maxCarveRuns/4 || st.halted() || budget <= 0 {
+				break
+			}
+			maxOut := base32.StdEncoding.DecodedLen(len(run))
+			if int64(maxOut) > budget {
+				continue
+			}
+			dst := make([]byte, maxOut)
+			for _, enc := range []*base32.Encoding{base32.StdEncoding, base32.StdEncoding.WithPadding(base32.NoPadding)} {
+				if n, err := enc.Decode(dst, run); err == nil && n >= minLayerLen/2 && plausible(dst[:n]) {
+					budget -= int64(n)
+					st.keepLeaf(dst[:n], hashOf(dst[:n]), carvedB32, 1, "")
+					break
+				}
+			}
+		}
+	}
+}
+
+// base64CarrierRuns collects both contiguous base64 runs and multi-line wrapped
+// base64 blocks (e.g. 64/76-char MIME lines separated by \r or \n).
+func base64CarrierRuns(b []byte) [][]byte {
+	runs := base64Runs(b)
+	// Also scan for wrapped base64 blocks (multiple consecutive lines of >= 32
+	// base64 chars separated only by \r/\n).
+	if bytes.IndexByte(b, '\n') >= 0 {
+		var cur []byte
+		lineLen := 0
+		lines := 0
+		flush := func() {
+			if lines >= 2 && len(cur) >= minCarveRun && len(cur) < len(b) {
+				cp := make([]byte, len(cur))
+				copy(cp, cur)
+				runs = append(runs, cp)
+			}
+			cur = cur[:0]
+			lineLen = 0
+			lines = 0
+		}
+		for i := 0; i < len(b); i++ {
+			c := b[i]
+			switch {
+			case base64Byte(c) || c == '=':
+				cur = append(cur, c)
+				lineLen++
+			case c == '\r':
+				continue
+			case c == '\n':
+				if lineLen >= 32 {
+					lines++
+					lineLen = 0
+				} else {
+					flush()
+				}
+			default:
+				flush()
+			}
+		}
+		if lineLen >= 8 && lines >= 1 {
+			lines++
+		}
+		flush()
+		sort.SliceStable(runs, func(i, j int) bool { return len(runs[i]) > len(runs[j]) })
+	}
+	return runs
+}
+
+func isHexByte(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func hexCarrierRuns(b []byte) [][]byte {
+	const minHexCarrier = 96
+	var runs [][]byte
+	for i := 0; i < len(b); {
+		if !isHexByte(b[i]) {
+			i++
+			continue
+		}
+		start := i
+		for i < len(b) && isHexByte(b[i]) {
+			i++
+		}
+		n := i - start
+		if n == len(b) {
+			return nil
+		}
+		if n >= minHexCarrier && n%2 == 0 {
+			runs = append(runs, b[start:i])
+		}
+	}
+	sort.SliceStable(runs, func(i, j int) bool { return len(runs[i]) > len(runs[j]) })
+	return runs
+}
+
+func isBase32Byte(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= '2' && c <= '7')
+}
+
+func base32CarrierRuns(b []byte) [][]byte {
+	const minB32Carrier = 96
+	var runs [][]byte
+	for i := 0; i < len(b); {
+		if !isBase32Byte(b[i]) {
+			i++
+			continue
+		}
+		start := i
+		for i < len(b) && isBase32Byte(b[i]) {
+			i++
+		}
+		for pad := 0; pad < 6 && i < len(b) && b[i] == '='; pad++ {
+			i++
+		}
+		n := i - start
+		if n == len(b) {
+			return nil
+		}
+		if n >= minB32Carrier {
+			runs = append(runs, b[start:i])
+		}
+	}
+	sort.SliceStable(runs, func(i, j int) bool { return len(runs[i]) > len(runs[j]) })
+	return runs
 }
 
 // decodeCarrierRun decodes one base64 run (standard or URL-safe, padded or raw)

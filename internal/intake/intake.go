@@ -34,6 +34,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/s-b-repo/cau/internal/safehttp"
 	"github.com/s-b-repo/cau/scanner"
 )
 
@@ -45,12 +46,25 @@ const maxFetchBytes = 256 << 20
 // command — the engine never fetches on its own — and the response is bounded
 // by maxFetchBytes. The caller passes the bytes to Parse.
 func Fetch(ctx context.Context, url string) ([]byte, error) {
+	return FetchWithOptions(ctx, url, safehttp.Options{})
+}
+
+// FetchWithOptions is Fetch with an explicit safehttp policy: operator-facing
+// commands pass AllowPrivate only behind their own allow-private flag. The
+// redirect guard (bounded chain, no https downgrade, no non-public literal
+// hosts) applies either way. An unsigned plain-http feed stays fetchable —
+// it is a feature — but callers that log should warn; see cmd_feed.
+func FetchWithOptions(ctx context.Context, url string, opts safehttp.Options) ([]byte, error) {
+	if err := safehttp.ValidateRawURL(url, opts.AllowPrivate); err != nil {
+		return nil, fmt.Errorf("intake: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("intake: build request: %w", err)
 	}
 	req.Header.Set("User-Agent", "cau-intake")
-	client := &http.Client{Timeout: 60 * time.Second}
+	opts.Timeout = 60 * time.Second
+	client := safehttp.Client(opts)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("intake: fetch %s: %w", url, err)

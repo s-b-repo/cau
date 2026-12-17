@@ -1,5 +1,66 @@
 # Audit findings
 
+## Superseding note — 2026-12-17 (v0.8.0 Linux EDR/NDR/SDR/XDR & F1–F12 closure)
+
+All Linux EDR, NDR, SDR, and XDR readiness gaps and red-team evasion findings
+**F1–F12** are closed in **v0.8.0** (verified by `redteam_regression_test.go`,
+`make lint regex-audit lint-rules coverage-gate eval check-cross`, and full
+race/non-race unit suites). See `CHANGELOG.md` `[0.8.0]` for the full list of
+closed gaps.
+
+## Superseding note — 2026-12-13 (S1/S2/S3/S4 four-subagent audit)
+
+Findings **S1–S4** from the 2026-12-13 four-subagent audit are **fixed in this
+change set** (status per area; the historical findings below are unchanged):
+
+- **S1 — scanner:** `linuxpkg` xz/zstd decoding is wired (in-tree LZMA, vendored
+  zstd) with truncation honesty (caps + warnings, never silent empty-inspect);
+  XOR-peeler and detector-count documentation corrected to match the engine.
+- **S2 — MCP/console protocol:** MCP authentication hardened; console audit race,
+  config/TLS wiring, must-change-password, licence anchoring and agent signature
+  v2 fixed (see `cau-console/CHANGELOG.md` [Unreleased]).
+- **S3 — defend/response:** boot-scan containment, netblock absolute-path
+  handling, redirect guards and fail-closed updater behaviour.
+- **S4 — supply chain & docs:** CI actions/containers/Go toolchain pinned
+  (SHA/digest/1.24.1), Debian orig tarball generated-and-verified instead of
+  curl-fetched, RPM packaging job added, `sign-release.sh` signs with a trusted
+  (built-from-source) engine, Makefile/env hardening, redteam/audit script
+  portability and fail-closed checksum checks. See `CHANGELOG.md` [Unreleased].
+
+### `.cau-board` key rotation runbook (integrator-executed)
+
+The PQ-ICMP dashboard/ACL keys under `.cau-board` (machine-local state, never
+committed) are rotated by the integrator personally — no fixer or CI job touches
+them. Verified against `docs/GUIDE.md` §6.2 and the `cau pq-icmp` flags in
+`cmd_pqicmp.go` (`keygen --out`, `acl init --file --quorum`, `acl add-user
+--file --user --role --agents --cidrs`, `acl revoke --file --user`,
+`dashboard --key --acl`). **Back up first:** `keygen` and `acl init` overwrite
+their outputs silently (`os.WriteFile` truncates), so rotate into *new* paths
+and cut over deliberately:
+
+1. Back up the live `dashboard.key`/`dashboard.pub`/`acl.json` (0600) offline.
+2. Stop the dashboard service.
+3. Generate the new keypair to a fresh prefix:
+   `cau pq-icmp keygen --out <board>/dashboard-v2/dashboard`
+   (writes `.key` 0600 / `.pub` 0644 — the `.pub` stays distinct from the key).
+4. Initialise the new ACL at a fresh path (never over the live file until the
+   cut-over step): `cau pq-icmp acl init --file <board>/acl-v2.json --quorum 2`.
+5. Re-enroll every operator with `acl add-user` (same `--user/--role/--agents/
+   --cidrs` as before). This mints **new** TOTP seeds: each user must re-enroll
+   Layer 1 and Layer 2 on two separate authenticator devices from the new
+   `otpauth://` URIs, verify codes, then shred the enrollment output — old
+   authenticator entries stop working at cut-over. Revoke leavers with
+   `acl revoke --file <board>/acl-v2.json --user <name>`.
+6. Distribute only the new `dashboard.pub` **and its SHA-256 fingerprint** to
+   each agent out-of-band; re-onboard agents with
+   `deploy-agent.sh --pubkey ./dashboard.pub --pubkey-sha256 <64-hex>` (never
+   `--pubkey` alone), then restart agents so they pin the new key.
+7. Point the dashboard unit at the new `--key`/`--acl` paths, start it, and
+   run one `pq-icmp send`/`fetch` round-trip with a test operator code before
+   deleting the backups (retain the old key/ACL offline until cut-over is
+   proven; only then shred them).
+
+
 The findings below began as the original static audit snapshot, ordered by
 severity. **Status: re-verified against the tree on 2026-12-01.** Every finding
 now carries its state and, where it is closed, where the fix lives — so this

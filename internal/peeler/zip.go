@@ -328,7 +328,7 @@ func headRank(peek []byte, hidden bool) (rank int, text bool) {
 	}
 	switch {
 	case gzipLayer{}.Detect(peek), bzip2Layer{}.Detect(peek), zlibLayer{}.Detect(peek),
-		zipMagic(peek), xzMagic(peek), utf16Layer{}.Detect(peek):
+		zipMagic(peek), xzMagic(peek), zstdMagic(peek), utf16Layer{}.Detect(peek):
 		return rankMagic, false
 	case hidden && executableMagic(peek):
 		return rankMagic, false

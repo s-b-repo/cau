@@ -32,6 +32,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/s-b-repo/cau/internal/safefs"
@@ -71,15 +72,23 @@ type Options struct {
 	// presented when none of CertPins matched, so the operator is told the one
 	// string they need rather than left to derive it.
 	ObservePin func(pin string)
+	// ClientCert and ClientKey optionally configure mTLS client authentication.
+	ClientCert string
+	ClientKey  string
 }
 
-// Client holds the resolved HTTP transport and a parsed base URL.
+// Client holds the resolved HTTP transport, base URL, and cached JWT.
 type Client struct {
-	base *url.URL
-	http *http.Client
-	user string
-	pass string
+	base     *url.URL
+	http     *http.Client
+	user     string
+	pass     string
+	tokMu    sync.Mutex
+	token    string
+	tokenExp time.Time
 }
+
+const wazuhTokenTTL = 12 * time.Minute
 
 // New builds a Client, validating the options enough that a typo at the CLI
 // surfaces as an error rather than a silent no-op. The password is kept in
@@ -130,15 +139,35 @@ func New(opts Options) (*Client, error) {
 	if err := applyPins(tlsCfg, opts.CertPins, opts.ObservePin); err != nil {
 		return nil, err
 	}
+	if opts.ClientCert != "" || opts.ClientKey != "" {
+		cert, cerr := tls.LoadX509KeyPair(opts.ClientCert, opts.ClientKey)
+		if cerr != nil {
+			return nil, fmt.Errorf("wazuh: load client certificate: %w", cerr)
+		}
+		tlsCfg.Certificates = []tls.Certificate{cert}
+	}
 	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
+	}
+	tr := &http.Transport{TLSClientConfig: tlsCfg}
+	if def, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr = def.Clone()
+		tr.TLSClientConfig = tlsCfg
 	}
 	return &Client{
 		base: base,
 		http: &http.Client{
 			Timeout:   timeout,
-			Transport: &http.Transport{TLSClientConfig: tlsCfg},
+			Transport: tr,
+			// No redirects at all: stricter than the shared safehttp policy,
+			// and it makes an https->http downgrade (or a redirect onto a
+			// non-public host) impossible by construction. A 3xx surfaces as
+			// the unexpected status it is. The base URL itself is the
+			// operator's pinned SIEM address, private ranges included.
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
 		user: opts.User,
 		pass: opts.Password,
@@ -164,7 +193,7 @@ func (c *Client) Send(ctx context.Context, findings []map[string]any) Result {
 	if len(findings) == 0 {
 		return r
 	}
-	token, err := c.authenticate(ctx)
+	token, err := c.cachedToken(ctx, false)
 	if err != nil {
 		r.Err = err
 		return r
@@ -174,13 +203,42 @@ func (c *Client) Send(ctx context.Context, findings []map[string]any) Result {
 		if end > len(findings) {
 			end = len(findings)
 		}
-		if err := c.postBatch(ctx, token, findings[start:end]); err != nil {
+		err := c.postBatch(ctx, token, findings[start:end])
+		if err != nil && errors.Is(err, errUnauthorized) {
+			// Token expired or rotated on the manager; re-authenticate once and retry.
+			if fresh, aerr := c.cachedToken(ctx, true); aerr == nil {
+				token = fresh
+				err = c.postBatch(ctx, token, findings[start:end])
+			}
+		}
+		if err != nil {
 			r.Err = err
 			return r
 		}
 		r.Delivered += end - start
 	}
 	return r
+}
+
+var errUnauthorized = errors.New("wazuh: unauthorized")
+
+func (c *Client) cachedToken(ctx context.Context, forceRefresh bool) (string, error) {
+	c.tokMu.Lock()
+	if !forceRefresh && c.token != "" && time.Now().Before(c.tokenExp) {
+		tok := c.token
+		c.tokMu.Unlock()
+		return tok, nil
+	}
+	c.tokMu.Unlock()
+	tok, err := c.authenticate(ctx)
+	if err != nil {
+		return "", err
+	}
+	c.tokMu.Lock()
+	c.token = tok
+	c.tokenExp = time.Now().Add(wazuhTokenTTL)
+	c.tokMu.Unlock()
+	return tok, nil
 }
 
 // authenticate exchanges user/pass for a short-lived JWT.
@@ -249,6 +307,9 @@ func (c *Client) postBatch(ctx context.Context, token string, findings []map[str
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	if resp.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("%w: %s (%s)", errUnauthorized, resp.Status, trimSnippet(body))
+	}
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("wazuh: send events: %s (%s)", resp.Status, trimSnippet(body))
 	}

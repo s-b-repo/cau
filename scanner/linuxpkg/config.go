@@ -76,6 +76,45 @@ var aptSourceVectors = []vector{
 	},
 }
 
+// repoConfigVectors flag weakened package-manager repository configurations
+// across DNF/YUM (.repo), Pacman (pacman.conf), and Alpine APK (repositories).
+var repoConfigVectors = []vector{
+	{
+		class: "linuxpkg.repo.gpgcheck-disabled", score: 6, technique: techSupplyChain,
+		detail: "a DNF/YUM repository config disables GPG signature verification (gpgcheck=0 / repo_gpgcheck=0)",
+		re:     regexp.MustCompile(`(?im)^\s*(?:repo_)?gpgcheck\s*=\s*(?:0|false|no)\b`),
+	},
+	{
+		class: "linuxpkg.repo.pacman-siglevel-disabled", score: 6, technique: techSupplyChain,
+		detail: "a pacman configuration disables package signature verification (SigLevel = Never / TrustAll)",
+		re:     regexp.MustCompile(`(?im)^\s*SigLevel\s*=\s*.*\b(?:Never|TrustAll)\b`),
+	},
+	{
+		class: "linuxpkg.repo.ip-literal-repo", score: 5, technique: techSupplyChain,
+		detail: "a package repository points at a bare IP-literal host rather than a named repository",
+		re:     regexp.MustCompile(`(?im)^\s*(?:baseurl|mirrorlist|Server)\s*=\s*https?://(?:\d{1,3}\.){3}\d{1,3}\b`),
+	},
+	{
+		class: "linuxpkg.repo.insecure-http", score: 2, technique: techSupplyChain,
+		detail: "a package repository fetches packages over plain http:// (no transport integrity)",
+		re:     regexp.MustCompile(`(?im)^\s*(?:baseurl|Server)\s*=\s*http://`),
+	},
+}
+
+func isRepoConfig(head []byte) bool {
+	if !looksLikeText(head) {
+		return false
+	}
+	if (bytes.Contains(head, []byte("baseurl=")) || bytes.Contains(head, []byte("baseurl =")) || bytes.Contains(head, []byte("mirrorlist="))) &&
+		(bytes.Contains(head, []byte("gpgcheck")) || bytes.Contains(head, []byte("enabled=")) || bytes.Contains(head, []byte("enabled ="))) {
+		return true
+	}
+	if bytes.Contains(head, []byte("SigLevel")) && (bytes.Contains(head, []byte("Server")) || bytes.Contains(head, []byte("[options]"))) {
+		return true
+	}
+	return false
+}
+
 func isAptSources(data []byte) bool {
 	head := data[:min(len(data), maxManifestBytes)]
 	if hasDebLine(head) {
@@ -194,6 +233,7 @@ const (
 	configNone configKind = iota
 	configUnit
 	configAptSources
+	configRepoConfig
 	configShellRC
 )
 
@@ -206,6 +246,9 @@ func classifyExecConfig(data []byte) configKind {
 	}
 	if isAptSources(head) {
 		return configAptSources
+	}
+	if isRepoConfig(head) {
+		return configRepoConfig
 	}
 	// A shebang means the file is a script, which FormatScript already claims.
 	if !bytes.HasPrefix(data, []byte("#!")) && hasShellRCMark(head) {
@@ -240,6 +283,20 @@ func parseConfig(data []byte) *container {
 			}
 		}
 		c.scriptNames = append(c.scriptNames, "apt-sources")
+		return c
+
+	case configRepoConfig:
+		seen := make(map[string]bool)
+		for _, v := range repoConfigVectors {
+			if loc := v.re.FindStringIndex(text); loc != nil && !seen[v.class] {
+				seen[v.class] = true
+				c.findings = append(c.findings, Finding{
+					Class: v.class, Score: v.score, Technique: v.technique, Detail: v.detail,
+					Evidence: strings.Clone(excerpt(text, loc[0], loc[1])),
+				})
+			}
+		}
+		c.scriptNames = append(c.scriptNames, "repo-config")
 		return c
 
 	case configUnit:

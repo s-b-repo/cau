@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/s-b-repo/cau/internal/safefs"
+	"github.com/s-b-repo/cau/internal/safehttp"
 )
 
 // A TAXII 2.1 client for one thing: polling a collection for STIX objects.
@@ -75,6 +76,9 @@ type TAXIIOptions struct {
 	// credentials and the feed itself would travel unprotected, and a feed
 	// tampered with in transit is a detection-content supply-chain problem.
 	AllowHTTP bool
+	// AllowPrivateURL permits polling loopback / RFC1918 / link-local TAXII
+	// servers (private MISP/OpenCTI instances). Off by default to prevent SSRF.
+	AllowPrivateURL bool
 	// Client overrides the HTTP client (tests, a custom trust store).
 	Client *http.Client
 }
@@ -169,7 +173,10 @@ func FetchTAXII(ctx context.Context, opts TAXIIOptions) (TAXIIResult, error) {
 	}
 	client := opts.Client
 	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
+		client = safehttp.Client(safehttp.Options{
+			Timeout:      60 * time.Second,
+			AllowPrivate: opts.AllowPrivateURL,
+		})
 	}
 	// A redirect off the named host would send the credential, and take the
 	// detection content, from somewhere the operator never approved.

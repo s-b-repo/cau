@@ -403,7 +403,9 @@ func TestZipThatIsNotOne(t *testing.T) {
 	}
 }
 
-// xz is recognised and cannot be decoded here. The result says so.
+// A corrupt xz stream is recognised and reported opaque: valid xz now
+// peels (internal/lzma, see s1_test.go), but this fixture's bytes do not
+// decode, and the result says so instead of looking explored.
 func TestXZIsReportedOpaque(t *testing.T) {
 	xz := append([]byte{0xfd, '7', 'z', 'X', 'Z', 0, 0, 4}, bytes.Repeat([]byte{0x5a, 0xa5, 0x13}, 40)...)
 	r := peelDefault(compose(xz, "base64"))

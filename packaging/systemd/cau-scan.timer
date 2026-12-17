@@ -1,6 +1,7 @@
-# Schedules cau-scan.service. Daily at 02:00 with a randomized delay, and a
-# catch-up run if the machine was off at the scheduled time. Edit OnCalendar to
-# taste (e.g. "hourly", "*-*-* 00/6:00:00" for every six hours).
+# Schedules cau-scan.service every six hours with a randomized delay, and a
+# catch-up run if the machine was off at the scheduled time. Reduces dwell time
+# for paths outside real-time watch roots (such as /home). Edit OnCalendar to
+# taste (e.g. "daily", "hourly").
 #
 # Install: see cau-scan.service. Enable with:
 #   systemctl enable --now cau-scan.timer
@@ -10,8 +11,8 @@ Description=Schedule for CAU EDR scheduled scan
 Documentation=https://github.com/s-b-repo/cau
 
 [Timer]
-OnCalendar=*-*-* 02:00:00
-RandomizedDelaySec=30m
+OnCalendar=*-*-* 00/6:00:00
+RandomizedDelaySec=15m
 Persistent=true
 Unit=cau-scan.service
 

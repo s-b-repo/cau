@@ -291,16 +291,28 @@ scan:
 			}
 		case data[i] == '(':
 			// Literal string: balanced parens, '\' escapes the next byte.
-			i = skipLiteralString(data, i)
+			next, resynced := skipLiteralString(data, i)
+			if resynced {
+				d.warn("unterminated literal string resynchronised at the next object boundary")
+			}
+			i = next
 		case data[i] == '<' && i+1 < len(data) && data[i+1] == '<':
 			// Dictionary opening: the names inside are real objects.
 			i += 2
 		case data[i] == '<':
 			// Hex string.
-			i = skipHexString(data, i)
+			next, resynced := skipHexString(data, i)
+			if resynced {
+				d.warn("unterminated hex string resynchronised at the next object boundary")
+			}
+			i = next
 		case atStreamKeyword(data, i):
 			// Raw stream data: everything up to "endstream" is payload.
-			i = skipStreamBody(data, i)
+			next, resynced := skipStreamBody(data, i)
+			if resynced {
+				d.warn("unterminated stream resynchronised at the next object boundary")
+			}
+			i = next
 		case data[i] == '/':
 			name, usedHex, next := decodeName(data, i)
 			i = next
@@ -344,10 +356,13 @@ func atStreamKeyword(data []byte, i int) bool {
 }
 
 // skipLiteralString returns the index just past the literal string starting at
-// data[i] == '('. Parens nest and a backslash escapes the next byte; an
-// unterminated string swallows the rest of the buffer.
-func skipLiteralString(data []byte, i int) int {
+// data[i] == '('. Parens nest and a backslash escapes the next byte. An
+// unterminated string resynchronises at the next object boundary (see
+// findResync) instead of swallowing the rest of the buffer, so a following
+// object's /Name tokens are not silently lost; resynced reports that.
+func skipLiteralString(data []byte, start int) (int, bool) {
 	depth := 0
+	i := start
 	for i < len(data) {
 		switch data[i] {
 		case '\\':
@@ -358,29 +373,40 @@ func skipLiteralString(data []byte, i int) int {
 		case ')':
 			depth--
 			if depth == 0 {
-				return i + 1
+				return i + 1, false
 			}
 		}
 		i++
 	}
-	return len(data)
+	at := findResync(data, start+1)
+	return at, at < len(data)
 }
 
 // skipHexString returns the index just past the hex string starting at
-// data[i] == '<'. An unterminated string swallows the rest of the buffer.
-func skipHexString(data []byte, i int) int {
-	for i < len(data) {
-		if data[i] == '>' {
-			return i + 1
+// data[i] == '<', with the same bounded resync as skipLiteralString when the
+// string is unterminated. A well-formed hex string holds only hex digits
+// and whitespace until '>'; any other byte means the terminator is missing
+// (searching on for a '>' would swallow the next object's dict closers and
+// its /Name tokens with them), so resync at the next object boundary.
+func skipHexString(data []byte, start int) (int, bool) {
+	for i := start + 1; i < len(data); i++ {
+		switch {
+		case data[i] == '>':
+			return i + 1, false
+		case isHex(data[i]) || isWhitespace(data[i]):
+		default:
+			at := findResync(data, start+1)
+			return at, at < len(data)
 		}
-		i++
 	}
-	return len(data)
+	at := findResync(data, start+1)
+	return at, at < len(data)
 }
 
 // skipStreamBody returns the index just past "endstream" for the stream whose
-// keyword starts at i. An unterminated stream swallows the rest of the buffer.
-func skipStreamBody(data []byte, i int) int {
+// keyword starts at i, with the same bounded resync when the stream is
+// unterminated.
+func skipStreamBody(data []byte, i int) (int, bool) {
 	j := i + 6
 	if j < len(data) && data[j] == '\r' {
 		j++
@@ -389,9 +415,52 @@ func skipStreamBody(data []byte, i int) int {
 		j++
 	}
 	if k := bytes.Index(data[j:], []byte("endstream")); k >= 0 {
-		return j + k + len("endstream")
+		return j + k + len("endstream"), false
 	}
-	return len(data)
+	at := findResync(data, j)
+	return at, at < len(data)
+}
+
+// findResync scans from `from` for the next object boundary — an "endobj"
+// keyword or a "<num> <gen> obj" header — and returns its offset, or
+// len(data) when there is none. The scan is over the already-capped input
+// (Analyze bounds it at maxScanBytes) and each candidate is confirmed with
+// the same shape check countObjects uses, so a stray "obj" inside the
+// unterminated construct does not count as a boundary.
+func findResync(data []byte, from int) int {
+	if from < 0 {
+		from = 0
+	}
+	if from >= len(data) {
+		return len(data)
+	}
+	best := -1
+	consider := func(p int) {
+		if p > from && (best < 0 || p < best) {
+			best = p
+		}
+	}
+	if k := bytes.Index(data[from:], []byte("endobj")); k >= 0 {
+		consider(from + k)
+	}
+	for search := from; search+3 <= len(data); {
+		k := bytes.Index(data[search:], []byte("obj"))
+		if k < 0 {
+			break
+		}
+		pos := search + k
+		after := pos + 3
+		boundedAfter := after >= len(data) || isWhitespace(data[after]) || isDelim(data[after])
+		if pos > 0 && isWhitespace(data[pos-1]) && boundedAfter && hasObjPrefix(data, pos) {
+			consider(pos)
+			break
+		}
+		search = pos + 3
+	}
+	if best < 0 {
+		return len(data)
+	}
+	return best
 }
 
 // decodeName reads one /Name token starting at data[start] == '/'. It resolves

@@ -74,11 +74,28 @@ type ESRTEntry struct {
 // regular file only and cannot block on a FIFO. Empty means "not read":
 // absent, unreadable, not a regular file or over 4096 bytes.
 func sysText(path string) string {
+	text, _ := sysTextRooted(nil, path)
+	return text
+}
+
+// sysTextRooted is sysText under a granted root: the path is
+// containment-resolved first, so a planted symlink to a file outside the
+// sysfs tree is never read (escaped reports that refusal, so the caller can
+// say so in a note and mark the inventory incomplete). In-root symlinks —
+// real sysfs's bus/pci/devices links — resolve normally.
+func sysTextRooted(root *fsRoot, path string) (string, bool) {
+	if root != nil {
+		real, err := root.resolve(path)
+		if err != nil {
+			return "", isEscape(err)
+		}
+		path = real
+	}
 	raw, err := safefs.ReadFile(path, 4096)
 	if err != nil { // audit:ok empty is this function's "not read"; every caller treats it as unknown (ESRT counts it and says so in a note, Compare never compares it), never as a value
-		return ""
+		return "", false
 	}
-	return strings.TrimSpace(string(raw))
+	return strings.TrimSpace(string(raw)), false
 }
 
 // ScanFirmware inventories the firmware surfaces sysfs exposes under root
@@ -88,10 +105,28 @@ func ScanFirmware(root string) (*FirmwareReport, []Finding, []string) {
 	var out []Finding
 	var notes []string
 	seen := false
+	ctl, ctlErr := resolveRoot(root)
+	if ctlErr != nil {
+		return nil, nil, []string{"no firmware inventory under " + root + ": ACPI tables, PCI devices and the ESRT are all absent or unreadable"}
+	}
+	escaped := 0
+	text := func(path string) string {
+		v, esc := sysTextRooted(ctl, path)
+		if esc {
+			escaped++
+			notes = append(notes, fmt.Sprintf("%s resolves outside %s; not read", path, root))
+		}
+		return v
+	}
 
 	// ── ACPI tables ──
 	tables := filepath.Join(root, "firmware", "acpi", "tables")
-	if entries, err := os.ReadDir(tables); err == nil {
+	tablesReal, tablesErr := ctl.resolve(tables)
+	if isEscape(tablesErr) {
+		notes = append(notes, fmt.Sprintf("%s resolves outside %s; not read", tables, root))
+		escaped++
+	}
+	if entries, err := os.ReadDir(tablesReal); tablesErr == nil && err == nil {
 		seen = true
 		rep.ACPIRead = true
 		for _, e := range entries {
@@ -116,7 +151,13 @@ func ScanFirmware(root string) (*FirmwareReport, []Finding, []string) {
 			evidence := "the table content needs root to read"
 			// ACPI header (36 bytes), then the handoff size the firmware
 			// declares for the binary it wants run.
-			if raw, rerr := safefs.ReadFile(filepath.Join(tables, name), 1<<20); rerr == nil && len(raw) >= 40 {
+			wpbtReal, werr := ctl.resolve(filepath.Join(tables, name))
+			if isEscape(werr) {
+				notes = append(notes, fmt.Sprintf("%s resolves outside %s; not read", filepath.Join(tables, name), root))
+				escaped++
+				rep.ACPIRead = false
+			}
+			if raw, rerr := safefs.ReadFile(wpbtReal, 1<<20); werr == nil && rerr == nil && len(raw) >= 40 {
 				rep.WPBT.Readable = true
 				rep.WPBT.HandoffSize = binary.LittleEndian.Uint32(raw[36:40])
 				evidence = fmt.Sprintf("declared platform binary size %d bytes", rep.WPBT.HandoffSize)
@@ -128,8 +169,14 @@ func ScanFirmware(root string) (*FirmwareReport, []Finding, []string) {
 	}
 
 	// ── PCI option ROMs ──
+	escapedBefore := escaped
 	devices := filepath.Join(root, "bus", "pci", "devices")
-	if entries, err := os.ReadDir(devices); err == nil {
+	devicesReal, devicesErr := ctl.resolve(devices)
+	if isEscape(devicesErr) {
+		notes = append(notes, fmt.Sprintf("%s resolves outside %s; not read", devices, root))
+		escaped++
+	}
+	if entries, err := os.ReadDir(devicesReal); devicesErr == nil && err == nil {
 		seen = true
 		rep.PCIRead = true
 		for i, e := range entries {
@@ -139,16 +186,37 @@ func ScanFirmware(root string) (*FirmwareReport, []Finding, []string) {
 				break
 			}
 			dev := filepath.Join(devices, e.Name())
-			fi, err := os.Stat(filepath.Join(dev, "rom")) // stat only: never opened
+			_, derr := ctl.resolve(dev)
+			if derr != nil || isEscape(derr) {
+				if isEscape(derr) {
+					notes = append(notes, fmt.Sprintf("%s resolves outside %s; not read", dev, root))
+					escaped++
+					rep.PCIRead = false
+				}
+				continue
+			}
+			romReal, rerr := ctl.resolve(filepath.Join(dev, "rom"))
+			if rerr != nil {
+				if isEscape(rerr) {
+					notes = append(notes, fmt.Sprintf("%s resolves outside %s; not read", filepath.Join(dev, "rom"), root))
+					escaped++
+					rep.PCIRead = false
+				}
+				continue
+			}
+			fi, err := os.Stat(romReal) // stat only: never opened
 			if err != nil {
 				continue
 			}
 			rep.OptionROMs = append(rep.OptionROMs, OptionROM{
 				Address: e.Name(), Size: fi.Size(),
-				Vendor: sysText(filepath.Join(dev, "vendor")),
-				Device: sysText(filepath.Join(dev, "device")),
-				Class:  sysText(filepath.Join(dev, "class")),
+				Vendor: text(filepath.Join(dev, "vendor")),
+				Device: text(filepath.Join(dev, "device")),
+				Class:  text(filepath.Join(dev, "class")),
 			})
+		}
+		if escaped > escapedBefore {
+			rep.PCIRead = false
 		}
 		if n := len(rep.OptionROMs); n > 0 {
 			var addrs []string
@@ -162,8 +230,14 @@ func ScanFirmware(root string) (*FirmwareReport, []Finding, []string) {
 	}
 
 	// ── EFI System Resource Table ──
+	escapedBefore = escaped
 	esrt := filepath.Join(root, "firmware", "efi", "esrt", "entries")
-	if entries, err := os.ReadDir(esrt); err == nil {
+	esrtReal, esrtErr := ctl.resolve(esrt)
+	if isEscape(esrtErr) {
+		notes = append(notes, fmt.Sprintf("%s resolves outside %s; not read", esrt, root))
+		escaped++
+	}
+	if entries, err := os.ReadDir(esrtReal); esrtErr == nil && err == nil {
 		seen = true
 		rep.ESRTRead = true
 		unread := 0
@@ -175,11 +249,11 @@ func ScanFirmware(root string) (*FirmwareReport, []Finding, []string) {
 			}
 			dir := filepath.Join(esrt, e.Name())
 			ent := ESRTEntry{
-				Class:             sysText(filepath.Join(dir, "fw_class")),
-				Type:              sysText(filepath.Join(dir, "fw_type")),
-				Version:           sysText(filepath.Join(dir, "fw_version")),
-				LastAttempt:       sysText(filepath.Join(dir, "last_attempt_version")),
-				LastAttemptStatus: sysText(filepath.Join(dir, "last_attempt_status")),
+				Class:             text(filepath.Join(dir, "fw_class")),
+				Type:              text(filepath.Join(dir, "fw_type")),
+				Version:           text(filepath.Join(dir, "fw_version")),
+				LastAttempt:       text(filepath.Join(dir, "last_attempt_version")),
+				LastAttemptStatus: text(filepath.Join(dir, "last_attempt_status")),
 			}
 			if ent.Class == "" {
 				unread++
@@ -196,9 +270,15 @@ func ScanFirmware(root string) (*FirmwareReport, []Finding, []string) {
 			rep.ESRTRead = false
 			notes = append(notes, fmt.Sprintf("%d firmware resource entries could not be read (their attributes are readable by root only)", unread))
 		}
+		if escaped > escapedBefore {
+			rep.ESRTRead = false
+		}
 	}
 
 	if !seen {
+		if len(notes) > 0 {
+			return nil, nil, append(notes, "no firmware inventory under "+root+": ACPI tables, PCI devices and the ESRT are all absent or unreadable")
+		}
 		return nil, nil, []string{"no firmware inventory under " + root + ": ACPI tables, PCI devices and the ESRT are all absent or unreadable"}
 	}
 	return rep, out, notes

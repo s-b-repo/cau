@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 // Bounds. sysfs is kernel-generated, but the root is injectable and a
@@ -188,16 +190,20 @@ func (s *sysfs) attr(rel string) Field {
 	if err != nil {
 		return failed(err)
 	}
-	// Never open anything but a regular file: opening a FIFO blocks.
-	if !before.Mode().IsRegular() {
-		return Field{State: StateUnreadable, Reason: "not a regular file"}
-	}
-	in, err := os.Open(p)
+	// Never open anything but a regular file: opening a FIFO blocks. The
+	// open is O_NONBLOCK via safefs and the type is taken from the
+	// descriptor, so a swap between the Lstat above and the open cannot
+	// block either; SameFile then pins the descriptor to the path that was
+	// resolved.
+	in, after, err := safefs.Open(p)
 	if err != nil {
+		if errors.Is(err, safefs.ErrNotRegular) {
+			return Field{State: StateUnreadable, Reason: "not a regular file"}
+		}
 		return failed(err)
 	}
 	defer in.Close()
-	if after, serr := in.Stat(); serr != nil || !os.SameFile(before, after) {
+	if !os.SameFile(before, after) {
 		return Field{State: StateUnreadable, Reason: "replaced while it was being read"}
 	}
 	buf := make([]byte, maxAttrBytes+1)

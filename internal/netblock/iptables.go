@@ -14,8 +14,8 @@ import (
 // this program, and so does the knowledge of when to release it.
 const iptComment = "cau:expires="
 
-func (b *Blocker) iptChains() (out, in string) {
-	return b.opts.Chain + "-OUT", b.opts.Chain + "-IN"
+func (b *Blocker) iptChains() (out, in, fwd string) {
+	return b.opts.Chain + "-OUT", b.opts.Chain + "-IN", b.opts.Chain + "-FWD"
 }
 
 // iptTools are the tools present on this host, v4 first. A host with no
@@ -49,14 +49,22 @@ func (b *Blocker) iptTool(ip net.IP) (string, error) {
 // Clear removes exactly these.
 func (b *Blocker) iptEnsure() error {
 	for _, tool := range b.iptTools() {
-		outc, inc := b.iptChains()
-		for _, c := range []string{outc, inc} {
+		outc, inc, fwdc := b.iptChains()
+		for _, c := range []string{outc, inc, fwdc} {
 			// A chain that exists makes -N fail; that is the normal case on
 			// every run after the first.
 			b.tolerate(tool, []string{"-w", "-N", c}, "exists")
 		}
-		for _, j := range []struct{ builtin, target string }{{"OUTPUT", outc}, {"INPUT", inc}} {
-			if _, err := b.opts.Run(tool, []string{"-w", "-C", j.builtin, "-j", j.target}, ""); err != nil {
+		for _, j := range []struct{ builtin, target string }{{"OUTPUT", outc}, {"INPUT", inc}, {"FORWARD", fwdc}} {
+			if b.opts.DryRun {
+				b.note(tool + " -w -I " + j.builtin + " 1 -j " + j.target)
+				continue
+			}
+			execPath, rerr := b.execName(tool)
+			if rerr != nil {
+				return rerr
+			}
+			if _, err := b.opts.Run(execPath, []string{"-w", "-C", j.builtin, "-j", j.target}, ""); err != nil {
 				if _, err := b.run(tool, []string{"-w", "-I", j.builtin, "1", "-j", j.target}, ""); err != nil {
 					return err
 				}
@@ -77,26 +85,60 @@ func (b *Blocker) tolerate(name string, args []string, okIf string) {
 	if b.opts.DryRun {
 		return
 	}
-	if out, err := b.opts.Run(name, args, ""); err != nil && !strings.Contains(strings.ToLower(string(out)), okIf) {
+	execPath, err := b.execName(name)
+	if err != nil {
+		b.note("# " + line + " failed: " + err.Error())
+		return
+	}
+	if out, err := b.opts.Run(execPath, args, ""); err != nil && !strings.Contains(strings.ToLower(string(out)), okIf) {
 		b.note("# " + line + " failed: " + strings.TrimSpace(string(out)))
 	}
 }
 
 func (b *Blocker) iptBlock(ip net.IP) error {
+	return b.iptBlockTarget(ip, ip.String())
+}
+
+func (b *Blocker) iptBlockCIDR(ipnet *net.IPNet) error {
+	return b.iptBlockTarget(ipnet.IP, ipnet.String())
+}
+
+func (b *Blocker) iptBlockTarget(ip net.IP, target string) error {
 	tool, err := b.iptTool(ip)
 	if err != nil {
 		return err
 	}
-	outc, inc := b.iptChains()
+	outc, inc, fwdc := b.iptChains()
 	comment := iptComment + "never"
 	if exp := b.expiry(); !exp.IsZero() {
 		comment = iptComment + strconv.FormatInt(exp.Unix(), 10)
 	}
-	for _, r := range []struct{ chain, dir string }{{outc, "-d"}, {inc, "-s"}} {
-		args := []string{"-w", "-A", r.chain, r.dir, ip.String(), "-m", "comment", "--comment", comment, "-j", "DROP"}
+	type spec struct{ chain, dir string }
+	specs := []spec{{outc, "-d"}, {inc, "-s"}, {fwdc, "-d"}, {fwdc, "-s"}}
+	var added [][]string
+	for _, r := range specs {
+		// Remove any existing rule for the same address in this chain to avoid
+		// stacking duplicates when a peer is re-blocked or TTL-refreshed.
+		if !b.opts.DryRun {
+			if rules, rerr := b.iptRules(tool, r.chain); rerr == nil {
+				for _, ex := range rules {
+					if ex.addr == target {
+						_, _ = b.run(tool, ex.deleteArgs(r.chain), "")
+					}
+				}
+			}
+		}
+		args := []string{"-w", "-A", r.chain, r.dir, target, "-m", "comment", "--comment", comment, "-j", "DROP"}
 		if _, err := b.run(tool, args, ""); err != nil {
+			// Roll back earlier rules in this transaction so we never leave a half-block.
+			for _, prev := range added {
+				del := append([]string(nil), prev...)
+				del[1] = "-D"
+				_, _ = b.run(tool, del, "")
+			}
 			return err
 		}
+		added = append(added, args)
 	}
 	return nil
 }
@@ -107,11 +149,14 @@ func (b *Blocker) iptUnblock(ip net.IP) error {
 		return err
 	}
 	removed := 0
-	outc, inc := b.iptChains()
-	for _, chain := range []string{outc, inc} {
+	outc, inc, fwdc := b.iptChains()
+	for _, chain := range []string{outc, inc, fwdc} {
 		rules, err := b.iptRules(tool, chain)
 		if err != nil {
 			if !b.opts.DryRun {
+				if chain == fwdc {
+					continue
+				}
 				return err
 			}
 			// A dry run on a host whose rules cannot be read (no privilege, no
@@ -142,15 +187,22 @@ func (b *Blocker) iptUnblock(ip net.IP) error {
 }
 
 func (b *Blocker) iptList() ([]Entry, error) {
-	outc, _ := b.iptChains()
+	outc, inc, _ := b.iptChains()
+	seen := map[string]bool{}
 	var out []Entry
 	for _, tool := range b.iptTools() {
-		rules, err := b.iptRules(tool, outc)
-		if err != nil {
-			continue // the chain is not there yet: nothing is blocked
-		}
-		for _, r := range rules {
-			out = append(out, Entry{Addr: r.addr, Expires: r.expires})
+		for _, chain := range []string{outc, inc} {
+			rules, err := b.iptRules(tool, chain)
+			if err != nil {
+				continue // the chain is not there yet: nothing is blocked
+			}
+			for _, r := range rules {
+				if seen[r.addr] {
+					continue
+				}
+				seen[r.addr] = true
+				out = append(out, Entry{Addr: r.addr, Expires: r.expires})
+			}
 		}
 	}
 	return out, nil
@@ -158,10 +210,10 @@ func (b *Blocker) iptList() ([]Entry, error) {
 
 func (b *Blocker) iptExpire() (int, error) {
 	now := time.Now()
-	outc, inc := b.iptChains()
+	outc, inc, fwdc := b.iptChains()
 	n := 0
 	for _, tool := range b.iptTools() {
-		for _, chain := range []string{outc, inc} {
+		for _, chain := range []string{outc, inc, fwdc} {
 			rules, err := b.iptRules(tool, chain)
 			if err != nil {
 				continue
@@ -181,11 +233,81 @@ func (b *Blocker) iptExpire() (int, error) {
 }
 
 func (b *Blocker) iptClear() error {
-	outc, inc := b.iptChains()
+	outc, inc, fwdc := b.iptChains()
 	for _, tool := range b.iptTools() {
 		b.tolerate(tool, []string{"-w", "-D", "OUTPUT", "-j", outc}, "no chain")
 		b.tolerate(tool, []string{"-w", "-D", "INPUT", "-j", inc}, "no chain")
-		for _, c := range []string{outc, inc} {
+		b.tolerate(tool, []string{"-w", "-D", "FORWARD", "-j", fwdc}, "no chain")
+		for _, c := range []string{outc, inc, fwdc} {
+			b.tolerate(tool, []string{"-w", "-F", c}, "no chain")
+			b.tolerate(tool, []string{"-w", "-X", c}, "no chain")
+		}
+	}
+	return nil
+}
+
+func (b *Blocker) iptIsolate(allow4, allow6 []string) error {
+	isoOut, isoIn, isoFwd := b.opts.Chain+"-ISO-OUT", b.opts.Chain+"-ISO-IN", b.opts.Chain+"-ISO-FWD"
+	for _, tool := range b.iptTools() {
+		allows := allow4
+		if tool == "ip6tables" {
+			allows = allow6
+		}
+		for _, c := range []string{isoOut, isoIn, isoFwd} {
+			b.tolerate(tool, []string{"-w", "-N", c}, "exists")
+			b.tolerate(tool, []string{"-w", "-F", c}, "no chain")
+		}
+		if _, err := b.run(tool, []string{"-w", "-A", isoIn, "-i", "lo", "-j", "ACCEPT"}, ""); err != nil {
+			return err
+		}
+		if _, err := b.run(tool, []string{"-w", "-A", isoOut, "-o", "lo", "-j", "ACCEPT"}, ""); err != nil {
+			return err
+		}
+		if _, err := b.run(tool, []string{"-w", "-A", isoIn, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"}, ""); err != nil {
+			return err
+		}
+		if _, err := b.run(tool, []string{"-w", "-A", isoOut, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"}, ""); err != nil {
+			return err
+		}
+		for _, a := range allows {
+			if _, err := b.run(tool, []string{"-w", "-A", isoIn, "-s", a, "-j", "ACCEPT"}, ""); err != nil {
+				return err
+			}
+			if _, err := b.run(tool, []string{"-w", "-A", isoOut, "-d", a, "-j", "ACCEPT"}, ""); err != nil {
+				return err
+			}
+		}
+		for _, c := range []string{isoIn, isoOut, isoFwd} {
+			if _, err := b.run(tool, []string{"-w", "-A", c, "-j", "DROP"}, ""); err != nil {
+				return err
+			}
+		}
+		for _, j := range []struct{ builtin, target string }{{"INPUT", isoIn}, {"OUTPUT", isoOut}, {"FORWARD", isoFwd}} {
+			if b.opts.DryRun {
+				b.note(tool + " -w -I " + j.builtin + " 1 -j " + j.target)
+				continue
+			}
+			execPath, rerr := b.execName(tool)
+			if rerr != nil {
+				return rerr
+			}
+			if _, err := b.opts.Run(execPath, []string{"-w", "-C", j.builtin, "-j", j.target}, ""); err != nil {
+				if _, err := b.run(tool, []string{"-w", "-I", j.builtin, "1", "-j", j.target}, ""); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (b *Blocker) iptUnisolate() error {
+	isoOut, isoIn, isoFwd := b.opts.Chain+"-ISO-OUT", b.opts.Chain+"-ISO-IN", b.opts.Chain+"-ISO-FWD"
+	for _, tool := range b.iptTools() {
+		b.tolerate(tool, []string{"-w", "-D", "OUTPUT", "-j", isoOut}, "no chain")
+		b.tolerate(tool, []string{"-w", "-D", "INPUT", "-j", isoIn}, "no chain")
+		b.tolerate(tool, []string{"-w", "-D", "FORWARD", "-j", isoFwd}, "no chain")
+		for _, c := range []string{isoOut, isoIn, isoFwd} {
 			b.tolerate(tool, []string{"-w", "-F", c}, "no chain")
 			b.tolerate(tool, []string{"-w", "-X", c}, "no chain")
 		}

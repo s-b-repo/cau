@@ -16,25 +16,37 @@ const maxConfBytes = 1 << 20
 // the host's own defences rather than communication.
 const techImpair = "T1562.001" // Impair Defenses: Disable or Modify Tools
 
-// Resolvers are the nameservers /etc/resolv.conf names, in file order. A
-// missing or unreadable file returns nothing rather than an error: a host using
-// only systemd-resolved's stub, or a container with no resolv.conf, is normal
-// and must not fail a scan.
+// Resolvers are the nameservers /etc/resolv.conf names, in file order. When
+// etc is the live "/etc" and resolv.conf points only at systemd-resolved's
+// local stub (127.0.0.53), the real upstream nameservers from
+// /run/systemd/resolve/resolv.conf are appended as well so both DNS auditing
+// and netblock.LocalProtect see the host's true resolvers.
 func Resolvers(etc string) []string {
 	var out []string
-	for _, line := range strings.Split(readLimit(filepath.Join(etc, "resolv.conf"), maxConfBytes), "\n") {
-		if i := strings.IndexByte(line, '#'); i >= 0 {
-			line = line[:i]
-		}
-		if i := strings.IndexByte(line, ';'); i >= 0 {
-			line = line[:i]
-		}
-		f := strings.Fields(line)
-		if len(f) >= 2 && f[0] == "nameserver" {
-			if ip := net.ParseIP(strings.TrimSpace(f[1])); ip != nil {
-				out = append(out, ip.String())
+	seen := map[string]bool{}
+	parse := func(path string) {
+		for _, line := range strings.Split(readLimit(path, maxConfBytes), "\n") {
+			if i := strings.IndexByte(line, '#'); i >= 0 {
+				line = line[:i]
+			}
+			if i := strings.IndexByte(line, ';'); i >= 0 {
+				line = line[:i]
+			}
+			f := strings.Fields(line)
+			if len(f) >= 2 && f[0] == "nameserver" {
+				if ip := net.ParseIP(strings.TrimSpace(f[1])); ip != nil {
+					s := ip.String()
+					if !seen[s] {
+						seen[s] = true
+						out = append(out, s)
+					}
+				}
 			}
 		}
+	}
+	parse(filepath.Join(etc, "resolv.conf"))
+	if filepath.Clean(etc) == "/etc" && seen["127.0.0.53"] {
+		parse("/run/systemd/resolve/resolv.conf")
 	}
 	return out
 }
@@ -161,6 +173,12 @@ func hostsFindings(etc string, opts Options) []Finding {
 					Detail: fmt.Sprintf("the hosts file answers %s with %s, so this host cannot reach it: "+
 						"an update or security domain pointed at a dead address stops the host healing itself", host, f[0]),
 					Evidence: strings.TrimSpace(line),
+				})
+			} else if !dead && blackholed(host) {
+				out = append(out, Finding{
+					Class: "netscan.hosts.hijacked-defence", Score: 6, Technique: techImpair,
+					Detail:   fmt.Sprintf("the hosts file redirects security or update domain %s to %s", host, f[0]),
+					Evidence: strings.TrimSpace(line), Peer: f[0],
 				})
 			}
 		}

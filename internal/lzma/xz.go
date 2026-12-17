@@ -146,6 +146,31 @@ func DecodeReport(in []byte, limit int) ([]byte, Report, error) {
 	}
 }
 
+// DecodeOne decodes exactly the first xz stream at the head of in and
+// returns its output plus the number of input bytes that stream occupied
+// (header through footer, index fully verified like Decode). Concatenated
+// streams and stream padding after the first stream are NOT consumed:
+// callers embedding an xz stream inside a larger image (firmware) need the
+// exact stream length to know where the container ends and the image
+// resumes, which Decode — demanding the input end at a stream boundary —
+// cannot report. Trailing bytes are the caller's to interpret.
+func DecodeOne(in []byte, limit int) ([]byte, int, error) {
+	if !IsXZ(in) {
+		return nil, 0, ErrHeader
+	}
+	if limit <= 0 {
+		return nil, 0, ErrTooLarge
+	}
+	var rep Report
+	d := &decoder{limit: limit}
+	d.out = make([]byte, 0, capHint(-1, limit))
+	n, err := d.xzStream(in, &rep)
+	if err != nil {
+		return nil, 0, err
+	}
+	return d.out, n, nil
+}
+
 // xzStream decodes one stream at the start of in and returns its length.
 func (d *decoder) xzStream(in []byte, rep *Report) (int, error) {
 	if len(in) < xzStreamHeaderLen+xzStreamFooterLen {

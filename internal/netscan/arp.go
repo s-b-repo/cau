@@ -166,15 +166,23 @@ func (h *History) churn(neigh []Neighbour, gateways map[string]bool) []Finding {
 		if len(h.arp) < maxNeighbours {
 			h.arp[n.IP] = n.MAC
 		}
-		if !had || prev == n.MAC || !gateways[n.IP] {
+		if !had || prev == n.MAC {
 			continue
 		}
-		out = append(out, Finding{
-			Class: "netscan.arp.gateway-churn", Score: 7, Technique: techARPPoison,
-			Detail: fmt.Sprintf("the default gateway %s changed hardware address from %s to %s between samples: "+
-				"everything this host sends off the segment now goes to a different machine", n.IP, prev, n.MAC),
-			Evidence: n.IP + ": " + prev + " → " + n.MAC + " on " + n.Device,
-		})
+		if gateways[n.IP] {
+			out = append(out, Finding{
+				Class: "netscan.arp.gateway-churn", Score: 7, Technique: techARPPoison,
+				Detail: fmt.Sprintf("the default gateway %s changed hardware address from %s to %s between samples: "+
+					"everything this host sends off the segment now goes to a different machine", n.IP, prev, n.MAC),
+				Evidence: n.IP + ": " + prev + " → " + n.MAC + " on " + n.Device,
+			})
+		} else {
+			out = append(out, Finding{
+				Class: "netscan.arp.peer-churn", Score: 5, Technique: techARPPoison,
+				Detail:   fmt.Sprintf("local neighbour %s changed hardware address from %s to %s between samples (possible LAN ARP spoofing)", n.IP, prev, n.MAC),
+				Evidence: n.IP + ": " + prev + " → " + n.MAC + " on " + n.Device, Peer: n.IP,
+			})
+		}
 	}
 	return out
 }

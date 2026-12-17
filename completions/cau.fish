@@ -28,7 +28,7 @@ complete -c cau -n __fish_use_subcommand -a persist -d 'audit the host for persi
 complete -c cau -n __fish_use_subcommand -a defend -d 'chain every layer into correlated incidents'
 complete -c cau -n __fish_use_subcommand -a ps -d 'scan the live process table'
 complete -c cau -n __fish_use_subcommand -a net -d 'scan the network plane; block confirmed peers'
-complete -c cau -n '__fish_seen_subcommand_from net' -a 'block unblock blocks clear' -d 'manage network blocks'
+complete -c cau -n '__fish_seen_subcommand_from net' -a 'block unblock blocks clear isolate unisolate' -d 'manage network blocks and host isolation'
 complete -c cau -n '__fish_seen_subcommand_from net' -a dns -d 'report resolver configuration and address drift'
 complete -c cau -n '__fish_seen_subcommand_from net defend' -l packet-interface -r -f -a 'any off' -d 'Linux Ethernet interface for passive capture'
 complete -c cau -n '__fish_seen_subcommand_from net defend' -l packet-window -r -f -d 'packet capture duration for a one-shot scan'
@@ -67,7 +67,7 @@ complete -c cau -n '__fish_seen_subcommand_from rules' -a 'lint list help'
 complete -c cau -n '__fish_seen_subcommand_from quarantine' -a 'add list restore verify delete help'
 complete -c cau -n '__fish_seen_subcommand_from canary' -a 'plant check help'
 complete -c cau -n '__fish_seen_subcommand_from feed' -a 'list check update help'
-complete -c cau -n '__fish_seen_subcommand_from pq-icmp' -a 'keygen acl dashboard send fetch command tunnel deploy help'
+complete -c cau -n '__fish_seen_subcommand_from pq-icmp' -a 'keygen acl dashboard agent send fetch command tunnel deploy help'
 complete -c cau -n '__fish_seen_subcommand_from bundle' -a 'update checksums sbom keygen'
 
 # The flags that are common to the scanning family.

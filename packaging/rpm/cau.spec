@@ -7,14 +7,14 @@
 #
 # Build:
 #   rpmbuild -ba packaging/rpm/cau.spec \
-#       --define "cau_version 0.1.0" \
-#       --define "_sourcedir /path/holding/cau-0.1.0.tar.gz"
+#       --define "cau_version 0.8.0" \
+#       --define "_sourcedir /path/holding/cau-0.8.0.tar.gz"
 #
 # The source is the fixed-bytes tarball the release job publishes
 # (cau-<version>.tar.gz, top-level directory cau-<version>/), not GitHub's
 # generated archive, whose bytes are not stable.
 
-%{!?cau_version: %global cau_version 0.1.0}
+%{!?cau_version: %global cau_version 0.8.0}
 
 Name:           cau
 Version:        %{cau_version}
@@ -24,7 +24,7 @@ License:        MIT
 URL:            https://github.com/s-b-repo/cau
 Source0:        https://github.com/s-b-repo/cau/releases/download/v%{version}/cau-%{version}.tar.gz
 
-BuildRequires:  golang >= 1.24
+BuildRequires:  golang >= 1.24.1
 BuildRequires:  yara-devel >= 4.3
 BuildRequires:  pkgconf-pkg-config
 BuildRequires:  gcc
@@ -77,6 +77,9 @@ getent passwd cau >/dev/null || \
 exit 0
 
 %post
+# Ensure /var/log/cau and /var/lib/cau exist immediately on fresh installs
+# (before the first reboot), so enabling cau-defend.service works right away.
+%tmpfiles_create %{_tmpfilesdir}/cau.conf
 # The units are installed and never enabled or started by the package: a
 # scanner that starts walking the filesystem at install time is a surprise.
 %systemd_post cau-scan.timer cau-daemon.service cau-defend.service cau-update.timer
@@ -107,10 +110,15 @@ exit 0
 %{_prefix}/lib/systemd/system/cau-scan.timer
 %{_prefix}/lib/systemd/system/cau-update.service
 %{_prefix}/lib/systemd/system/cau-update.timer
+%{_prefix}/lib/sysusers.d/cau.conf
+%{_prefix}/lib/tmpfiles.d/cau.conf
 %dir %{_sysconfdir}/cau
 %config(noreplace) %{_sysconfdir}/cau/cau.conf
 %config(noreplace) %{_sysconfdir}/logrotate.d/cau
 
 %changelog
+* Thu Dec 17 2026 Stephan Botes <stephanbotes0@gmail.com> - 0.8.0-1
+- Linux EDR/NDR/SDR/XDR readiness hardening, reversible host isolation, red-team F1-F12 closure, S1-S4 security fixes, and tmpfiles/sysusers packaging.
+
 * Fri Nov 06 2026 Stephan Botes <stephanbotes0@gmail.com> - 0.1.0-1
 - Initial RPM packaging.

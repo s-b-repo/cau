@@ -37,9 +37,21 @@ find_bin() {
 }
 
 verify_checksums() {
-    if [ -f "$dir/SHA256SUMS" ] && command -v sha256sum >/dev/null 2>&1; then
-        (cd "$dir" && sha256sum -c SHA256SUMS)
+    # Fail closed, never silent-skip: an install that cannot verify its
+    # checksums must not proceed. (Previously a missing sha256sum or a
+    # missing SHA256SUMS quietly skipped verification and installed anyway.)
+    if ! command -v sha256sum >/dev/null 2>&1; then
+        echo "error: sha256sum not found; refusing to install unverified binaries" >&2
+        exit 1
     fi
+    if [ ! -f "$dir/SHA256SUMS" ]; then
+        echo "error: $dir/SHA256SUMS not found; refusing to install unverified binaries" >&2
+        exit 1
+    fi
+    (cd "$dir" && sha256sum -c SHA256SUMS) || {
+        echo "error: SHA256SUMS verification failed; refusing to install" >&2
+        exit 1
+    }
 }
 
 cau_bin=$(find_bin cau)

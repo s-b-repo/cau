@@ -481,6 +481,7 @@ Exposes the read-only detection engine over JSON-RPC 2.0 (see [docs/mcp.md](mcp.
   - Endpoint: `POST /mcp` (`Content-Type: application/json`, `maxHTTPBody = 4 MiB`, serialized execution via `callMu`). Notifications (no `id`) return `202 Accepted`.
   - `DELETE /mcp` returns `204 No Content` (stateless). `GET /mcp` returns `405 Method Not Allowed` (no server-initiated SSE stream).
   - **DNS-rebinding / CSRF protection:** Any request with an `Origin` header whose hostname is not `localhost` or a loopback IP is rejected with `403 Forbidden`. Clients without an `Origin` header (SDKs, agents) are allowed.
+  - **HTTP authentication:** `--token <token>` or `$CAU_MCP_TOKEN` (flag wins) configures a bearer token; when configured, every HTTP request must present `Authorization: Bearer <token>` (constant-time compare) or it is `401`. Binding a non-loopback address without a token is refused at startup. The mutating `add_signature` tool additionally requires a configured, validly presented token over HTTP even on loopback. The stdio transport is unaffected (its trust boundary is the parent process).
 - **Path sandbox:** File tools require explicit `--root <dir>` allowlists, resolve symlinks before containment checks, cap files at `--max-bytes` (`256 MiB`) and directories at `--max-files` (`10000`), forbid YARA `include` in `yara_test_rule`, and bound all returned lists (`50` items) and strings (`256` runes, control/bidi escaped).
 
 ---

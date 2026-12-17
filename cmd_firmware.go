@@ -5,10 +5,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/s-b-repo/cau/internal/report"
+	"github.com/s-b-repo/cau/internal/safefs"
 	"github.com/s-b-repo/cau/scanner"
 	"github.com/s-b-repo/cau/scanner/uefi"
 )
@@ -218,7 +218,9 @@ func writeFirmwareText(w io.Writer, r *uefi.Result) {
 // loadImplantBlocklist reads a GUID blocklist: one "guid" or "guid|name" per
 // line, '#' comments, blank lines ignored. GUIDs are lower-cased.
 func loadImplantBlocklist(path string) (map[string]string, error) {
-	f, err := os.Open(path)
+	// safefs.Open is O_NONBLOCK + descriptor fstat: a FIFO blocklist is
+	// refused promptly instead of blocking in Open.
+	f, _, err := safefs.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("could not open implant blocklist: %w", err)
 	}

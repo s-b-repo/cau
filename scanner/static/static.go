@@ -3,6 +3,8 @@ package static
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/s-b-repo/cau/internal/parallel"
@@ -14,6 +16,9 @@ const DefaultMaxSize int64 = 64 << 20
 
 // Options tunes an analysis.
 type Options struct {
+	// FilePath optionally names the scanned file so structural checks can
+	// detect extension-vs-magic masquerades (e.g., an ELF named invoice.pdf).
+	FilePath string
 	// Threshold overrides the package Threshold (0 = package default).
 	Threshold int
 	// FuzzyDB enables similarity lookups. nil disables them.
@@ -225,6 +230,9 @@ func Analyze(data []byte, opts Options) *Result {
 			anoms = append(anoms, a)
 		}
 	}
+	if a, ok := formatMismatchAnomaly(opts.FilePath, data, r.IsPE, r.IsELF, r.IsMachO); ok {
+		anoms = append(anoms, a)
+	}
 	r.Anomalies = anoms
 	r.Categories, r.Score = score(anoms)
 	return r
@@ -232,6 +240,9 @@ func Analyze(data []byte, opts Options) *Result {
 
 // AnalyzeFile reads a file (subject to the size cap) and analyses it.
 func AnalyzeFile(path string, opts Options) *Result {
+	if opts.FilePath == "" {
+		opts.FilePath = path
+	}
 	r := &Result{FilePath: path, Threshold: opts.Threshold}
 	max := opts.MaxSize
 	if max <= 0 {
@@ -248,7 +259,7 @@ func AnalyzeFile(path string, opts Options) *Result {
 	}
 	if fi.Size() > max {
 		r.Skipped = fmt.Sprintf("file is %d bytes, over the %d byte static-analysis size limit", fi.Size(), max)
-		r.Size = int(fi.Size())
+		r.Size = int(min64(fi.Size(), 1<<62))
 		return r
 	}
 	data, err := safefs.ReadFile(path, max)
@@ -259,4 +270,46 @@ func AnalyzeFile(path string, opts Options) *Result {
 	out := Analyze(data, opts)
 	out.FilePath = path
 	return out
+}
+
+// nonExecLureExts are extensions whose files have no legitimate reason to start
+// with an ELF, PE, or Mach-O binary header.
+var nonExecLureExts = map[string]bool{
+	".pdf": true, ".jpg": true, ".jpeg": true, ".png": true, ".gif": true,
+	".bmp": true, ".webp": true, ".svg": true, ".ico": true,
+	".txt": true, ".md": true, ".csv": true, ".json": true, ".xml": true, ".yaml": true, ".yml": true,
+	".doc": true, ".docx": true, ".xls": true, ".xlsx": true, ".ppt": true, ".pptx": true, ".rtf": true,
+	".mp3": true, ".mp4": true, ".wav": true, ".avi": true, ".mkv": true,
+}
+
+// mediaDocLureExts are binary document/media extensions that also should never
+// begin with a Unix script shebang (#!).
+var mediaDocLureExts = map[string]bool{
+	".pdf": true, ".jpg": true, ".jpeg": true, ".png": true, ".gif": true,
+	".bmp": true, ".webp": true, ".ico": true,
+	".doc": true, ".docx": true, ".xls": true, ".xlsx": true, ".ppt": true, ".pptx": true,
+	".mp3": true, ".mp4": true, ".wav": true, ".avi": true, ".mkv": true,
+}
+
+func formatMismatchAnomaly(path string, data []byte, isPE, isELF, isMachO bool) (Anomaly, bool) {
+	if path == "" || len(data) < 2 {
+		return Anomaly{}, false
+	}
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext == "" {
+		return Anomaly{}, false
+	}
+	if nonExecLureExts[ext] && (isPE || isELF || isMachO) {
+		kind := "PE"
+		if isELF {
+			kind = "ELF"
+		} else if isMachO {
+			kind = "Mach-O"
+		}
+		return Anomaly{Class: "format.mismatch", Category: CatFormat, Score: 3, Technique: techMasquerade, Detail: fmt.Sprintf("file carries extension %s but has %s executable magic", ext, kind)}, true
+	}
+	if mediaDocLureExts[ext] && data[0] == '#' && data[1] == '!' {
+		return Anomaly{Class: "format.mismatch", Category: CatFormat, Score: 3, Technique: techMasquerade, Detail: fmt.Sprintf("file carries media/document extension %s but begins with a script shebang (#!)", ext)}, true
+	}
+	return Anomaly{}, false
 }

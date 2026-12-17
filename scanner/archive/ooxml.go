@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"sort"
 	"strings"
 
 	"github.com/s-b-repo/cau/scanner/ole"
@@ -140,12 +141,31 @@ func (o *ooxml) inspect(r *Result, c *collector, oleThreshold int) {
 	}
 }
 
-// inspectVBA expands the first vbaProject.bin member under the cap and runs
+// vbaProjectRank ranks vbaProject.bin candidates: the canonical OPC part
+// for the document tree (<tree>/vbaProject.bin — word/, xl/ or ppt/ by the
+// document kind) ranks first, everything else (embeddings copies and the
+// like) after it. Zip order decides within a rank. Preferring the canonical
+// part means a decoy project an attacker plants earlier in the archive
+// (say under word/embeddings/) cannot shadow the project Office actually
+// loads.
+func vbaProjectRank(name, tree string) int {
+	n := strings.ToLower(strings.ReplaceAll(name, "\\", "/"))
+	if tree != "" && n == tree+"/"+vbaProjectMember {
+		return 0
+	}
+	return 1
+}
+
+// inspectVBA expands the preferred vbaProject.bin member under the cap and runs
 // the OLE pass over it. Members over the cap, and any further copies, are
 // reported as not inspected rather than expanded.
 func (o *ooxml) inspectVBA(r *Result, c *collector, oleThreshold int) {
+	ordered := append([]*zip.File(nil), o.vba...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		return vbaProjectRank(ordered[i].Name, o.tree) < vbaProjectRank(ordered[j].Name, o.tree)
+	})
 	var skipped []string
-	for _, f := range o.vba {
+	for _, f := range ordered {
 		if r.EmbeddedVBA != nil {
 			skipped = append(skipped, f.Name+": a VBA project was already inspected")
 			continue

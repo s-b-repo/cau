@@ -51,7 +51,7 @@ _cau() {
                             '--packet-window[capture duration for a one-shot scan]:duration:'
                         return
                     fi
-                    sub=(block unblock blocks clear dns)
+                    sub=(block unblock blocks clear isolate unisolate dns)
                     ;;
                 defend)
                     _arguments '--packet-interface[Linux Ethernet interface for passive capture]:interface:(any off)' \
@@ -80,7 +80,7 @@ _cau() {
                     sub=(update checksums sbom keygen)
                     ;;
                 pq-icmp)
-                    sub=(keygen acl dashboard send fetch command tunnel deploy help)
+                    sub=(keygen acl dashboard agent send fetch command tunnel deploy help)
                     ;;
                 *)
                     _files

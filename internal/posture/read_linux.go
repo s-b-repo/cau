@@ -19,8 +19,45 @@ func read(ctx context.Context) Report {
 	result := newReport("linux", "nftables-ruleset", "dm-crypt-root", unavailable)
 	// Listing the ruleset needs CAP_NET_ADMIN: without it the firewall stays
 	// unavailable instead of being guessed from configuration files.
-	if ruleset, warned, err := nativecmd.Unix(ctx, "/usr/sbin/nft", "-j", "list", "ruleset"); err == nil && !warned {
-		readNftablesFirewall(&result.Firewall, ruleset, ownTable, legacyFilterLoaded())
+	legacy := legacyFilterLoaded()
+	if nftBin, err := nativecmd.ResolveTrusted("nft"); err == nil {
+		if ruleset, warned, rerr := nativecmd.Unix(ctx, nftBin, "-j", "list", "ruleset"); rerr == nil && !warned {
+			readNftablesFirewall(&result.Firewall, ruleset, ownTable, legacy)
+		}
+	}
+	// If nftables was unavailable or incomplete because legacy x_tables is in
+	// use, inspect iptables directly, then firewalld/ufw as fallback.
+	if result.Firewall.Status != observed {
+		if iptBin, err := nativecmd.ResolveTrusted("iptables"); err == nil {
+			if out, warned, rerr := nativecmd.Unix(ctx, iptBin, "-S", "INPUT"); rerr == nil && !warned {
+				readIPTablesFirewall(&result.Firewall, out)
+			}
+		}
+	}
+	if result.Firewall.Status != observed {
+		if fwBin, err := nativecmd.ResolveTrusted("firewall-cmd"); err == nil {
+			if out, warned, rerr := nativecmd.Unix(ctx, fwBin, "--state"); rerr == nil && !warned && strings.TrimSpace(string(out)) == "running" {
+				result.Firewall.Source = "firewalld"
+				result.Firewall.Status = observed
+				result.Firewall.Profiles = []FirewallProfile{{Name: "input", Enabled: true}}
+			}
+		}
+	}
+	if result.Firewall.Status != observed {
+		if ufwBin, err := nativecmd.ResolveTrusted("ufw"); err == nil {
+			if out, warned, rerr := nativecmd.Unix(ctx, ufwBin, "status"); rerr == nil && !warned {
+				s := strings.ToLower(string(out))
+				if strings.Contains(s, "status: active") {
+					result.Firewall.Source = "ufw"
+					result.Firewall.Status = observed
+					result.Firewall.Profiles = []FirewallProfile{{Name: "input", Enabled: true}}
+				} else if strings.Contains(s, "status: inactive") {
+					result.Firewall.Source = "ufw"
+					result.Firewall.Status = observed
+					result.Firewall.Profiles = []FirewallProfile{{Name: "input", Enabled: false}}
+				}
+			}
+		}
 	}
 	if f, err := os.Open("/proc/self/mountinfo"); err == nil {
 		majMin, source, ok := rootDevice(f)
@@ -37,6 +74,8 @@ func read(ctx context.Context) Report {
 			readDiskEncryption(&result.DiskEncryption, "/sys", majMin)
 		}
 	}
+	result.MAC = readLinuxMAC("/sys")
+	result.KernelHardening = readLinuxKernelHardening("/proc", "/sys")
 	return result
 }
 

@@ -480,6 +480,29 @@ func parseELFHeader(data []byte) (*ELF, int, error) {
 
 // ── program headers ──────────────────────────────────────────────────────────
 
+// section0ShInfo reads section header 0's sh_info (the PN_XNUM program-header
+// count) with subtraction bounds checks so a hostile e_shoff cannot wrap.
+// The entry stride is e_shent when it is at least the format minimum, else
+// the format's fixed section-header size; only the bytes this field needs
+// are required to be present.
+func (e *ELF) section0ShInfo(data []byte) (uint64, bool) {
+	if e.shoff == 0 || e.shoff >= uint64(len(data)) {
+		return 0, false
+	}
+	infoOff := uint64(28) // 32-bit sh_info offset
+	need := uint64(32)
+	if e.is64 {
+		infoOff = 44
+		need = 48
+	}
+	if uint64(len(data))-e.shoff < need {
+		return 0, false
+	}
+	b := data[int(e.shoff):]
+	// sh_info is a 32-bit field in both classes (64-bit offset 44, 32-bit 28).
+	return uint64(e.order.Uint32(b[infoOff:])), true
+}
+
 func (e *ELF) parseSegments(data []byte, wantEntropy bool) {
 	minEnt := 32
 	if e.is64 {
@@ -498,8 +521,20 @@ func (e *ELF) parseSegments(data []byte, wantEntropy bool) {
 	}
 	n := e.phnum
 	if n == 0xffff {
-		e.warn("program header count uses the PN_XNUM extension; reading at most %d entries", maxELFSegments)
-		n = maxELFSegments
+		// PN_XNUM: the real program-header count lives in section 0's
+		// sh_info. Resolve it (bounded by the segment cap below, exactly as
+		// an overflowing count is) instead of guessing a count.
+		if real, ok := e.section0ShInfo(data); ok && real > 0 {
+			if real > uint64(maxELFSegments) {
+				e.warn("program header count uses the PN_XNUM extension (%d entries in section 0 sh_info); reading the first %d", real, maxELFSegments)
+				n = maxELFSegments
+			} else {
+				n = int(real)
+			}
+		} else {
+			e.warn("program header count uses the PN_XNUM extension but section 0 sh_info is unavailable; reading at most %d entries", maxELFSegments)
+			n = maxELFSegments
+		}
 	}
 	if n > maxELFSegments {
 		e.warn("%d program headers declared; reading the first %d", n, maxELFSegments)
@@ -684,6 +719,12 @@ func (e *ELF) parseSections(data []byte, shstrndx int, wantEntropy bool) {
 		s.Perms = elfPerms(uint64(s.Flags&shfAlloc), uint64(s.Flags&shfWrite), uint64(s.Flags&shfExecinstr))
 		secs = append(secs, s)
 		nameOffs = append(nameOffs, nameOff)
+	}
+	// SHN_XINDEX: the real section-name string-table index lives in section
+	// 0's sh_link (already parsed into secs[0].Link). Resolve it here; an
+	// out-of-range value falls into the invalid-index warning below.
+	if shstrndx == 0xffff && len(secs) > 0 {
+		shstrndx = int(secs[0].Link)
 	}
 	// Resolve names through the section-name string table.
 	if shstrndx > 0 && shstrndx < n && secs[shstrndx].Type == shtStrtab {
@@ -1424,6 +1465,15 @@ func elfPerms(r, w, x uint64) string {
 func align4(n int) int { return (n + 3) &^ 3 }
 
 func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+// min64 is the int64 minimum, used to clamp file sizes before narrowing them
+// to int on any architecture (see the Size fields set from fi.Size()).
+func min64(a, b int64) int64 {
 	if a < b {
 		return a
 	}

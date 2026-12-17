@@ -18,14 +18,14 @@ import (
 )
 
 // pinnedUpdateKey is the release signing key the engine trusts. It is empty in
-// source; the release process sets it (and the matching private key signs the
-// bundle in CI). It holds a public key in either form release.ParseVerifyKey
-// reads: the hex of an Ed25519 key, or the three lines of a hybrid
-// (Ed25519 + ML-DSA-65) key, in which case every bundle and every SHA256SUMS
-// must carry both signatures. With no key configured here and none passed via
-// --pubkey / CAU_UPDATE_PUBKEY, `cau update` refuses to install anything —
-// fail-closed by default.
-const pinnedUpdateKey = ""
+// source; the release process sets it via -ldflags -X (and the matching private
+// key signs the bundle in CI). It holds a public key in either form
+// release.ParseVerifyKey reads: the hex of an Ed25519 key, or the three lines
+// of a hybrid (Ed25519 + ML-DSA-65) key, in which case every bundle and every
+// SHA256SUMS must carry both signatures. With no key configured here and none
+// passed via --pubkey / CAU_UPDATE_PUBKEY, `cau update` refuses to install
+// anything — fail-closed by default.
+var pinnedUpdateKey = ""
 
 // envUpdateKey overrides the pinned key with the content of a public key, in
 // either form (a hybrid key's three lines, newlines included).

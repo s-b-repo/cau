@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -56,10 +57,22 @@ const (
 	ClassGenerator = "behavior.systemd-generator"
 	// ClassBPFProgram is a pinned BPF program that no package owns.
 	ClassBPFProgram = "behavior.bpf-program"
+	// ClassBPFUnpinned is a live unpinned BPF program/link held open via a
+	// process file descriptor whose executable no package owns (T1014).
+	ClassBPFUnpinned = "behavior.bpf-program.unpinned"
+	// ClassSystemPreload is an unowned shared library configured globally in
+	// /etc/ld.so.preload (T1574.006).
+	ClassSystemPreload = "behavior.system-preload"
+	// ClassKernelTainted indicates security-relevant kernel taint flags
+	// (forced/out-of-tree/unsigned loadable module).
+	ClassKernelTainted = "behavior.kernel.tainted"
 	// ClassHiddenKernelModule is a live loadable kernel module present in
 	// /sys/module (with a refcnt) yet absent from /proc/modules — the classic
 	// LKM rootkit module-list unlinking discrepancy (T1014).
 	ClassHiddenKernelModule = "behavior.rootkit.hidden-module"
+	// ClassHiddenPID is a live task PID visible in cgroup.procs yet absent from
+	// /proc directory enumeration — classic procfs/getdents rootkit hiding (T1014).
+	ClassHiddenPID = "behavior.rootkit.hidden-pid"
 )
 
 // Finding is one observation about the host's behaviour.
@@ -80,6 +93,9 @@ type Finding struct {
 	Evidence string `json:"evidence,omitempty"`
 	// Owner is the package that owns the thing, when one does.
 	Owner string `json:"owner,omitempty"`
+	// PID and StartTicks identify the process when the finding belongs to one.
+	PID        int    `json:"pid,omitempty"`
+	StartTicks uint64 `json:"start_ticks,omitempty"`
 }
 
 // Result is the outcome of the checks.
@@ -184,7 +200,8 @@ func Check(opts Options) *Result {
 			default:
 				continue
 			}
-			for _, so := range strings.Split(value, ":") {
+			// glibc ld.so accepts both colons and spaces as separators in LD_PRELOAD/LD_AUDIT.
+			for _, so := range strings.FieldsFunc(value, func(r rune) bool { return r == ':' || r == ' ' || r == '\t' }) {
 				so = strings.TrimSpace(so)
 				if so == "" {
 					continue
@@ -199,13 +216,46 @@ func Check(opts Options) *Result {
 					r.noAnchor()
 					continue
 				}
+				ev := so
+				if p.exe != "" && p.exe != so {
+					ev = p.exe + " " + so
+				}
 				r.Findings = append(r.Findings, Finding{
-					Class:     ClassAuditLibrary,
-					Score:     4,
+					Class:      ClassAuditLibrary,
+					Score:      4,
+					Novel:      NovelAuditLibrary,
+					Technique:  "T1574.006",
+					Detail:     name + " loads a library no package owns: " + so,
+					Evidence:   ev,
+					PID:        p.pid,
+					StartTicks: p.startTicks,
+				})
+			}
+		}
+	}
+
+	// ── /etc/ld.so.preload global injector (NOVEL-007) ──
+	if data, err := safefs.ReadFile(filepath.Join(opts.Root, "etc/ld.so.preload"), 64<<10); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			if idx := strings.IndexByte(line, '#'); idx >= 0 {
+				line = line[:idx]
+			}
+			for _, so := range strings.Fields(line) {
+				owner, known := ownerOf(resolver, so)
+				if owner != "" {
+					continue
+				}
+				if !known {
+					r.noAnchor()
+					continue
+				}
+				r.Findings = append(r.Findings, Finding{
+					Class:     ClassSystemPreload,
+					Score:     7,
 					Novel:     NovelAuditLibrary,
 					Technique: "T1574.006",
-					Detail:    name + " loads a library no package owns: " + so,
-					Evidence:  p.exe,
+					Detail:    "/etc/ld.so.preload injects a library no package owns into every dynamic binary: " + so,
+					Evidence:  "/etc/ld.so.preload " + so,
 				})
 			}
 		}
@@ -223,22 +273,54 @@ func Check(opts Options) *Result {
 				continue
 			}
 			r.Findings = append(r.Findings, Finding{
-				Class:    ClassFanotify,
-				Score:    4,
-				Novel:    NovelFanotify,
-				Detail:   "a fanotify listener no package owns is watching the filesystem",
-				Evidence: p.exe,
+				Class:      ClassFanotify,
+				Score:      4,
+				Novel:      NovelFanotify,
+				Detail:     "a fanotify listener no package owns is watching the filesystem",
+				Evidence:   p.exe,
+				PID:        p.pid,
+				StartTicks: p.startTicks,
 			})
 			if mask := suppressedEvents(fan.ignored); mask != "" {
 				r.Findings = append(r.Findings, Finding{
-					Class:    ClassFanotifyMask,
-					Score:    6,
-					Novel:    NovelFanotify,
-					Detail:   "the fanotify listener suppresses events it was asked not to miss (" + mask + ")",
-					Evidence: p.exe,
+					Class:      ClassFanotifyMask,
+					Score:      6,
+					Novel:      NovelFanotify,
+					Detail:     "the fanotify listener suppresses events it was asked not to miss (" + mask + ")",
+					Evidence:   p.exe,
+					PID:        p.pid,
+					StartTicks: p.startTicks,
 				})
 			}
 		}
+	}
+
+	// ── unpinned live BPF program/link descriptors (NOVEL-010) ──
+	for _, p := range procs {
+		if len(p.bpfFDs) == 0 {
+			continue
+		}
+		if filepath.Base(p.exe) == "cau-kernel" {
+			continue
+		}
+		owner, known := ownerOf(resolver, p.exe)
+		if owner != "" {
+			continue
+		}
+		if !known {
+			r.noAnchor()
+			continue
+		}
+		r.Findings = append(r.Findings, Finding{
+			Class:      ClassBPFUnpinned,
+			Score:      5,
+			Novel:      NovelBPFProgram,
+			Technique:  "T1014",
+			Detail:     fmt.Sprintf("process pid %d (%s) holds %d unpinned BPF program/link descriptor(s) (%s) and no package owns its executable", p.pid, p.exe, len(p.bpfFDs), strings.Join(p.bpfFDs, ", ")),
+			Evidence:   p.exe,
+			PID:        p.pid,
+			StartTicks: p.startTicks,
+		})
 	}
 
 	// ── the systemd generator inventory (NOVEL-009) ──
@@ -280,12 +362,11 @@ func Check(opts Options) *Result {
 	}
 
 	// ── the pinned BPF program inventory (NOVEL-010) ──
-	programs, err := listDir(filepath.Join(opts.Root, "sys/fs/bpf"))
+	programs, err := listBPFPins(filepath.Join(opts.Root, "sys/fs/bpf"))
 	if err != nil {
 		r.Notes = append(r.Notes, "the bpffs root could not be read: "+err.Error())
 	}
-	for _, obj := range programs {
-		path := filepath.Join(opts.Root, "sys/fs/bpf", obj)
+	for _, path := range programs {
 		owner, known := ownerOf(resolver, path)
 		if owner != "" {
 			continue
@@ -295,16 +376,23 @@ func Check(opts Options) *Result {
 			continue
 		}
 		r.Findings = append(r.Findings, Finding{
-			Class:    ClassBPFProgram,
-			Score:    5,
-			Novel:    NovelBPFProgram,
-			Detail:   "a pinned BPF object no package owns is loaded into the kernel",
-			Evidence: path,
+			Class:     ClassBPFProgram,
+			Score:     5,
+			Novel:     NovelBPFProgram,
+			Technique: "T1014",
+			Detail:    "a pinned BPF object no package owns is loaded into the kernel",
+			Evidence:  path,
 		})
 	}
 
 	// ── LKM rootkit hidden-module discrepancy (T1014) ──
 	checkHiddenKernelModules(opts.ProcRoot, opts.Root, r)
+
+	// ── security-relevant kernel taint bits (T1014) ──
+	checkKernelTaint(opts.ProcRoot, r)
+
+	// ── cgroup vs /proc hidden-PID discrepancy (T1014) ──
+	checkHiddenPIDs(opts.ProcRoot, opts.Root, procs, r)
 
 	sort.SliceStable(r.Findings, func(i, j int) bool {
 		a, b := r.Findings[i], r.Findings[j]
@@ -321,12 +409,15 @@ func Check(opts Options) *Result {
 
 // procInfo is the little the checks need from one process.
 type procInfo struct {
-	pid int
-	exe string
+	pid        int
+	startTicks uint64
+	exe        string
 	// environment is the process's environment block, NUL-separated.
 	environment []string
 	// fanotify is what the process's fanotify file descriptors say.
 	fanotify []fanotifyInfo
+	// bpfFDs lists unpinned bpf-prog / bpf-link descriptors held open by the process.
+	bpfFDs []string
 }
 
 // fanotifyInfo is one fanotify file descriptor's masks.
@@ -387,35 +478,74 @@ func readProcess(procRoot string, pid int) procInfo {
 			}
 		}
 	}
-	p.fanotify = readFanotify(base)
+	if statData, err := safefs.ReadFile(filepath.Join(base, "stat"), 4<<10); err == nil {
+		p.startTicks = parseStartTicks(string(statData))
+	}
+	p.fanotify, p.bpfFDs = readProcFDs(base)
 	return p
 }
 
-// readFanotify reads the fanotify file descriptors of one process.
-//
-// The kernel describes a fanotify file descriptor in its fdinfo: the mark,
-// the mask and the events it asked not to be told about.
-func readFanotify(base string) []fanotifyInfo {
+func parseStartTicks(stat string) uint64 {
+	i := strings.LastIndexByte(stat, ')')
+	if i < 0 || i+2 >= len(stat) {
+		return 0
+	}
+	fields := strings.Fields(stat[i+2:])
+	// Field 22 of /proc/[pid]/stat is starttime; after ") " field 3 is index 0, so field 22 is index 19.
+	if len(fields) <= 19 {
+		return 0
+	}
+	v, err := strconv.ParseUint(fields[19], 10, 64)
+	if err != nil { // audit:ok malformed starttime returns 0 (unparsed sentinel)
+		return 0
+	}
+	return v
+}
+
+// readProcFDs inspects a process's open descriptors for fanotify listeners and
+// unpinned BPF program/link descriptors (without calling SYS_BPF).
+func readProcFDs(base string) ([]fanotifyInfo, []string) {
 	fds, err := os.ReadDir(filepath.Join(base, "fd"))
 	if err != nil { // audit:ok the process is gone or its descriptor table is unreadable: either way there is no listener to report
-		return nil
+		return nil, nil
 	}
 	var out []fanotifyInfo
+	var bpfFDs []string
 	for _, fd := range fds {
 		// On live /proc, every fd entry is a symlink whose target identifies
 		// the descriptor type. Checking readlink skips opening fdinfo/* for
 		// the 99.999% of descriptors that are regular files, pipes, or sockets.
 		// Synthetic test fixtures using plain files return EINVAL and still
 		// fall through to fdinfo.
-		if target, err := os.Readlink(filepath.Join(base, "fd", fd.Name())); err == nil && target != "anon_inode:[fanotify]" {
-			continue
+		target, lerr := os.Readlink(filepath.Join(base, "fd", fd.Name()))
+		if lerr == nil {
+			switch target {
+			case "anon_inode:[fanotify]":
+			case "anon_inode:bpf-prog", "anon_inode:bpf-link", "anon_inode:[bpf-prog]", "anon_inode:[bpf-link]":
+				if len(bpfFDs) < 8 {
+					label := target
+					if data, err := safefs.ReadFile(filepath.Join(base, "fdinfo", fd.Name()), 4<<10); err == nil {
+						if detail := parseBPFFDInfo(string(data)); detail != "" {
+							label = detail
+						}
+					}
+					bpfFDs = append(bpfFDs, label)
+				}
+				continue
+			default:
+				continue
+			}
 		}
 		data, err := safefs.ReadFile(filepath.Join(base, "fdinfo", fd.Name()), 8<<10)
 		if err != nil { // audit:ok one descriptor that cannot be read is one descriptor with no fanotify line in it
 			continue
 		}
 		info := fanotifyInfo{}
+		isBPF := false
 		for _, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(line, "prog_type:") || strings.HasPrefix(line, "link_type:") {
+				isBPF = true
+			}
 			mask, ok := parseFanotifyLine(line)
 			if !ok {
 				continue
@@ -425,9 +555,41 @@ func readFanotify(base string) []fanotifyInfo {
 		}
 		if info.marks > 0 {
 			out = append(out, info)
+		} else if isBPF && len(bpfFDs) < 8 {
+			if detail := parseBPFFDInfo(string(data)); detail != "" {
+				bpfFDs = append(bpfFDs, detail)
+			}
 		}
 	}
-	return out
+	return out, bpfFDs
+}
+
+func parseBPFFDInfo(data string) string {
+	var progType, progID, progTag, linkType string
+	for _, line := range strings.Split(data, "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		switch strings.TrimSpace(k) {
+		case "prog_type":
+			progType = v
+		case "prog_id":
+			progID = v
+		case "prog_tag":
+			progTag = v
+		case "link_type":
+			linkType = v
+		}
+	}
+	if progType != "" {
+		return "bpf-prog(type=" + progType + ",id=" + progID + ",tag=" + progTag + ")"
+	}
+	if linkType != "" {
+		return "bpf-link(type=" + linkType + ",prog_id=" + progID + ")"
+	}
+	return ""
 }
 
 // parseFanotifyLine reads one line of a fanotify fdinfo and returns the events
@@ -513,7 +675,15 @@ var fanotifyEvents = []struct {
 // does not want directory events is ordinary software. What is worth reporting
 // is a listener that will not hear about the loss of its own queue: it can
 // miss events without knowing it missed them.
-var fanotifySecurityEvents = []uint64{0x00004000} // FAN_Q_OVERFLOW
+// fanotifySecurityEvents are the suppressions worth reporting: queue overflow,
+// execution/open permission gating, execution observation, and close-after-write.
+var fanotifySecurityEvents = []uint64{
+	0x00004000, // FAN_Q_OVERFLOW
+	0x00040000, // FAN_OPEN_EXEC_PERM
+	0x00080000, // FAN_OPEN_PERM
+	0x00010000, // FAN_OPEN_EXEC
+	0x00000008, // FAN_CLOSE_WRITE
+}
 
 // suppressedEvents names the event classes a listener asked not to be told
 // about that matter, or returns "" when it suppressed none that matter.
@@ -583,6 +753,174 @@ func listDir(path string) ([]string, error) {
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// listBPFPins walks /sys/fs/bpf recursively (bounded, never following symlinks)
+// and returns every pinned BPF object path, including objects pinned under
+// subdirectories such as /sys/fs/bpf/tc/globals/ or /sys/fs/bpf/xdp/.
+func listBPFPins(root string) ([]string, error) {
+	if _, err := os.ReadDir(root); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	const maxBPFEntries = 1024
+	const maxBPFDepth = 5
+	var out []string
+	baseDepth := strings.Count(filepath.Clean(root), string(filepath.Separator))
+	_ = filepath.WalkDir(safefs.WalkRoot(root), func(p string, d fs.DirEntry, err error) error { // audit:ok best-effort bpffs walk; root reachability already verified by ReadDir above
+		if err != nil { // audit:ok skip unreadable bpffs subdirectories
+			return nil
+		}
+		if p == root {
+			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		depth := strings.Count(filepath.Clean(p), string(filepath.Separator)) - baseDepth
+		if d.IsDir() {
+			if depth >= maxBPFDepth {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		out = append(out, p)
+		if len(out) >= maxBPFEntries {
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	sort.Strings(out)
+	return out, nil
+}
+
+// checkKernelTaint inspects /proc/sys/kernel/tainted for security-relevant
+// loadable-module taint bits (forced load/unload, out-of-tree, unsigned).
+func checkKernelTaint(procRoot string, r *Result) {
+	raw, err := safefs.ReadFile(filepath.Join(procRoot, "sys/kernel/tainted"), 64)
+	if err != nil {
+		return
+	}
+	val, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
+	if err != nil || val == 0 {
+		return
+	}
+	var flags []string
+	if val&(1<<1) != 0 {
+		flags = append(flags, "F:forced-module")
+	}
+	if val&(1<<4) != 0 {
+		flags = append(flags, "R:forced-rmmod")
+	}
+	if val&(1<<12) != 0 {
+		flags = append(flags, "O:out-of-tree-module")
+	}
+	if val&(1<<13) != 0 {
+		flags = append(flags, "E:unsigned-module")
+	}
+	if len(flags) == 0 {
+		return
+	}
+	r.Findings = append(r.Findings, Finding{
+		Class:     ClassKernelTainted,
+		Score:     5,
+		Technique: "T1014",
+		Detail:    "kernel reports security-relevant module taint flags (" + strings.Join(flags, ", ") + ")",
+		Evidence:  filepath.Join(procRoot, "sys/kernel/tainted"),
+	})
+}
+
+// checkHiddenPIDs cross-checks PIDs recorded in cgroup.procs under
+// /sys/fs/cgroup against the numeric entries visible in /proc. A process that
+// exists in cgroup accounting and responds to /proc/<pid>/stat yet is missing
+// from /proc readdir is the classic getdents/procfs rootkit hiding discrepancy.
+func checkHiddenPIDs(procRoot, root string, procs []procInfo, r *Result) {
+	if len(procs) == 0 {
+		return
+	}
+	cgRoot := filepath.Join(root, "sys/fs/cgroup")
+	if _, err := os.ReadDir(cgRoot); err != nil {
+		return
+	}
+	visible := make(map[int]bool, len(procs))
+	for _, p := range procs {
+		visible[p.pid] = true
+	}
+	reported := map[int]bool{}
+	const maxCgroupFiles = 2048
+	filesWalked := 0
+	_ = filepath.WalkDir(safefs.WalkRoot(cgRoot), func(p string, d fs.DirEntry, err error) error { // audit:ok best-effort cgroupfs walk; ephemeral cgroups may vanish mid-scan
+		if err != nil { // audit:ok skip ephemeral or permission-restricted cgroup subdirs
+			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if d.Name() != "cgroup.procs" {
+			return nil
+		}
+		filesWalked++
+		if filesWalked > maxCgroupFiles {
+			return filepath.SkipAll
+		}
+		data, rerr := safefs.ReadFile(p, 256<<10)
+		if rerr != nil { // audit:ok skip cgroup.procs that vanished or cannot be read
+			return nil
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			pid, perr := strconv.Atoi(strings.TrimSpace(line))
+			if perr != nil || pid <= 0 || visible[pid] || reported[pid] {
+				continue
+			}
+			// Re-verify the PID is actually still alive (not a short-lived process
+			// that spawned after readProcesses finished) by checking both direct
+			// stat access AND re-checking /proc directory membership.
+			procDir := filepath.Join(procRoot, strconv.Itoa(pid))
+			if _, serr := os.Stat(filepath.Join(procDir, "stat")); serr != nil { // audit:ok process exited before verification
+				continue
+			}
+			// Re-read /proc directory once to rule out a brand-new PID spawned
+			// between readProcesses and cgroup walk.
+			if isPIDListedInProc(procRoot, pid) {
+				visible[pid] = true
+				continue
+			}
+			reported[pid] = true
+			exe, _ := os.Readlink(filepath.Join(procDir, "exe")) // audit:ok best-effort evidence enrichment; finding still emitted when exe unreadable
+			ev := procDir
+			if exe != "" {
+				ev = exe + " " + procDir
+			}
+			r.Findings = append(r.Findings, Finding{
+				Class:     ClassHiddenPID,
+				Score:     9,
+				Technique: "T1014",
+				Detail:    fmt.Sprintf("pid %d is active in %s and accessible via /proc/%d/stat yet hidden from /proc directory enumeration", pid, p, pid),
+				Evidence:  ev,
+				PID:       pid,
+			})
+		}
+		return nil
+	})
+}
+
+func isPIDListedInProc(procRoot string, pid int) bool {
+	want := strconv.Itoa(pid)
+	entries, err := os.ReadDir(procRoot)
+	if err != nil {
+		return true // fail-safe: do not claim hidden if /proc became unreadable
+	}
+	for _, e := range entries {
+		if e.Name() == want {
+			return true
+		}
+	}
+	return false
 }
 
 // checkHiddenKernelModules compares live loadable kernel modules visible under

@@ -21,7 +21,7 @@ import (
 // boundary: they are the point past which more reading cannot change a verdict.
 const (
 	maxProcs    = 65536
-	maxFDs      = 1024
+	maxFDs      = 4096
 	maxNetBytes = 16 << 20
 	maxSockets  = 1 << 17
 	// maxNetNS bounds how many network namespaces are read. A host running

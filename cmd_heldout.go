@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"text/tabwriter"
 
 	"github.com/s-b-repo/cau/internal/heldout"
@@ -235,7 +237,12 @@ func heldoutPull(args []string, stdout, stderr io.Writer) int {
 	}
 	save := func(cur *heldout.DB) error { return heldout.Save(*db, cur, key) }
 
-	stats, perr := heldout.Pull(context.Background(), d, save, opts)
+	// The pull's context comes from the terminal, not Background: Ctrl-C
+	// stops a trickling download, and Pull bounds the download phase with
+	// its own overall deadline (heldout.DefaultDownloadTimeout).
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM) // audit:ok standalone CLI context cancelled by signals
+	defer stop()
+	stats, perr := heldout.Pull(ctx, d, save, opts)
 	if lastPrint > 0 {
 		fmt.Fprintln(stderr)
 	}

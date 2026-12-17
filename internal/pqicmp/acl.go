@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -172,8 +173,8 @@ func LoadACLFile(path string) (*ACLPolicy, error) {
 	return &p, nil
 }
 
-// SaveACLFile writes the ACL policy to disk with strict mode 0600 permissions
-// because it stores the users' TOTP seeds.
+// SaveACLFile writes the ACL policy to disk atomically with strict mode 0600
+// permissions because it stores the users' TOTP seeds.
 func (p *ACLPolicy) SaveACLFile(filePath string) error {
 	p.mu.RLock()
 	data, err := json.MarshalIndent(p, "", "  ")
@@ -181,7 +182,32 @@ func (p *ACLPolicy) SaveACLFile(filePath string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filePath, append(data, '\n'), 0o600)
+	dir := filepath.Dir(filePath)
+	if dir == "" {
+		dir = "."
+	}
+	tmp, err := os.CreateTemp(dir, ".cau-acl-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, filePath)
 }
 
 // AddUser creates and enrolls a new passwordless operator with two fresh

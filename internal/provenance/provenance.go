@@ -82,6 +82,7 @@ const (
 const (
 	ManagerDpkg   = "dpkg"
 	ManagerPacman = "pacman"
+	ManagerAPK    = "apk"
 	ManagerRPM    = "rpm"
 )
 
@@ -291,12 +292,15 @@ func NewOwnerOnly(root string) *Resolver {
 func (r *Resolver) detectManager() {
 	dpkgDir := filepath.Join(r.root, "var", "lib", "dpkg")
 	pacmanDir := filepath.Join(r.root, "var", "lib", "pacman", "local")
+	apkDB := filepath.Join(r.root, "lib", "apk", "db", "installed")
 	switch {
 	case isDir(filepath.Join(dpkgDir, "info")):
 		r.manager = ManagerDpkg
 	case isDir(pacmanDir):
 		r.manager = ManagerPacman
-	case isDir(filepath.Join(r.root, "var", "lib", "rpm")), isDir(filepath.Join(r.root, "usr", "lib", "sysimage", "rpm")):
+	case isFile(apkDB):
+		r.manager = ManagerAPK
+	case rpmDBDir(r.root) != "":
 		r.manager = ManagerRPM
 	}
 }
@@ -336,7 +340,9 @@ func (r *Resolver) Summary() string {
 	case "":
 		return "no package database found under " + r.root
 	case ManagerRPM:
-		return "rpm database found under " + r.root + " (unsupported: rpm keeps its file manifest in the rpmdb, not loose files)"
+		if !r.loaded {
+			return "rpm database found under " + r.root + " (unsupported: rpm keeps its file manifest in the rpmdb and could not be queried)"
+		}
 	}
 	s := fmt.Sprintf("%s: %d package(s), %d path(s) indexed", r.manager, len(r.pkgs), r.entries)
 	if r.truncated {
@@ -359,7 +365,9 @@ func (r *Resolver) Lookup(path string, d Digests) Provenance {
 	case "":
 		return Provenance{State: Unknown}
 	case ManagerRPM:
-		return Provenance{Manager: ManagerRPM, State: Unsupported}
+		if !r.loaded {
+			return Provenance{Manager: ManagerRPM, State: Unsupported}
+		}
 	}
 	if !r.loaded {
 		return Provenance{Manager: r.manager, State: Unknown}
@@ -512,11 +520,18 @@ func (r *Resolver) load() {
 
 	dpkgDir := filepath.Join(r.root, "var", "lib", "dpkg")
 	pacmanDir := filepath.Join(r.root, "var", "lib", "pacman", "local")
+	apkDB := filepath.Join(r.root, "lib", "apk", "db", "installed")
 	switch r.manager {
 	case ManagerDpkg:
 		r.loaded = r.loadDpkg(dpkgDir)
 	case ManagerPacman:
 		r.loaded = r.loadPacman(pacmanDir)
+	case ManagerAPK:
+		r.loaded = r.loadAPK(apkDB)
+	case ManagerRPM:
+		if dir := rpmDBDir(r.root); dir != "" {
+			r.loaded = r.loadRPM(dir)
+		}
 	}
 	// Release build-only state so the resident index stays as small as possible.
 	r.pkgIndex = nil
@@ -528,6 +543,11 @@ func (r *Resolver) load() {
 func isDir(p string) bool {
 	fi, err := os.Stat(p)
 	return err == nil && fi.IsDir()
+}
+
+func isFile(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.Mode().IsRegular()
 }
 
 // loadAliases records the merged-/usr directory symlinks (/bin -> usr/bin,

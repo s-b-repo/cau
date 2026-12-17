@@ -65,6 +65,13 @@ func DefaultProduct(host string) Product {
 // the daemon itself dedupes on, so if the same incident is raised again the SIEM
 // sees the same uid and can collapse the two instead of showing a second alert.
 func OCSFIncident(inc correlate.Incident, p Product, now time.Time) map[string]any {
+	return OCSFIncidentWithActions(inc, nil, p, now)
+}
+
+// OCSFIncidentWithActions renders one correlated incident together with the
+// response actions taken by cau defend (stopped PIDs, quarantined files,
+// blocked peers) so SIEMs and dashboards see both the finding and containment.
+func OCSFIncidentWithActions(inc correlate.Incident, actions []string, p Product, now time.Time) map[string]any {
 	ms := now.UTC().UnixMilli()
 
 	severityID, severity, isAlert := 3, "Medium", false
@@ -75,6 +82,23 @@ func OCSFIncident(inc correlate.Incident, p Product, now time.Time) map[string]a
 	layers := make([]string, 0, len(inc.Layers))
 	for _, l := range inc.Layers {
 		layers = append(layers, string(l))
+	}
+
+	unmapped := map[string]any{
+		"incident":   inc,
+		"agent_host": p.Host,
+		"confirmed":  inc.Confirmed,
+		"score":      inc.Score,
+		"layers":     layers,
+		// verdict is the daemon's own tier, in the same field `cau scan`
+		// uses for a file's verdict. Without it the wire formats derived
+		// from this envelope carry the tier in severity alone, which loses
+		// the distinction the daemon actually acts on: CONFIRMED is what it
+		// would respond to, ALERT is what it leaves for a human.
+		"verdict": incidentVerdict(inc),
+	}
+	if len(actions) > 0 {
+		unmapped["actions"] = actions
 	}
 
 	ev := map[string]any{
@@ -129,19 +153,10 @@ func OCSFIncident(inc correlate.Incident, p Product, now time.Time) map[string]a
 		// class, score, technique and detail, and what confirmed it. A mapping
 		// that dropped this would make the SIEM a worse record than the host's
 		// own log, which is the opposite of forwarding.
-		"unmapped": map[string]any{
-			"incident":   inc,
-			"agent_host": p.Host,
-			"confirmed":  inc.Confirmed,
-			"score":      inc.Score,
-			"layers":     layers,
-			// verdict is the daemon's own tier, in the same field `cau scan`
-			// uses for a file's verdict. Without it the wire formats derived
-			// from this envelope carry the tier in severity alone, which loses
-			// the distinction the daemon actually acts on: CONFIRMED is what it
-			// would respond to, ALERT is what it leaves for a human.
-			"verdict": incidentVerdict(inc),
-		},
+		"unmapped": unmapped,
+	}
+	if len(actions) > 0 {
+		ev["remediation"] = map[string]any{"desc": strings.Join(actions, "; ")}
 	}
 
 	if evs := ocsfEvidences(inc); len(evs) > 0 {

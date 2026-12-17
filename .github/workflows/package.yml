@@ -19,8 +19,9 @@ on:
       - ".github/dependabot.yml"
       - ".github/workflows/wiki.yml"
   # Re-run the packaging proof by hand after a container image or a toolchain
-  # change: the three legs pin nothing but `latest`, so an upstream image move
-  # has to be provable without waiting for the next tag.
+  # change: the legs are digest-pinned, so an upstream image move has to be
+  # provable (by bumping the digest deliberately and re-running) without
+  # waiting for the next tag.
   workflow_dispatch:
   schedule:
     - cron: "47 4 * * *"
@@ -49,7 +50,12 @@ jobs:
         include:
           - {arch: amd64, runner: ubuntu-latest}
           - {arch: arm64, runner: ubuntu-24.04-arm}
-    container: debian:trixie
+    # Digest-pinned (manifest-list digest, verified against the registry):
+    # a floating tag would let an upstream image rebuild silently change
+    # every packaging leg. Dependabot's docker ecosystem is not used here
+    # (these are workflow container images, not a Dockerfile); refresh the
+    # digest deliberately after re-running this workflow by hand.
+    container: debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         # The Makefile derives the version from `git describe`, so a shallow checkout
@@ -132,8 +138,56 @@ jobs:
             # tarball that `uscan` fetches from the tag debian/watch describes,
             # and a .tar.gz from GitHub is accepted (the format matches the
             # name).
-            curl -fsSL -o "../cau_${upver}.orig.tar.gz" \
-              "https://github.com/s-b-repo/cau/archive/refs/tags/v${upver}.tar.gz"
+            # The orig tarball is GENERATED from this checkout, never fetched
+            # unverified (previously a bare curl of GitHub's tag archive, whose
+            # bytes nothing checked). The release's signed SHA256SUMS cannot be
+            # the pin here: this workflow is a gate the release waits for
+            # (release.yml waits for package.yml on a tag before publishing),
+            # so at this point the release does not exist yet — downloading its
+            # SHA256SUMS would be a cycle, and failing closed on its absence
+            # would deadlock every release. Instead: build the orig tarball
+            # from the audited checkout and verify fail-closed that its
+            # contents match that checkout (minus debian/), generate the
+            # fixed-bytes release source archive with scripts/source-archive.sh,
+            # and — when a published release already exists for this tag (a
+            # re-run after publication) — require its sha256 to match the
+            # release SHA256SUMS cau-<version>.tar.gz entry, failing otherwise.
+            orig="../cau_${upver}.orig.tar.gz"
+            tar -C "$GITHUB_WORKSPACE" --exclude=./.git --exclude=./debian \
+              --exclude=./dist --exclude=./eval-out \
+              --transform "s|^\./|cau-${upver}/|" \
+              -czf "$orig" .
+            verify_dir=$(mktemp -d)
+            trap 'rm -rf "$verify_dir"' EXIT
+            tar -xzf "$orig" -C "$verify_dir"
+            if ! diff -r --exclude=debian --exclude=.git --exclude=dist \
+                   --exclude=eval-out "$GITHUB_WORKSPACE" \
+                   "$verify_dir/cau-${upver}" > "$verify_dir/diff.txt"; then
+              echo "::error::generated orig tarball contents differ from the checkout:"
+              head -50 "$verify_dir/diff.txt"
+              exit 1
+            fi
+            rm -rf "$verify_dir"
+            trap - EXIT
+            echo "orig tarball: $(sha256sum "$orig")"
+            scripts/source-archive.sh "$upver" "../cau-${upver}.tar.gz"
+            src_sha=$(sha256sum "../cau-${upver}.tar.gz" | cut -d' ' -f1)
+            echo "release source archive sha256: $src_sha"
+            if curl -fsSL -o ../SHA256SUMS.release \
+                 "https://github.com/s-b-repo/cau/releases/download/v${upver}/SHA256SUMS"; then
+              expected=$(awk -v f="cau-${upver}.tar.gz" '$2 == f {print $1}' ../SHA256SUMS.release)
+              if [ -z "$expected" ]; then
+                echo "::error::release SHA256SUMS has no cau-${upver}.tar.gz entry"
+                exit 1
+              fi
+              if [ "$expected" != "$src_sha" ]; then
+                echo "::error::source archive sha256 $src_sha != release pin $expected"
+                exit 1
+              fi
+              echo "source archive matches the published release SHA256SUMS pin"
+            else
+              echo "::notice::no published release SHA256SUMS for v${upver} yet (this leg gates the release); orig tarball verified against the checkout instead"
+            fi
             dpkg-buildpackage -us -uc        # source + binary, unsigned
           else
             # On a branch the tree has moved past the tag, and dpkg-source
@@ -187,7 +241,7 @@ jobs:
           - {arch: arm64, runner: ubuntu-24.04-arm}
     timeout-minutes: 30
     container:
-      image: kalilinux/kali-rolling:latest
+      image: kalilinux/kali-rolling:latest@sha256:a79b63a1439fb97f56f1029996d85769660f739127ea1137e7f633b95aed9b93
       options: --user root
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -254,6 +308,79 @@ jobs:
       # fails the release when a leg is missing, the guarantee this step's
       # fail_on_unmatched_files used to give.
 
+  rpm:
+    name: Fedora (.rpm)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+    # Digest-pinned fedora:43 (verified against the registry), same rule as
+    # the other legs above.
+    container:
+      image: fedora:43@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5
+      options: --user root
+    steps:
+      # Toolchain before the checkout, as in the Arch leg: actions/checkout
+      # needs git in the container to leave a real repository behind, and
+      # scripts/source-archive.sh archives from that repository.
+      - name: Install the build toolchain
+        run: |
+          set -eu
+          dnf install -y --setopt=install_weak_deps=False \
+            git golang yara-devel pkgconf-pkg-config gcc make \
+            rpm-build systemd-rpm-macros shadow-utils tar gzip
+          go version
+          pkg-config --modversion yara
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      # Builds offline from the fixed-bytes source archive the same way
+      # scripts/source-archive.sh builds the release tarball (the spec's
+      # Source0 URL points at the published release, which does not exist
+      # yet while this leg gates it, so the local archive is supplied via
+      # _sourcedir). rpmbuild -ba runs the spec's %check (cau version plus a
+      # smoke scan of LICENSE in the buildroot).
+      - name: Build the RPM
+        run: |
+          set -euo pipefail
+          version=$(head -1 debian/changelog | sed -E 's/^[^ ]+ \(([^)]+)\).*/\1/' | sed 's/-[^-]*$//')
+          case "$version" in
+            ''|*[!0-9A-Za-z.+-]*)
+              echo "::error::invalid version from debian/changelog: $version"
+              exit 1
+              ;;
+          esac
+          echo "building cau ${version} RPM"
+          mkdir -p rpm-sources rpmbuild dist
+          scripts/source-archive.sh "$version" "$PWD/rpm-sources/cau-${version}.tar.gz"
+          rpmbuild -ba packaging/rpm/cau.spec \
+            --define "cau_version ${version}" \
+            --define "_sourcedir $PWD/rpm-sources" \
+            --define "_topdir $PWD/rpmbuild"
+          find rpmbuild/RPMS rpmbuild/SRPMS -name '*.rpm' -exec cp {} dist/ \;
+          ls -l dist/
+
+      - name: Install the RPM and smoke-test it
+        run: |
+          set -euo pipefail
+          # The binary RPM only (not the .src.rpm): install it and drive the
+          # installed binaries, as the .deb/.pkg legs drive theirs.
+          dnf install -y --nogpgcheck dist/*.x86_64.rpm
+          cau version
+          cau scan --quiet \
+            --db /usr/share/cau/signatures/hashes.txt \
+            --rules /usr/share/cau/rules \
+            /usr/share/doc/cau/README.md
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cau-fedora-rpm
+          path: dist/
+          if-no-files-found: error
+
   release-layout:
     name: verify the release layout of the built packages
     needs: [debian, kali, arch]
@@ -275,10 +402,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {arch: amd64, runner: ubuntu-latest, image: 'archlinux:latest'}
+          - {arch: amd64, runner: ubuntu-latest, image: 'archlinux:latest@sha256:7ce4d7b3fadf988721f261c0905557907eaa30f6edc3ada279b0515cdfe567bc'}
           # The official Arch image is x86_64-only. Arch Linux ARM needs its
           # native rootfs as well as a native runner; emulation masks this bug.
-          - {arch: arm64, runner: ubuntu-24.04-arm, image: 'menci/archlinuxarm:latest'}
+          - {arch: arm64, runner: ubuntu-24.04-arm, image: 'menci/archlinuxarm:latest@sha256:edfaf8eba1b7600db2e24e7a4f510628f3c5ed5dfa5f43e6f79b14cb59fd4910'}
     timeout-minutes: 30
     container: ${{ matrix.image }}
     steps:

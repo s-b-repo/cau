@@ -327,6 +327,7 @@ func renderDashboardSystemd(binPath, user, stateDir, logsDir, privPath, aclPath,
 		binPath, "pq-icmp", "dashboard",
 		"--key", privPath,
 		"--acl", aclPath,
+		"--state", filepath.Join(stateDir, "state.json"),
 		"--audit-log", auditPath,
 		"--log", alertsPath,
 		"--http", httpAddr,
@@ -373,10 +374,10 @@ ProtectControlGroups=true
 RestrictRealtime=true
 LockPersonality=true
 ReadOnlyPaths=%s
-ReadWritePaths=%s
+ReadWritePaths=%s %s
 %s
 
 [Install]
 WantedBy=multi-user.target
-`, user, user, strings.Join(args, " "), stateDir, logsDir, caps)
+`, user, user, strings.Join(args, " "), privPath, stateDir, logsDir, caps)
 }

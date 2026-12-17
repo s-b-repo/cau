@@ -3,6 +3,7 @@
 package harden
 
 import (
+	"errors"
 	"syscall"
 	"unsafe"
 )
@@ -27,7 +28,13 @@ func ProtectMemory() (applied bool, err error) {
 	flags := uint32(1)                                                                                                                 // RaiseExceptionOnInvalidHandleReference
 	ok, _, callErr := setMitigationPolicy.Call(uintptr(mitigationStrictHandle), uintptr(unsafe.Pointer(&flags)), unsafe.Sizeof(flags)) // audit:ok synchronous Win32 mitigation policy call with fixed 4-byte flags struct
 	if ok == 0 {
-		return true, callErr
+		// A failed mitigation was not applied: say so (false, err) instead
+		// of reporting hardening that is not in force. Call may return a
+		// zero errno alongside a zero result.
+		if callErr == nil || errors.Is(callErr, syscall.Errno(0)) {
+			callErr = errors.New("SetProcessMitigationPolicy(ProcessStrictHandleCheck) failed")
+		}
+		return false, callErr
 	}
 	return true, nil
 }
@@ -38,6 +45,9 @@ func LockPrivileges() (applied bool, err error) {
 	flags := uint32(1)                                                                                                                    // DisableExtensionPoints
 	ok, _, callErr := setMitigationPolicy.Call(uintptr(mitigationExtensionPoints), uintptr(unsafe.Pointer(&flags)), unsafe.Sizeof(flags)) // audit:ok synchronous Win32 mitigation policy call with fixed 4-byte flags struct
 	if ok == 0 {
+		if callErr == nil || errors.Is(callErr, syscall.Errno(0)) {
+			callErr = errors.New("SetProcessMitigationPolicy(ProcessExtensionPointDisable) failed")
+		}
 		return false, callErr
 	}
 	return true, nil

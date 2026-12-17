@@ -76,6 +76,7 @@ type entry struct {
 	size     int64
 	ext      string // lowercased extension with dot, "" when none (files only)
 	depth    int    // 0 = a root-level entry
+	extent   uint32 // extent LBA; part of the dual-tree dedup identity
 }
 
 // image is the enumerated container, consumed by the detector.
@@ -124,20 +125,36 @@ func parseISO(data []byte) *image {
 		im.volumeID = trimVolID(pvd[volumeIDOffset : volumeIDOffset+32])
 	}
 
-	// Prefer the Joliet tree (UCS-2BE names) when a usable one is present.
-	desc := pvd
-	if svd != nil {
-		desc = svd
-		im.joliet = true
+	// Walk BOTH trees when they have distinct roots. A hostile image can
+	// carry a benign Joliet tree (what a Joliet-aware mounter shows) over a
+	// primary tree holding a payload the Joliet walk would never see, and
+	// vice versa; enumerating only the preferred tree is exactly the blind
+	// spot that shape needs. When both descriptors name the same root
+	// extent (the common authored-once image) only the Joliet tree is
+	// walked, as before, so its UCS-2 names win and nothing double-counts.
+	var roots []rootSpec
+	add := func(desc []byte, joliet bool) {
+		if len(desc) < rootRecOffset+rootRecLen {
+			im.warn("truncated volume descriptor: root directory record missing")
+			return
+		}
+		root := desc[rootRecOffset : rootRecOffset+rootRecLen]
+		roots = append(roots, rootSpec{lba: leU32(root, recExtentLE), length: leU32(root, recDataLenLE), joliet: joliet})
 	}
-	if len(desc) < rootRecOffset+rootRecLen {
-		im.warn("truncated volume descriptor: root directory record missing")
+	if svd != nil {
+		im.joliet = true
+		add(svd, true)
+	}
+	if pvd != nil {
+		add(pvd, false)
+	}
+	if len(roots) == 0 {
 		return im
 	}
-	root := desc[rootRecOffset : rootRecOffset+rootRecLen]
-	rootLBA := leU32(root, recExtentLE)
-	rootLen := leU32(root, recDataLenLE)
-	im.walk(data, rootLBA, rootLen)
+	if len(roots) == 2 && roots[0].lba == roots[1].lba && roots[0].length == roots[1].length {
+		roots = roots[:1] // same root: Joliet names, walked once (as before)
+	}
+	im.walkRoots(data, roots)
 	return im
 }
 
@@ -192,6 +209,42 @@ func isJoliet(vd []byte) bool {
 	return false
 }
 
+// rootSpec is one volume descriptor's root directory to walk.
+type rootSpec struct {
+	lba, length uint32
+	joliet      bool
+}
+
+// entryKey is the dual-tree dedup identity: cleaned path (compared
+// case-insensitively, since the PVD upper-cases d-character names the Joliet
+// tree spells in mixed case) plus extent and kind.
+type entryKey struct {
+	name   string
+	extent uint32
+	isDir  bool
+}
+
+// walkState carries the caps and dedup sets across every tree walked for one
+// image, so two trees share one budget instead of each getting a fresh one.
+type walkState struct {
+	visited map[uint32]bool
+	seen    map[entryKey]bool
+	records int
+	sectors int
+}
+
+func (im *image) walkRoots(data []byte, roots []rootSpec) {
+	st := &walkState{
+		visited: make(map[uint32]bool),
+		seen:    make(map[entryKey]bool),
+	}
+	for _, r := range roots {
+		if im.walkTree(data, r, st) {
+			return // a shared cap stopped the enumeration
+		}
+	}
+}
+
 // dirJob is one directory extent queued for enumeration.
 type dirJob struct {
 	lba      uint32
@@ -200,15 +253,17 @@ type dirJob struct {
 	inHidden bool // this extent is inside a hidden directory
 }
 
-// walk enumerates the directory tree from the root extent with an explicit
-// queue (no recursion). Every access is range-checked and every cap is
-// honoured; a visited-set of extent LBAs makes a self-referential or shared
-// extent terminate rather than loop.
-func (im *image) walk(data []byte, rootLBA, rootLen uint32) {
-	visited := map[uint32]bool{rootLBA: true}
-	queue := []dirJob{{lba: rootLBA, length: rootLen, depth: 0}}
-	records := 0
-	sectors := 0
+// walkTree enumerates one descriptor's directory tree with an explicit
+// queue (no recursion), sharing caps and dedup state across trees. Every
+// access is range-checked and every cap is honoured; a visited-set of extent
+// LBAs makes a self-referential or shared extent terminate rather than loop.
+// It reports whether a shared cap stopped the whole enumeration.
+func (im *image) walkTree(data []byte, root rootSpec, st *walkState) bool {
+	if st.visited[root.lba] {
+		return false
+	}
+	st.visited[root.lba] = true
+	queue := []dirJob{{lba: root.lba, length: root.length, depth: 0}}
 
 	for qi := 0; qi < len(queue); qi++ {
 		job := queue[qi]
@@ -219,11 +274,11 @@ func (im *image) walk(data []byte, rootLBA, rootLen uint32) {
 		}
 
 		for s := 0; s < numSectors; s++ {
-			if sectors >= maxSectorsRead {
+			if st.sectors >= maxSectorsRead {
 				im.warn("directory-sector read cap reached")
-				return
+				return true
 			}
-			sectors++
+			st.sectors++
 			off := (int64(job.lba) + int64(s)) * sectorSize
 			if off < 0 || off+sectorSize > int64(len(data)) {
 				im.warn("directory extent runs past the end of the image")
@@ -243,10 +298,10 @@ func (im *image) walk(data []byte, rootLBA, rootLen uint32) {
 				rec := sec[pos : pos+recLen]
 				pos += recLen
 
-				records++
-				if records > maxDirRecords {
+				st.records++
+				if st.records > maxDirRecords {
 					im.warn("directory-record cap reached")
-					return
+					return true
 				}
 
 				fidLen := int(rec[recFileIDLen])
@@ -271,26 +326,33 @@ func (im *image) walk(data []byte, rootLBA, rootLen uint32) {
 				dataLen := leU32(rec, recDataLenLE)
 				size := int64(dataLen)
 
-				name := cleanName(decodeName(id, im.joliet))
+				name := cleanName(decodeName(id, root.joliet))
 				if name == "" {
 					continue
 				}
 				effHidden := ownHidden || job.inHidden
 
-				if len(im.entries) < maxEntries {
-					im.entries = append(im.entries, entry{
-						name:     name,
-						isDir:    isDir,
-						isHidden: effHidden,
-						size:     size,
-						ext:      extOf(name),
-						depth:    job.depth,
-					})
+				// Dual-tree dedup: the same path+extent seen through the
+				// other descriptor's tree is one entry, not two.
+				key := entryKey{name: strings.ToLower(name), extent: extent, isDir: isDir}
+				if !st.seen[key] {
+					st.seen[key] = true
+					if len(im.entries) < maxEntries {
+						im.entries = append(im.entries, entry{
+							name:     name,
+							isDir:    isDir,
+							isHidden: effHidden,
+							size:     size,
+							ext:      extOf(name),
+							depth:    job.depth,
+							extent:   extent,
+						})
+					}
 				}
 
-				if isDir && job.depth+1 <= maxDepth && !visited[extent] {
+				if isDir && job.depth+1 <= maxDepth && !st.visited[extent] {
 					if len(queue) < maxDirsQueued {
-						visited[extent] = true
+						st.visited[extent] = true
 						queue = append(queue, dirJob{
 							lba:      extent,
 							length:   dataLen,
@@ -309,6 +371,7 @@ func (im *image) walk(data []byte, rootLBA, rootLen uint32) {
 			}
 		}
 	}
+	return false
 }
 
 // ── decoding helpers ─────────────────────────────────────────────────────────

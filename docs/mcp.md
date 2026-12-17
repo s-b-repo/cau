@@ -35,18 +35,40 @@ cau-mcp --root /path/to/scan [--db ...] [--rules ...] [--fuzzy-db ...]
 `cau-mcp` reads requests on stdin and writes responses on stdout; all logging
 goes to stderr, so the stdout stream stays a clean JSON-RPC channel.
 
-To serve the HTTP transport instead, bind an address (loopback is strongly
-recommended — anyone who can reach the socket can drive the scanner within the
-`--root` sandbox). Requests carrying a browser `Origin` other than loopback are
-refused with 403, so a web page cannot reach the server through the analyst's
-browser; clients that send no `Origin`, as agents and SDKs do, are unaffected:
+To serve the HTTP transport instead, bind an address. HTTP authentication is
+a bearer token: pass `--token <token>` or set `$CAU_MCP_TOKEN` (the flag
+wins). When a token is configured, every HTTP request must present
+`Authorization: Bearer <token>` (compared in constant time) or it is refused
+with 401. Binding a **non-loopback** address without a token is a startup
+refusal, not a warning — anyone who could reach such a socket could
+otherwise drive the scanner within the `--root` sandbox with no credential
+at all:
 
 ```
-cau-mcp --root /path/to/scan --http 127.0.0.1:8923
+cau-mcp --root /path/to/scan --http 127.0.0.1:8923            # loopback, no token needed for read tools
+cau-mcp --root /path/to/scan --http 0.0.0.0:8923 --token …    # non-loopback requires the token
 ```
+
+One tool is held to a higher bar: `add_signature` **mutates** the signature
+database, so over HTTP it additionally requires a configured, validly
+presented token even on loopback — loopback alone does not authenticate a
+network endpoint. With no token configured the tool is refused over HTTP
+while the read tools keep working; over stdio it is unchanged (the trust
+boundary there is the parent process that spawned the server, and no token
+applies). The `honesty_index` tool reads only operator-configured paths and
+is likewise behind the HTTP token whenever one is configured.
+
+Requests carrying a browser `Origin` other than loopback are additionally
+refused with 403, so a web page cannot reach the server through the
+analyst's browser; clients that send no `Origin`, as agents and SDKs do,
+are unaffected by that check:
 
 ```
 curl -s -X POST localhost:8923/mcp \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mitre_coverage","arguments":{}}}'
+
+# with a token configured:
+curl -s -X POST localhost:8923/mcp -H "Authorization: Bearer $CAU_MCP_TOKEN" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mitre_coverage","arguments":{}}}'
 ```
 
@@ -79,11 +101,15 @@ allowlist** given with one or more `--root` flags:
 
 - Every path a tool touches must resolve — with all symlinks followed — to a
   location inside a root. A symlink *inside* a root that points *outside* it is
-  rejected, not followed. (Honest limit: access is by resolved path, not a
-  retained `O_NOFOLLOW` descriptor, so a component swapped for an out-of-root
-  symlink in the window between resolution and open is a residual TOCTOU; the
-  confinement holds against static layouts and resolve-time symlinks, not an
-  attacker racing component swaps inside a granted root.)
+  rejected, not followed. The analysis tools (`peel_file`, `firmware_image`,
+  `boot_scan`, `hardware_identity`, `eval_report`, `yara_test_rule` paths)
+  re-verify containment immediately before reading, so a component swapped
+  after resolution fails instead of being read. (Residual limit, stated
+  honestly: access is by path, not a retained `O_NOFOLLOW` descriptor, so the
+  small window between that re-verification and the open itself remains a
+  TOCTOU; the confinement holds against static layouts, resolve-time
+  symlinks and post-resolution swaps caught by the re-check, not an attacker
+  racing component swaps inside a granted root in that last window.)
 - Rule text given to `yara_test_rule` cannot use `include`: compiling it would
   otherwise read any file the server can, past these roots. Rule files in the
   operator's own rules directory keep theirs.

@@ -25,8 +25,12 @@ func Classes() []Class {
 			"a layer chain that outlived the per-sample budget wall — rendered first-class as peel-exhausted, never silent-clean"},
 		{"peel.deep-chain", Technique, Novel, 30,
 			"four or more layers peeled, whatever is at the bottom — 15 a layer past the second, so it flags alone from six"},
-		{"peel.rule-match", Technique, Novel, 40,
+		{"peel.rule-match", Technique, Novel, 60,
 			"a detection rule matched a decoded layer: the content only appears after the layers are peeled"},
+		{"peel.tradecraft-match", Technique, Novel, 55,
+			"a behavioural tradecraft detector matched a decoded layer"},
+		{"peel.stego-match", Technique, Novel, 30,
+			"an invisible-codepoint stego channel matched a decoded layer"},
 		{"peel.indicator-match", Technique, Novel, 25,
 			"a heuristic indicator matched a decoded layer"},
 	}

@@ -96,8 +96,10 @@ type Index struct {
 
 // Tool names the build that produced the index.
 type Tool struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
+	Name          string `json:"name"`
+	Version       string `json:"version"`
+	ContentDigest string `json:"content_digest,omitempty"`
+	ContentDrift  string `json:"content_drift,omitempty"`
 }
 
 // Coverage is the ATT&CK coverage section. A null count means "not known",
@@ -265,8 +267,10 @@ type Drift struct {
 
 // Inputs is everything Build needs.
 type Inputs struct {
-	Tool    string
-	Version string
+	Tool          string
+	Version       string
+	ContentDigest string
+	ContentDrift  string
 	// Generated is the document timestamp. The zero time suppresses it.
 	Generated time.Time
 	Coverage  CoverageInput
@@ -355,8 +359,13 @@ var notClaimed = []string{
 func Build(in Inputs) *Index {
 	ix := &Index{
 		SchemaVersion: SchemaVersion,
-		Tool:          Tool{Name: in.Tool, Version: in.Version},
-		NotClaimed:    append([]string(nil), notClaimed...),
+		Tool: Tool{
+			Name:          in.Tool,
+			Version:       in.Version,
+			ContentDigest: in.ContentDigest,
+			ContentDrift:  in.ContentDrift,
+		},
+		NotClaimed: append([]string(nil), notClaimed...),
 	}
 	if !in.Generated.IsZero() {
 		ts := in.Generated.UTC().Format(time.RFC3339)

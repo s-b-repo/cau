@@ -22,6 +22,10 @@ func cmdInventory(args []string, stdout, stderr io.Writer) int {
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: cau inventory [--format text|json]")
 		fmt.Fprintln(stderr, "Report registered system software from local package and installer records.")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "Flags:")
+		fmt.Fprintln(stderr, "  --format <fmt>  output format: text or json (default text)")
+		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes: 0 complete, 2 incomplete or unavailable, 3 failed, 4 usage.")
 	}
 	if err := fs.Parse(interspersed(fs, args)); err != nil {

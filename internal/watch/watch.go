@@ -37,4 +37,9 @@ const (
 	// ransomware signature — a whole data tree changing extension in one
 	// pass — so the kind is preserved rather than flattened to "appeared".
 	KindRenamed
+	// KindSymlink is a symlink created inside a watched tree when the caller
+	// opted into symlink target notifications (SetReportSymlinks). The watcher
+	// never follows or walks the symlink itself; the consumer may resolve a
+	// regular-file target with bounded depth for read-only scanning.
+	KindSymlink
 )

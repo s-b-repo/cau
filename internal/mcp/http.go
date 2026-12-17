@@ -1,11 +1,17 @@
 package mcp
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
+	"sync"
+	"time"
 )
 
 // HTTP transport (the MCP "streamable HTTP" transport, JSON subset).
@@ -32,14 +38,113 @@ func (s *Server) HTTPHandler() http.Handler {
 	return http.HandlerFunc(s.serveHTTP)
 }
 
+// CheckHTTPBind refuses a non-loopback bind with no configured token: at
+// startup, not as a warning — anyone who can reach a non-loopback socket
+// could otherwise drive the scanner (and, token gates aside, read every
+// file under the --root sandbox) with no credential at all.
+func CheckHTTPBind(addr, token string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("mcp: invalid --http address %q: %w", addr, err)
+	}
+	if token == "" && !IsLoopbackHost(host) {
+		return fmt.Errorf("mcp: refusing to bind non-loopback address %q without a bearer token: pass --token or set $CAU_MCP_TOKEN, or bind loopback (127.0.0.1)", addr)
+	}
+	return nil
+}
+
+// bearerValid reports whether header is `Authorization: Bearer <token>`
+// matching the configured token, compared in constant time over digests so
+// length and prefix timing do not leak the token.
+func bearerValid(header, token string) bool {
+	if token == "" {
+		return false
+	}
+	parts := strings.Fields(header)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+		return false
+	}
+	presented := sha256.Sum256([]byte(parts[1]))
+	want := sha256.Sum256([]byte(token))
+	return subtle.ConstantTimeCompare(presented[:], want[:]) == 1
+}
+
+type authFailWindow struct {
+	count int
+	since time.Time
+}
+
+var (
+	mcpAuthFailMu sync.Mutex
+	mcpAuthFails  = map[string]*authFailWindow{}
+)
+
+const (
+	mcpAuthFailLimit  = 60
+	mcpAuthFailWindow = time.Minute
+)
+
+func checkMCPAuthRateLimit(remoteAddr string, now time.Time) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	mcpAuthFailMu.Lock()
+	defer mcpAuthFailMu.Unlock()
+	w := mcpAuthFails[host]
+	if w == nil || now.Sub(w.since) > mcpAuthFailWindow {
+		return true
+	}
+	return w.count < mcpAuthFailLimit
+}
+
+func recordMCPAuthFailure(remoteAddr string, now time.Time) {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	mcpAuthFailMu.Lock()
+	defer mcpAuthFailMu.Unlock()
+	if len(mcpAuthFails) > 4096 {
+		for k, w := range mcpAuthFails {
+			if now.Sub(w.since) > mcpAuthFailWindow {
+				delete(mcpAuthFails, k)
+			}
+		}
+	}
+	w := mcpAuthFails[host]
+	if w == nil || now.Sub(w.since) > mcpAuthFailWindow {
+		mcpAuthFails[host] = &authFailWindow{count: 1, since: now}
+		return
+	}
+	w.count++
+}
+
 func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if !allowedOrigin(r.Header.Get("Origin")) {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
 	}
+	now := time.Now()
+	if s.deps.HTTPToken != "" && !checkMCPAuthRateLimit(r.RemoteAddr, now) {
+		http.Error(w, "too many authentication failures", http.StatusTooManyRequests)
+		return
+	}
+	// When a token is configured it is required on every request, loopback
+	// or not. (Unconfigured loopback stays open to local agents — except
+	// add_signature, which dispatchEnv refuses; and unconfigured
+	// non-loopback does not start at all, per CheckHTTPBind at the binary's
+	// startup; embedders mounting HTTPHandler should call it too.)
+	authed := bearerValid(r.Header.Get("Authorization"), s.deps.HTTPToken)
+	if s.deps.HTTPToken != "" && !authed {
+		recordMCPAuthFailure(r.RemoteAddr, now)
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	switch r.Method {
 	case http.MethodPost:
-		s.handleHTTPPost(w, r)
+		s.handleHTTPPost(w, r, transportEnv{http: true, tokenOK: authed})
 	case http.MethodDelete:
 		// Session termination. This server keeps no session state, so there is
 		// nothing to tear down.
@@ -79,7 +184,7 @@ func IsLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-func (s *Server) handleHTTPPost(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleHTTPPost(w http.ResponseWriter, r *http.Request, env transportEnv) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxHTTPBody))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, rpcResponse{
@@ -97,7 +202,7 @@ func (s *Server) handleHTTPPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.callMu.Lock()
-	result, rerr := s.dispatch(&req)
+	result, rerr := s.dispatchEnv(&req, env)
 	s.callMu.Unlock()
 
 	// A notification (no id) expects no response body.

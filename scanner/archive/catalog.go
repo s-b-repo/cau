@@ -38,7 +38,9 @@ func Classes() []Class {
 func baseClasses() []Class {
 	return []Class{
 		{"archive.bomb", "", "", scoreBomb,
-			"declared uncompressed size is a decompression-bomb profile (high ratio over a real absolute floor, or very large on its own)"},
+			"effective uncompressed size (max of declared and actually inflated) is a decompression-bomb profile (high ratio over a real absolute floor, or very large on its own)"},
+		{"archive.size-mismatch", techObfuscated, "", scoreSizeMismatch,
+			"a member inflates materially past the size its central-directory header declares (lying size header)"},
 		{"archive.path-traversal", "", "", scorePathTraversal,
 			"a member name escapes the extraction root (absolute, drive-qualified, or containing \"..\" — Zip-Slip)"},
 		{"archive.lure-double-extension", techMasquerade, "", scoreLureDoubleExt,

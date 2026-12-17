@@ -3,6 +3,7 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"sort"
 	"strings"
@@ -151,9 +152,21 @@ type toolCallParams struct {
 }
 
 func (s *Server) onToolsCall(raw json.RawMessage) (interface{}, *rpcError) {
+	return s.onToolsCallEnv(raw, transportEnv{})
+}
+
+func (s *Server) onToolsCallEnv(raw json.RawMessage, env transportEnv) (interface{}, *rpcError) {
 	var p toolCallParams
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, errf(codeInvalidParams, "invalid tools/call params: %v", err)
+	}
+	// add_signature is the one mutating tool. Over HTTP it requires a
+	// configured, validly presented bearer token even on loopback — an
+	// unauthenticated network endpoint must not rewrite the signature
+	// database. On stdio the parent process is the trust boundary and no
+	// token applies.
+	if p.Name == "add_signature" && env.http && !env.tokenOK {
+		return toolErr("add_signature: refused over HTTP without a configured valid bearer token (--token / $CAU_MCP_TOKEN)")
 	}
 	switch p.Name {
 	case "scan_file":
@@ -309,6 +322,9 @@ func (s *Server) toolScanFile(raw json.RawMessage) (interface{}, *rpcError) {
 	if err != nil {
 		return toolErr("scan_file: %v", err)
 	}
+	if verr := s.deps.Sandbox.Verify(real); verr != nil {
+		return toolErr("scan_file: %v", verr)
+	}
 	r, h := s.deps.Engine.ScanFile(real)
 	r.FilePath = args.Path // report the path the caller gave, not the resolved realpath
 	return jsonResult(s.summarize(r, h))
@@ -338,8 +354,30 @@ func (s *Server) toolScanDir(raw json.RawMessage) (interface{}, *rpcError) {
 	if err != nil {
 		return toolErr("scan_dir: %v", err)
 	}
+	if verr := s.deps.Sandbox.Verify(real); verr != nil {
+		return toolErr("scan_dir: %v", verr)
+	}
 	sum := dirSummary{Path: args.Path}
-	s.deps.Engine.ScanDirectoryEach(real, func(r scanner.ScanResult, h *scanner.HeuristicResult) {
+	// Copy engine settings to enforce Sandbox.MaxBytes() and sandbox containment
+	// on every directory member without mutating the shared engine.
+	eng := *s.deps.Engine
+	maxBytes := s.deps.Sandbox.MaxBytes()
+	prevSkip := eng.SkipFile
+	eng.SkipFile = func(p string, d fs.DirEntry) bool {
+		if maxBytes > 0 && d != nil {
+			if info, ierr := d.Info(); ierr == nil && info.Size() > maxBytes {
+				return true
+			}
+		}
+		if s.deps.Sandbox.Verify(p) != nil {
+			return true
+		}
+		if prevSkip != nil {
+			return prevSkip(p, d)
+		}
+		return false
+	}
+	eng.ScanDirectoryEach(real, func(r scanner.ScanResult, h *scanner.HeuristicResult) {
 		sum.Files++
 		suspicious := isSuspicious(r)
 		switch r.Verdict {
@@ -403,6 +441,9 @@ func isSuspicious(r scanner.ScanResult) bool {
 	if r.Peel != nil && r.Peel.Detected() {
 		return true
 	}
+	if r.Tradecraft != nil && r.Tradecraft.Detected() {
+		return true
+	}
 	return false
 }
 
@@ -455,6 +496,9 @@ func (s *Server) toolExplainVerdict(raw json.RawMessage) (interface{}, *rpcError
 	real, _, err := s.deps.Sandbox.ResolveFile(args.Path)
 	if err != nil {
 		return toolErr("explain_verdict: %v", err)
+	}
+	if verr := s.deps.Sandbox.Verify(real); verr != nil {
+		return toolErr("explain_verdict: %v", verr)
 	}
 	r, h := s.deps.Engine.ScanFile(real)
 	r.FilePath = args.Path

@@ -171,6 +171,7 @@ type Dashboard struct {
 	commands      []*SeriousCommand
 	policies      []FleetPolicyEntry
 	enrollTokens  []EnrollToken
+	seenAgentSigs map[string]int64
 	logMu         sync.Mutex
 	nextID        atomic.Uint64
 	decryptErrors atomic.Uint64
@@ -226,6 +227,7 @@ func NewDashboard(opts DashboardOptions) (*Dashboard, error) {
 		commands:      make([]*SeriousCommand, 0, 32),
 		policies:      make([]FleetPolicyEntry, 0, 16),
 		enrollTokens:  make([]EnrollToken, 0, 8),
+		seenAgentSigs: map[string]int64{},
 	}
 	if d.logPath != "" {
 		d.loadExistingAlerts()
@@ -1223,6 +1225,11 @@ func (d *Dashboard) handleAgentRegister(w http.ResponseWriter, r *http.Request) 
 	clientIP := ResolveClientIP(r, d.cf)
 	now := time.Now().UTC()
 	d.mu.Lock()
+	if !d.recordAgentSigLocked("reg|"+req.AgentID+"|"+strings.TrimSpace(req.SignatureB64), now.Unix()) {
+		d.mu.Unlock()
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "replayed agent registration request"})
+		return
+	}
 	existing, already := d.agents[req.AgentID]
 	if already && !bytes.Equal(existing.Ed25519Pub, pubRaw) {
 		d.mu.Unlock()
@@ -1327,6 +1334,11 @@ func (d *Dashboard) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "agent signature invalid"})
 		return
 	}
+	if !d.recordAgentSigLocked("poll|"+req.AgentID+"|"+strings.TrimSpace(req.SignatureB64), time.Now().UTC().Unix()) {
+		d.mu.Unlock()
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "replayed agent poll request"})
+		return
+	}
 	if agent.Status == "suspended" {
 		d.mu.Unlock()
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "agent is suspended"})
@@ -1352,6 +1364,12 @@ func (d *Dashboard) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 			pending = append(pending, *cmd)
 		}
 	}
+	matchedPolicies := make([]FleetPolicyEntry, 0)
+	for _, pol := range d.policies {
+		if agentMatchesTargets(agent, pol.Targets) {
+			matchedPolicies = append(matchedPolicies, pol)
+		}
+	}
 	if len(pending) > 0 {
 		_ = d.saveStateLocked()
 	}
@@ -1371,6 +1389,7 @@ func (d *Dashboard) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 		"cipher_suite":    CipherSuite,
 		"count":           len(pending),
 		"pq_envelope_b64": base64.StdEncoding.EncodeToString(sealed),
+		"policies":        matchedPolicies,
 	})
 }
 
@@ -1411,15 +1430,53 @@ func (d *Dashboard) handleAgentAck(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "agent signature invalid"})
 		return
 	}
+	if !d.recordAgentSigLocked("ack|"+req.AgentID+"|"+req.CommandID+"|"+strings.TrimSpace(req.SignatureB64), time.Now().UTC().Unix()) {
+		d.mu.Unlock()
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "replayed agent ack request"})
+		return
+	}
 	for _, cmd := range d.commands {
 		if cmd.CommandID == req.CommandID {
 			if cmd.AgentReceipts == nil {
 				cmd.AgentReceipts = map[string]string{}
 			}
 			cmd.AgentReceipts[req.AgentID] = req.Status + ": " + req.Detail
-			cmd.Status = "completed"
 			if cmd.Action == PermCommandIsolate && strings.EqualFold(req.Status, "executed") {
-				agent.Status = "isolated"
+				if strings.EqualFold(strings.TrimSpace(cmd.Artifact), "unisolate") {
+					agent.Status = "active"
+				} else {
+					agent.Status = "isolated"
+				}
+			}
+			allAcked := true
+			for _, a := range d.agents {
+				if a.Status == "suspended" {
+					continue
+				}
+				if agentMatchesTargets(a, cmd.Targets) {
+					if _, done := cmd.AgentReceipts[a.AgentID]; !done {
+						allAcked = false
+						break
+					}
+				}
+			}
+			if allAcked {
+				anyOK, anyFail := false, false
+				for _, rcpt := range cmd.AgentReceipts {
+					if strings.HasPrefix(strings.ToLower(rcpt), "failed:") || strings.HasPrefix(strings.ToLower(rcpt), "error:") {
+						anyFail = true
+					} else {
+						anyOK = true
+					}
+				}
+				switch {
+				case anyFail && !anyOK:
+					cmd.Status = "failed"
+				case anyFail && anyOK:
+					cmd.Status = "partial"
+				default:
+					cmd.Status = "completed"
+				}
 			}
 			break
 		}
@@ -1429,6 +1486,24 @@ func (d *Dashboard) handleAgentAck(w http.ResponseWriter, r *http.Request) {
 
 	d.audit.Record(req.AgentID, clientIP, "agent:ack", []string{req.AgentID}, req.CommandID, "", "allow", req.Status+": "+req.Detail)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "recorded"})
+}
+
+func (d *Dashboard) recordAgentSigLocked(key string, nowUnix int64) bool {
+	if d.seenAgentSigs == nil {
+		d.seenAgentSigs = map[string]int64{}
+	}
+	if len(d.seenAgentSigs) > 1024 {
+		for k, ts := range d.seenAgentSigs {
+			if nowUnix-ts > 600 {
+				delete(d.seenAgentSigs, k)
+			}
+		}
+	}
+	if ts, exists := d.seenAgentSigs[key]; exists && nowUnix-ts <= 600 {
+		return false
+	}
+	d.seenAgentSigs[key] = nowUnix
+	return true
 }
 
 func (d *Dashboard) handleIngestShard(w http.ResponseWriter, r *http.Request) {

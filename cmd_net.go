@@ -23,6 +23,8 @@ func netUsage(w io.Writer) {
        cau net unblock <address>… [flags]
        cau net blocks [flags]
        cau net clear [flags]
+       cau net isolate [--allow <ip|cidr>] [flags]
+       cau net unisolate [flags]
        cau net dns [flags]
 
 Point-in-time threat scan of the host's network plane. macOS and Windows read
@@ -78,9 +80,11 @@ Flags:
   --dry-run           print the firewall commands and run none of them
   --backend <name>    force nftables, iptables, wfp, or pf
   --ledger <path>     append every block to this file with its reason
-  --reason <text>     with 'block': why this address is being blocked, for the
-                      ledger, so 'cau net blocks' can say who asked and why
   --proc-root <dir>  --etc-root <dir>   override /proc and /etc (testing)
+
+Subcommand notes: 'cau net block' and 'cau net isolate' also accept --reason
+for the ledger; 'cau net isolate' accepts repeatable --allow <ip|cidr> to keep
+management/SIEM/SSH endpoints reachable during containment.
 
 Exit codes: 0 nothing flagged, 1 one or more findings, 2 unavailable or
 incomplete collection, 3 run failed, 4 usage.
@@ -142,12 +146,14 @@ func (n *netFlags) blocker() (*netblock.Blocker, error) {
 		ledger = netblock.DefaultLedger("")
 	}
 	return netblock.Open(netblock.Options{
-		TTL:     ttl,
-		DryRun:  n.dryRun,
-		Backend: netblock.Backend(n.backend),
-		Protect: netblock.LocalProtect(n.procRoot, n.etcRoot),
-		Ledger:  ledger,
-		Sever:   n.sever,
+		TTL:      ttl,
+		DryRun:   n.dryRun,
+		Backend:  netblock.Backend(n.backend),
+		Protect:  netblock.LocalProtect(n.procRoot, n.etcRoot),
+		ProcRoot: n.procRoot,
+		EtcRoot:  n.etcRoot,
+		Ledger:   ledger,
+		Sever:    n.sever,
 	})
 }
 
@@ -162,10 +168,14 @@ func cmdNet(args []string, stdout, stderr io.Writer) int {
 		switch args[0] {
 		case "block", "unblock", "blocks", "clear":
 			return cmdNetBlock(args[0], args[1:], stdout, stderr)
+		case "isolate":
+			return cmdNetIsolate(args[1:], stdout, stderr)
+		case "unisolate":
+			return cmdNetUnisolate(args[1:], stdout, stderr)
 		case "dns":
 			return cmdNetDNS(args[1:], stdout, stderr)
 		default:
-			return fail(stderr, report.ExitUsage, "unknown 'cau net' subcommand %q: block, unblock, blocks, clear or dns", args[0])
+			return fail(stderr, report.ExitUsage, "unknown 'cau net' subcommand %q: block, unblock, blocks, clear, isolate, unisolate or dns", args[0])
 		}
 	}
 
@@ -482,4 +492,56 @@ func printCommands(w io.Writer, b *netblock.Blocker, dryRun bool) {
 	for _, c := range b.Commands() {
 		fmt.Fprintf(w, "   %s\n", report.TermSafe(c))
 	}
+}
+
+func cmdNetIsolate(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("net isolate", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var nf netFlags
+	nf.bind(fs)
+	var allow multiFlag
+	fs.Var(&allow, "allow", "management/SIEM/SSH IP or CIDR kept reachable during isolation (repeatable)")
+	reason := fs.String("reason", "operator host isolation", "reason recorded in the ledger")
+	if err := fs.Parse(interspersed(fs, args)); err != nil {
+		return report.ExitUsage
+	}
+	if fs.NArg() != 0 {
+		return fail(stderr, report.ExitUsage, "cau net isolate takes no positional arguments")
+	}
+	b, err := nf.blocker()
+	if err != nil {
+		return fail(stderr, report.ExitRunFailed, "%v", err)
+	}
+	defer func() { _ = b.Close() }()
+	what, err := b.Isolate([]string(allow), *reason)
+	if err != nil {
+		return fail(stderr, report.ExitRunFailed, "%v", err)
+	}
+	fmt.Fprintf(stdout, " [isolate] %s\n", report.TermSafe(what))
+	printCommands(stdout, b, nf.dryRun)
+	return report.ExitOK
+}
+
+func cmdNetUnisolate(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("net unisolate", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var nf netFlags
+	nf.bind(fs)
+	if err := fs.Parse(interspersed(fs, args)); err != nil {
+		return report.ExitUsage
+	}
+	if fs.NArg() != 0 {
+		return fail(stderr, report.ExitUsage, "cau net unisolate takes no positional arguments")
+	}
+	b, err := nf.blocker()
+	if err != nil {
+		return fail(stderr, report.ExitRunFailed, "%v", err)
+	}
+	defer func() { _ = b.Close() }()
+	if err := b.Unisolate(); err != nil {
+		return fail(stderr, report.ExitRunFailed, "%v", err)
+	}
+	fmt.Fprintln(stdout, " [unisolate] host network isolation lifted")
+	printCommands(stdout, b, nf.dryRun)
+	return report.ExitOK
 }

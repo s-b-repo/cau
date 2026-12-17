@@ -8,11 +8,13 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/s-b-repo/cau/internal/nativecmd"
 	"github.com/s-b-repo/cau/internal/procscan"
 	"github.com/s-b-repo/cau/internal/report"
 )
@@ -62,7 +64,11 @@ Flags:
                       processes (the guard records the process's start time, so
                       an event is matched to the process it happened to)
   --feed <path>      abuse-intel feed to match process command lines against
-  --proc-root <dir>  override /proc (testing)
+  --proc-root <dir>  override /proc (testing). With --respond this needs
+                      --allow-live-pids: fixture PIDs are signalled on the
+                      live kernel
+  --allow-live-pids  with --respond and a non-default --proc-root, signal the
+                      live PIDs the fixture names (dangerous; testing only)
 
 Exit codes: 0 nothing flagged, 1 one or more processes flagged, 2 unavailable
 or incomplete collection, 4 usage.
@@ -81,6 +87,7 @@ func cmdPs(args []string, stdout, stderr io.Writer) int {
 	respondScore := fs.Int("respond-score", procscan.DefaultRespondScore, "combined score that counts as confirmed")
 	interval := fs.Duration("interval", 0, "re-scan every interval until a termination signal; 0 scans once")
 	blockExe := fs.Bool("block-exe", false, "with --respond: ask the kernel to refuse a confirmed process's file")
+	allowLivePids := fs.Bool("allow-live-pids", false, "with --respond and a non-default --proc-root, signal the live PIDs the fixture names")
 	kernelBin := fs.String("kernel-bin", "cau-kernel", "the cau-kernel binary --block-exe drives")
 	kernelEvents := fs.String("kernel-events", "", "cau-kernel guard event log (JSON lines) to correlate with live processes")
 	if err := fs.Parse(interspersed(fs, args)); err != nil {
@@ -102,6 +109,17 @@ func cmdPs(args []string, stdout, stderr io.Writer) int {
 	}
 	if *blockExe && action == "" {
 		return fail(stderr, report.ExitUsage, "--block-exe needs --respond")
+	}
+	// A fixture --proc-root names PIDs that the responder then signals on the
+	// live kernel: process identity is read from the fixture, but SIGSTOP /
+	// SIGKILL reach whatever really holds those PIDs. Mirrors the defend
+	// warning for the same shape, and requires an explicit acknowledgement.
+	if action != "" && *procRoot != "" && *procRoot != "/proc" {
+		fmt.Fprintf(stderr, "[WARN] --proc-root is %s, not /proc, so process identity is read from a fixture while "+
+			"signals still reach this kernel: fixture PIDs are signalled on the live kernel\n", *procRoot)
+		if !*allowLivePids {
+			return fail(stderr, report.ExitUsage, "--respond with a non-default --proc-root signals live PIDs named by the fixture; pass --allow-live-pids to acknowledge that")
+		}
 	}
 	native := runtime.GOOS != "linux" && runtime.GOOS != "android" && (*procRoot == "" || *procRoot == "/proc")
 	if native && (*kernelEvents != "" || *blockExe || (action != "" && runtime.GOOS != "windows" && runtime.GOOS != "darwin")) {
@@ -215,6 +233,41 @@ func writePsReport(stdout, stderr io.Writer, format string, res *procscan.Result
 	return report.ExitOK
 }
 
+// resolveKernelBinIn resolves the cau-kernel binary without ever searching
+// the caller's PATH: an explicit path (with a separator) is made absolute,
+// a bare name is looked up beside the running executable first (the sibling
+// the packaging installs), then in the trusted directories. Unresolvable
+// fails visibly rather than executing whatever PATH finds.
+func resolveKernelBinIn(bin, exeDir string, trustedDirs []string) (string, error) {
+	if strings.ContainsRune(bin, filepath.Separator) {
+		return nativecmd.ResolveInDirs(bin, trustedDirs)
+	}
+	if exeDir != "" {
+		if resolved, err := nativecmd.ResolveInDirs(filepath.Join(exeDir, bin), trustedDirs); err == nil {
+			return resolved, nil
+		}
+	}
+	return nativecmd.ResolveInDirs(bin, trustedDirs)
+}
+
+func resolveKernelBin(bin string) (string, error) {
+	exeDir := ""
+	if exe, err := os.Executable(); err == nil {
+		exeDir = filepath.Dir(exe)
+	}
+	return resolveKernelBinIn(bin, exeDir, nativecmd.TrustedDirs)
+}
+
+func runKernelBin(ctx context.Context, bin string, args ...string) ([]byte, error) {
+	resolved, err := resolveKernelBin(bin)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, resolved, args...)
+	cmd.Env = nativecmd.FixedEnv()
+	return cmd.CombinedOutput()
+}
+
 // kernelBlock asks the kernel guard to refuse a file. It shells out rather than
 // linking cilium/ebpf, so `cau` stays buildable anywhere and a host with no
 // guard gets a clear error rather than a missing feature.
@@ -222,7 +275,7 @@ func kernelBlock(bin, path string) error {
 	// An alert waits for its response, so a wedged helper must not wait for ever.
 	ctx, cancel := context.WithTimeout(context.Background(), kernelBlockTimeout) // audit:ok no caller holds a context here, and this deadline is what bounds the call
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "enforce", "block", path).CombinedOutput()
+	out, err := runKernelBin(ctx, bin, "enforce", "block", path)
 	if err != nil {
 		return fmt.Errorf("%s enforce block: %v: %s", bin, err, strings.TrimSpace(string(out)))
 	}
@@ -250,7 +303,7 @@ func kernelGuardCanBlock(bin string) error {
 	// deadline is what bounds the startup probe.
 	ctx, cancel := context.WithTimeout(context.Background(), kernelBlockTimeout) // audit:ok no caller holds a context here, and this deadline bounds the one-shot startup probe
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "enforce", "status").CombinedOutput()
+	out, err := runKernelBin(ctx, bin, "enforce", "status")
 	if err != nil {
 		return fmt.Errorf("%s enforce status: %v: %s", bin, err, strings.TrimSpace(string(out)))
 	}
@@ -260,6 +313,25 @@ func kernelGuardCanBlock(bin string) error {
 		return fmt.Errorf("the guard has no resident enforcer: start `cau-kernel enforce run --core lsm_fileopen.bpf.o` to make per-file blocks possible")
 	}
 	return nil
+}
+
+// kernelGuardAuditNote inspects `cau-kernel enforce status` and returns a
+// human-readable warning when netshell or memfd guards are running in audit-only
+// mode (logging events without refusing execution), or "" when enforcing or
+// unavailable.
+func kernelGuardAuditNote(bin string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), kernelBlockTimeout) // audit:ok bounded one-shot status probe at daemon startup
+	defer cancel()
+	out, err := runKernelBin(ctx, bin, "enforce", "status")
+	if err != nil { // audit:ok unavailable kernel helper returns empty advisory note
+		return ""
+	}
+	text := string(out)
+	low := strings.ToLower(text)
+	if strings.Contains(low, "audit") {
+		return "cau-kernel guard reports audit-only mode (exec attempts are logged and frozen post-exec rather than refused at execve); switch netshell/memfd guards to enforce mode for pre-execution prevention"
+	}
+	return ""
 }
 
 func truncStr(s string, n int) string {

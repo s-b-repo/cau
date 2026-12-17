@@ -48,8 +48,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
-          go-version: stable
-          check-latest: true
+          go-version: "1.24.1"
           # CGO cache keys do not track changes to the runner's native libraries.
           cache: false
 

@@ -15,6 +15,7 @@ import (
 	"github.com/s-b-repo/cau/internal/parallel"
 	"github.com/s-b-repo/cau/internal/persist"
 	"github.com/s-b-repo/cau/internal/procscan"
+	"github.com/s-b-repo/cau/internal/provenance"
 	"github.com/s-b-repo/cau/internal/report"
 )
 
@@ -73,11 +74,30 @@ func (d *defender) scanRunningExecutables(id layerID, refs []procExeRef) {
 	d.scanAll(names, reads)
 }
 
+func procEvidenceLayer(class string) correlate.Layer {
+	switch class {
+	case "procscan.masquerade.kthread", "procscan.masquerade.name-location", "procscan.masquerade.exe-name-mismatch":
+		return correlate.Layer("process:masquerade")
+	case "procscan.hook.ld-preload", "procscan.hook.ld-audit", "procscan.hook.injected-library", "procscan.hook.memfd-library":
+		return correlate.Layer("process:hook")
+	case "procscan.inject.credential-target", "procscan.lineage.parent-younger-than-child":
+		return correlate.Layer("process:inject")
+	default:
+		// Keep fileless.deleted and masquerade.fileless-name on LayerProcess so
+		// package upgrades never self-confirm as two independent layers.
+		return ""
+	}
+}
+
 func (d *defender) processSignals(res *procscan.Result) []correlate.Signal {
-	refs := make([]procExeRef, 0, len(res.Flagged))
+	allProcs := make([]procscan.Process, 0, len(res.Flagged)+len(res.Observations))
+	allProcs = append(allProcs, res.Flagged...)
+	allProcs = append(allProcs, res.Observations...)
+
+	refs := make([]procExeRef, 0, len(allProcs))
 	var payloads []string
 	seenPayload := make(map[string]bool)
-	for _, p := range res.Flagged {
+	for _, p := range allProcs {
 		refs = append(refs, procExeRef{pid: p.PID, exe: p.Exe, native: res.Source != ""})
 		for _, pf := range p.PayloadFiles {
 			if correlate.Linkable(pf) && !seenPayload[pf] {
@@ -92,7 +112,7 @@ func (d *defender) processSignals(res *procscan.Result) []correlate.Signal {
 	}
 
 	var out []correlate.Signal
-	for _, p := range res.Flagged {
+	for _, p := range allProcs {
 		exe := trimDeleted(p.Exe)
 		var files []string
 		if correlate.Linkable(exe) {
@@ -108,10 +128,13 @@ func (d *defender) processSignals(res *procscan.Result) []correlate.Signal {
 				continue
 			}
 			layer := correlate.LayerProcess
+			var evLayer correlate.Layer
 			if procscan.KernelClass(f.Class) {
 				layer = correlate.LayerKernel
+			} else {
+				evLayer = procEvidenceLayer(f.Class)
 			}
-			out = append(out, correlate.Signal{Layer: layer, Class: f.Class, Score: f.Score, Technique: f.Technique,
+			out = append(out, correlate.Signal{Layer: layer, EvidenceLayer: evLayer, Class: f.Class, Score: f.Score, Technique: f.Technique,
 				Detail: f.Detail, Files: files, PID: p.PID, StartTicks: p.StartTicks, ProcessExe: p.Exe, Live: procscan.LiveEvidence(f.Class)})
 		}
 	}
@@ -139,8 +162,23 @@ func (d *defender) kernelRefusals(events []procscan.KernelEvent) []correlate.Sig
 			d.kernelSeen = map[string]bool{}
 		}
 		d.kernelSeen[key] = true
+		tech := "T1059.004"
+		switch {
+		case strings.Contains(e.Reason, "memfd"):
+			tech = "T1620"
+		case strings.Contains(e.Reason, "file"), strings.Contains(e.Reason, "block"), strings.Contains(e.Reason, "inode"):
+			tech = "T1204.002"
+		}
+		var files, peers []string
+		if exe := trimDeleted(e.Exe); correlate.Linkable(exe) {
+			files = []string{exe}
+		}
+		if e.Peer != "" {
+			peers = []string{e.Peer}
+		}
 		sig := correlate.Signal{Layer: correlate.LayerKernel, Class: "kernel.refused." + e.Reason, Score: 9,
-			Technique: "T1059.004", Detail: "the guard refused " + e.Exe + " from " + e.Comm + " peer " + e.Peer, Live: true}
+			Technique: tech, Detail: "the guard refused " + e.Exe + " from " + e.Comm + " peer " + e.Peer,
+			Files: files, Peers: peers, Live: true}
 		if e.Identity() {
 			if p, ok := procscan.Lookup(d.procRoot, e.TGID); ok && p.StartTicks == e.StartTicks {
 				sig.PID, sig.StartTicks, sig.ProcessExe = p.PID, p.StartTicks, p.Exe
@@ -223,8 +261,20 @@ func (d *defender) networkSignals() []correlate.Signal {
 		}
 		var evidenceLayer correlate.Layer
 		if f.Class == netscan.ClassDeletedExecutable {
-			// Both sensors read the same executable link to learn this.
-			evidenceLayer = correlate.LayerProcess
+			// Both sensors read the same executable link to learn this — keep
+			// them on LayerProcess so upgraded package binaries do not freeze.
+			// Only an explicitly unowned non-system deleted binary talking to
+			// an external peer keeps LayerNetwork so an unlinked implant can
+			// confirm across process + network.
+			unowned := false
+			if exe := netscan.TrimDeleted(f.Exe); exe != "" && !procscan.SystemPath(exe) && f.Peer != "" && d.provenance != nil {
+				if prov := d.provenance.Lookup(exe, provenance.Digests{}); prov.State == provenance.Unowned {
+					unowned = true
+				}
+			}
+			if !unowned {
+				evidenceLayer = correlate.LayerProcess
+			}
 		}
 		out = append(out, correlate.Signal{
 			Layer: correlate.LayerNetwork, Class: f.Class, Score: f.Score, Technique: f.Technique,
@@ -303,6 +353,13 @@ func (d *defender) networkLayer() {
 	d.mu.Unlock()
 	d.wakeCorrelate.fire()
 	if d.blocker != nil {
+		if recreated, err := d.blocker.Ensure(); err != nil {
+			d.warn("[WARN] reconciling firewall table: %s", report.TermSafe(err.Error()))
+		} else if recreated {
+			d.warn("[TAMPER] CAU firewall table disappeared and was re-created")
+			d.tamper("defend.tamper.firewall-cleared", "firewall",
+				"CAU's firewall table was removed externally while netblock was armed and has been restored")
+		}
 		if n, err := d.blocker.Expire(); err != nil {
 			d.warn("[WARN] releasing expired blocks: %s", report.TermSafe(err.Error()))
 		} else if n > 0 {
@@ -426,17 +483,50 @@ func (d *defender) canarySignals() []correlate.Signal {
 }
 
 func (d *defender) packageSignals() []correlate.Signal {
-	dpkg, pacman := &installedResult{Threshold: 8}, &installedResult{Threshold: 8}
+	dpkg, pacman, rpmRes, apkRes := &installedResult{Threshold: 8}, &installedResult{Threshold: 8}, &installedResult{Threshold: 8}, &installedResult{Threshold: 8}
 	feed := d.feed.Load()
+	rpmDir := ""
+	apkTar := ""
+	if d.hostRoot != "" {
+		for _, rel := range []string{"usr/lib/sysimage/rpm", "var/lib/rpm"} {
+			p := filepath.Join(d.hostRoot, rel)
+			if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+				rpmDir = p
+				break
+			}
+		}
+		apkTar = filepath.Join(d.hostRoot, "lib/apk/db/scripts.tar")
+	}
 	parallel.Do(
 		func() { auditDpkg(d.dpkgInfo, dpkg.Threshold, feed, dpkg) },
 		func() { auditPacman(d.pacmanDir, pacman.Threshold, feed, pacman) },
+		func() {
+			if rpmDir != "" {
+				auditRPM(rpmDir, rpmRes.Threshold, feed, rpmRes)
+			}
+		},
+		func() {
+			if apkTar != "" {
+				auditAPK(apkTar, apkRes.Threshold, feed, apkRes)
+			}
+		},
 	)
 	var out []correlate.Signal
-	for _, p := range slices.Concat(dpkg.Flagged, pacman.Flagged) {
+	for _, p := range slices.Concat(dpkg.Flagged, pacman.Flagged, rpmRes.Flagged, apkRes.Flagged) {
 		for _, f := range p.Findings {
+			var files []string
+			for _, sc := range p.Scripts {
+				if correlate.Linkable(sc) && !slices.Contains(files, sc) {
+					files = append(files, sc)
+				}
+			}
+			for _, ref := range correlate.ReferencedPaths(f.Evidence) {
+				if !slices.Contains(files, ref) {
+					files = append(files, ref)
+				}
+			}
 			out = append(out, correlate.Signal{Layer: correlate.LayerPackage, Class: f.Class, Score: f.Score, Technique: f.Technique,
-				Detail: "package " + p.Name + ": " + f.Detail})
+				Detail: "package " + p.Name + ": " + f.Detail, Files: files})
 		}
 	}
 	return out
@@ -541,11 +631,15 @@ func (d *defender) behaviorSignals() []correlate.Signal {
 	out := make([]correlate.Signal, 0, len(findings))
 	for _, f := range findings {
 		out = append(out, correlate.Signal{
-			Layer:  correlate.LayerBehavior,
-			Class:  f.Class,
-			Score:  f.Score,
-			Detail: f.Detail,
-			Files:  correlate.ReferencedPaths(f.Evidence),
+			Layer:      correlate.LayerBehavior,
+			Class:      f.Class,
+			Score:      f.Score,
+			Technique:  f.Technique,
+			Detail:     f.Detail,
+			PID:        f.PID,
+			StartTicks: f.StartTicks,
+			Files:      correlate.ReferencedPaths(f.Evidence),
+			Live:       f.Class == behavior.ClassHiddenKernelModule || f.Class == behavior.ClassHiddenPID,
 		})
 	}
 	return out

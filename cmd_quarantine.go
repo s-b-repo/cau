@@ -366,5 +366,12 @@ func maliciousName(r scanner.ScanResult) string {
 		}
 		return "YARA:" + strings.Join(names, ",")
 	}
+	if r.Peel != nil {
+		for _, f := range r.Peel.Findings {
+			if f.Class == "peel.rule-match" {
+				return "YARA-peeled:" + f.Detail
+			}
+		}
+	}
 	return "malicious"
 }

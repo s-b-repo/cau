@@ -117,6 +117,22 @@ func ScanESP(root string, secureBoot *bool) (*ESPReport, []Finding, []string) {
 			rep.Capsules = append(rep.Capsules, rel)
 			return nil
 		}
+		baseLower := strings.ToLower(d.Name())
+		if baseLower == "startup.nsh" {
+			out = append(out, finding("esp.startup-script", rel,
+				"UEFI shell startup.nsh script on the EFI System Partition executes automatically when entering the UEFI shell", rel))
+			return nil
+		}
+		if baseLower == "grub.cfg" || (strings.HasPrefix(lower, "loader/entries/") && strings.HasSuffix(lower, ".conf")) {
+			if cfg, _, cerr := safefs.ReadFileNoFollow(path, 256<<10); cerr == nil {
+				if bad := dangerousCmdlineParams(string(cfg)); len(bad) > 0 {
+					out = append(out, finding("esp.bootloader-weakened", rel,
+						"bootloader configuration passes security-weakening kernel parameters ("+strings.Join(bad, ", ")+")",
+						strings.Join(bad, " ")))
+				}
+			}
+			return nil
+		}
 		if !strings.HasSuffix(lower, ".efi") {
 			return nil
 		}

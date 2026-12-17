@@ -105,7 +105,7 @@ func (d *defender) enqueue(path string) {
 	}
 	d.noteExternalChange(path)
 	if targets.IsVMDiskImageExt(path) {
-		if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() && targets.ShouldSkipInDefend(path, fi.Size()) {
+		if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() && targets.IsVerifiedVMDiskBlob(path, fi.Size()) {
 			return
 		}
 	}
@@ -268,6 +268,10 @@ func (d *defender) sweepRoots() {
 			if e.IsDir() && (quarantine.IsStagingDir(p) || d.excluded(p)) {
 				return filepath.SkipDir
 			}
+			if e.Type()&fs.ModeSymlink != 0 && !d.excluded(p) && !d.isVaultPath(p) {
+				d.enqueueSymlinkTarget(p)
+				return nil
+			}
 			if e.Type().IsRegular() && !d.excluded(p) && !d.isVaultPath(p) {
 				if d.unchangedFile(p, e) {
 					return nil
@@ -315,7 +319,7 @@ func (d *defender) scanFile(name, read string) (scanned bool) {
 	if ok && e.stamp == stamp && !e.racy {
 		return false
 	}
-	if read == name && targets.ShouldSkipInDefend(name, fi.Size()) {
+	if read == name && targets.IsVerifiedVMDiskBlob(name, fi.Size()) {
 		return false
 	}
 	if fi.Size() > defendMaxScanSize {

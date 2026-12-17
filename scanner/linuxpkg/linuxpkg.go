@@ -18,11 +18,12 @@
 // extracts to disk, or executes anything: every signal is read from the bytes a
 // scanner already holds. Each parser is bounded (member, script, decompression,
 // and header-size caps) so a hostile package yields a partial result with a
-// warning rather than a panic, a hang, or an unbounded allocation. Because the
-// codebase is stdlib-only, members packed with xz or zstd (some modern .deb
-// control tarballs, some Arch packages) and the SquashFS inside an AppImage are
-// not decompressed; the detector records an honest "present but not inspected"
-// note for those instead of guessing.
+// warning rather than a panic, a hang, or an unbounded allocation. xz members
+// are decompressed with the in-tree internal/lzma decoder and zstd members
+// with the vendored klauspost/compress, so modern .deb control tarballs and
+// Arch packages in either codec are inspected; the SquashFS inside an
+// AppImage is still not unpacked, and the detector records an honest
+// "present but not inspected" note for that instead of guessing.
 //
 // Findings carry small additive weights (default threshold 8, matching the
 // sibling lnk/ole/pdf/iso detectors): a benign postinst that runs ldconfig or
@@ -128,11 +129,24 @@ func (r *Result) Detected() bool {
 // bundle-level and script-level findings are summed into Result.Score.
 func Analyze(data []byte, opts Options) *Result {
 	r := &Result{Size: len(data), Threshold: opts.threshold()}
-	format, body, _ := detectAndUnwrap(data, opts.Decoded)
+	format, body, sniffWarn := detectAndUnwrap(data, opts.Decoded)
 	if format == FormatUnknown {
 		return r
 	}
+	// When a compressed Docker/OCI image tarball was truncated at the 4 MiB
+	// sniff cap, let parseDocker re-decompress up to the full decompression
+	// bound instead of silently dropping config JSON and layers past 4 MiB.
+	if format == FormatDocker && sniffWarn != "" && body != nil {
+		body = nil
+		sniffWarn = ""
+	}
 	c := parse(data, format, body)
+	if sniffWarn != "" {
+		// A compressed stream larger than the sniff bound was decided and
+		// parsed from its prefix; that truncation must reach the result's
+		// Warning, not be swallowed here.
+		c.warning = joinWarn(sniffWarn, c.warning)
+	}
 	r.Findings = append(r.Findings, c.findings...)
 	r.Findings = append(r.Findings, scanScripts(c.scripts, opts.Serial)...)
 	r.Findings = append(r.Findings, matchIntel(opts.Intel, c.scripts)...)

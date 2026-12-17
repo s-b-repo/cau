@@ -44,11 +44,11 @@ also uses passive packet metadata for scan and flood detection.
 
 | Limitation | Why | What it means |
 |---|---|---|
-| Header analytics | The packet sensor parses network and transport headers | No application inspection, JA3/JA4, or traffic content signatures |
+| Header analytics | The packet sensor parses network, transport, DNS, ICMP, and TLS ClientHello SNI metadata | No full payload decryption, JA3/JA4 fingerprinting, or deep application-layer DPI |
 | Socket attribution is sampled | Packet capture does not supply process identity | Short-lived connections can evade process attribution between snapshots, even when the packet sensor sees traffic |
-| Packet visibility is local | The Linux sensor uses Ethernet framing in its own network namespace | Loopback, fragmented IP, and unsupported links are excluded. Asymmetric paths and drops can degrade handshake tracking. UDP detection requires visible ICMP rejections |
+| Packet visibility is local | The Linux sensor uses Ethernet and L3-tunnel (`ARPHRD_NONE`/`ARPHRD_RAWIP`) framing in its own network namespace | Loopback, fragmented IP, and unsupported links are excluded. Asymmetric paths and drops can degrade handshake tracking. UDP detection requires visible ICMP rejections |
 | Packet coverage needs privilege and capacity | Linux capture requires `CAP_NET_RAW` and bounded queues and detector state | Capture errors and capacity losses appear in packet status. A six-second one-shot run can miss scans spread over a longer interval |
-| No per-flow byte totals | Packet analytics track connection state and scan targets. Socket snapshot queue columns describe the instant sampled | Volumetric exfiltration is outside these detections |
+| Per-flow byte totals are advisory | Packet analytics track asymmetric outbound-to-inbound ratios alongside connection state and scan targets | Volumetric exfiltration thresholds are conservative to avoid flagging ordinary backups and uploads |
 | Attribution needs privilege | `/proc/<pid>/fd` is readable by the owner and root | without root most sockets are reported as unattributed. They are still scored and still counted; nothing is guessed. Measured on a stock desktop: 40 of 48 sockets attributed as root, against 13 of 33 as an ordinary user. This is not only a visibility difference — an unattributed socket has no executable to group by, so several weak signals about one daemon never meet, and an unprivileged run is therefore **quieter than it should be** rather than merely less informative. The one real false positive this sensor has had was invisible until it was read as root |
 | A kernel rootkit can lie | the socket tables are the kernel's own answer | a hidden socket is hidden from this sensor too. That is what `cau-kernel`'s integrity checks are for |
 | Beaconing confuses schedulers with implants | both check in regularly | a binary a package installed scores 3 for a cadence, not 6, so update agents and time sync corroborate rather than alert. A jittered implant above 25 % relative spread is missed on purpose: below that, a person's browsing is indistinguishable from a schedule |
@@ -56,7 +56,7 @@ also uses passive packet metadata for scan and flood detection.
 | No ATT&CK row for resolver tampering | no sub-technique covers it | `netscan.resolver.unexpected` ships unmapped rather than mapped to something adjacent, so the coverage matrix is not padded |
 | Port sharing is a shape, not a verdict | two binders on one port is what the kernel reports, not who they are | `netscan.listen.shared-port` reports two listeners on one port in one namespace that are not one program. It cannot tell a stealth bind shell from an operator who deliberately ran two SO_REUSEPORT services on one port, which is why it corroborates (score 7, no live state). Without root a second binder whose holder is unreadable reads as unattributed and still counts; two unreadable holders with nothing named say nothing, because there is then no anchor to reconcile against. UDP 5353 is excluded outright: mDNS is the protocol where every responder binds that port with SO_REUSEPORT, and the first live measurement of this check produced avahi-daemon and kdeconnectd sharing it and nothing else. The "which program should own this port" half of the check waits on a service inventory this engine does not have |
 | The public-resolver allowlist is a list | it names Google, Cloudflare, Quad9, OpenDNS, Control D and AdGuard | a host pointed at some other public resolver on purpose will produce one finding of score 5 until the operator's own resolver is a local address or the class is suppressed by threshold |
-| Blocking is not containment | a drop rule is visible to the peer | a peer with a second address is back at once, and an implant that resolves a new one is unaffected. `--sever` closes the sockets already open; together they buy minutes, not safety |
+| Blocking is not containment | a single-peer drop rule is visible to the peer | a peer with a second address is back at once, and an implant that resolves a new one is unaffected. `--sever` closes the sockets already open; full reversible host isolation is available via `cau net isolate --allow <mgmt-ip|cidr>` and lifted with `cau net unisolate` |
 | A block needs a firewall | nftables or iptables, and the privilege to use them | a host with neither is told at startup, and the rest of the defence still runs. iptables has no element timeouts, so expiry there depends on a later `Expire()` pass reading the rule comments — a host that never runs one again keeps the block until `cau net clear` |
 
 ## Cross-domain intake
@@ -141,7 +141,10 @@ is what remains true after all of that.
 ## Obfuscation-chain peeler
 
 - **It reverses, it does not crack.** Encodings and fixed substitutions are undone.
-  Anything keyed is not, and that includes single-byte XOR.
+  Single-byte XOR *is* reversed since 0.7.0: every key byte is tried as a
+  candidate branch and the plausibility gate selects (`internal/peeler/xor.go`).
+  Keyed and multi-byte XOR — repeating-key or password-derived, where the key
+  is not one of 256 values — still is not reversed.
 - **A rot or Caesar layer is judged on its first 4 KiB,** so a rotated payload behind 4 KiB of
   filler that reveals nothing is missed. Text under 96 bytes tries every shift; longer
   text picks by letter frequency, which is a statistic and can be wrong on unusual
@@ -323,13 +326,15 @@ too.
   entitlements, Team ID) are not parsed; and the FairPlay-vs-protector ambiguity
   of an encrypted load region cannot be resolved from the file alone.
 - **Linux packages, what the pass does not do.** The package detector
-  (`scanner/linuxpkg`) is detection-only and standard-library-only: it reads
+  (`scanner/linuxpkg`) is detection-only: it reads
   install-time scripts from the package structure but never installs, extracts
-  to disk or executes anything. Because it is pure Go, members packed with xz or
-  zstd (some `.deb` control tarballs, some Arch packages) and the SquashFS inside
-  AppImage and Snap are not decompressed — it records an honest "present but not
-  inspected" note rather than guessing, so a payload reachable only through those
-  is out of reach for v1. It scores script *tradecraft*, not package identity: a
+  to disk or executes anything. Members packed with xz are decoded with the
+  in-tree LZMA decoder and members packed with zstd with the vendored zstd
+  decoder, both under the usual decompression caps; a truncated stream warns
+  instead of being silently treated as inspected. The SquashFS inside
+  AppImage and Snap is still not decompressed — that is recorded as an honest
+  "present but not inspected" note rather than guessed at, so a payload
+  reachable only through it is out of reach. It scores script *tradecraft*, not package identity: a
   benign maintainer script that legitimately does something unusual can score,
   and a malicious payload that avoids the scored patterns can score low.
   Threshold 8, SUSPICIOUS tier only.

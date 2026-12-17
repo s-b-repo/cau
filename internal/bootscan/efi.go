@@ -49,9 +49,13 @@ type EFIReport struct {
 	// updates use it legitimately, so a change in it is not drift — but an
 	// override that points nowhere is reported, and an override still
 	// pending at rest is reported as the observation it is.
-	BootNext    string      `json:"boot_next,omitempty"`
-	BootOrder   []string    `json:"boot_order,omitempty"`
-	BootEntries []BootEntry `json:"boot_entries,omitempty"`
+	BootNext       string      `json:"boot_next,omitempty"`
+	BootOrder      []string    `json:"boot_order,omitempty"`
+	BootEntries    []BootEntry `json:"boot_entries,omitempty"`
+	DriverOrder    []string    `json:"driver_order,omitempty"`
+	DriverEntries  []BootEntry `json:"driver_entries,omitempty"`
+	SysPrepOrder   []string    `json:"sysprep_order,omitempty"`
+	SysPrepEntries []BootEntry `json:"sysprep_entries,omitempty"`
 
 	// BootEntriesPartial is set when the variable listing or the boot-entry
 	// list hit a bound: an entry missing from BootEntries may still exist.
@@ -151,8 +155,28 @@ type SBATEntry struct {
 //
 // The read opens first and asks the open descriptor what it is: a stat
 // followed by a read would block forever on a FIFO, which reports size zero.
+//
+// The variable path is containment-resolved against dir first: a planted
+// symlink to a file outside the efivarfs tree is refused (reported
+// unreadable, so it is named in Unreadable) and its content is never read.
 func readVarState(dir, name, guid string) (data []byte, ok, unreadable bool) {
-	raw, err := safefs.ReadFile(filepath.Join(dir, name+"-"+guid), maxEFIVarBytes)
+	path := filepath.Join(dir, name+"-"+guid)
+	if ctl, cerr := resolveRoot(dir); cerr == nil {
+		real, rerr := ctl.resolve(path)
+		if rerr != nil {
+			if isEscape(rerr) {
+				return nil, false, true
+			}
+			// Absent (or otherwise unresolvable): fall through to the read
+			// below so ErrNotExist is reported exactly as before.
+			if errors.Is(rerr, os.ErrNotExist) {
+				return nil, false, false
+			}
+		} else {
+			path = real
+		}
+	}
+	raw, err := safefs.ReadFile(path, maxEFIVarBytes)
 	if err != nil {
 		return nil, false, !errors.Is(err, os.ErrNotExist)
 	}
@@ -261,6 +285,8 @@ func ScanEFIVars(dir, dbxReference string) (*EFIReport, []Finding, []string) {
 	}
 
 	bootIDs := map[string]bool{}
+	driverIDs := map[string]bool{}
+	sysPrepIDs := map[string]bool{}
 	for _, e := range entries {
 		if rep.Variables >= maxEFIVars {
 			notes = append(notes, fmt.Sprintf("more than %d firmware variables; the rest were not listed", maxEFIVars))
@@ -269,10 +295,25 @@ func ScanEFIVars(dir, dbxReference string) (*EFIReport, []Finding, []string) {
 		}
 		rep.Variables++
 		name := e.Name()
-		if strings.HasSuffix(name, "-"+guidGlobal) && len(name) == len("Boot0000-")+len(guidGlobal) && strings.HasPrefix(name, "Boot") {
-			id := strings.ToUpper(name[4:8])
+		if !strings.HasSuffix(name, "-"+guidGlobal) {
+			continue
+		}
+		stem := strings.TrimSuffix(name, "-"+guidGlobal)
+		switch {
+		case len(stem) == 8 && strings.HasPrefix(stem, "Boot"):
+			id := strings.ToUpper(stem[4:8])
 			if _, err := hex.DecodeString(id); err == nil {
 				bootIDs[id] = true
+			}
+		case len(stem) == 10 && strings.HasPrefix(stem, "Driver"):
+			id := strings.ToUpper(stem[6:10])
+			if _, err := hex.DecodeString(id); err == nil {
+				driverIDs[id] = true
+			}
+		case len(stem) == 11 && strings.HasPrefix(stem, "SysPrep"):
+			id := strings.ToUpper(stem[7:11])
+			if _, err := hex.DecodeString(id); err == nil {
+				sysPrepIDs[id] = true
 			}
 		}
 	}
@@ -294,7 +335,7 @@ func ScanEFIVars(dir, dbxReference string) (*EFIReport, []Finding, []string) {
 		// A one-shot entry whose variable is unreadable is still the entry the
 		// next boot will use, so an unreadable target is named rather than
 		// silently dropped.
-		if _, bad := readVar(dir, "Boot"+rep.BootNext, guidGlobal); bad {
+		if _, ok, unreadable := readVarState(dir, "Boot"+rep.BootNext, guidGlobal); !ok && unreadable {
 			rep.Unreadable = append(rep.Unreadable, "Boot"+rep.BootNext)
 		}
 	}
@@ -368,6 +409,72 @@ func ScanEFIVars(dir, dbxReference string) (*EFIReport, []Finding, []string) {
 			out = append(out, finding("efi.bootnext-outside-order", "BootNext",
 				"BootNext redirects the next boot to Boot"+rep.BootNext+", which is not in BootOrder: a one-shot entry outside the host's own order", "Boot"+rep.BootNext))
 		}
+	}
+
+	// DriverOrder / Driver#### and SysPrepOrder / SysPrep####: pre-boot UEFI
+	// persistence vectors rarely used by standard OS installers.
+	driverInOrder := map[string]bool{}
+	if data, ok := get("DriverOrder", guidGlobal); ok {
+		for i := 0; i+1 < len(data) && len(rep.DriverOrder) < maxBootEntries; i += 2 {
+			id := fmt.Sprintf("%04X", binary.LittleEndian.Uint16(data[i:]))
+			rep.DriverOrder = append(rep.DriverOrder, id)
+			driverInOrder[id] = true
+		}
+	}
+	dids := make([]string, 0, len(driverIDs))
+	for id := range driverIDs {
+		dids = append(dids, id)
+	}
+	sort.Strings(dids)
+	for _, id := range dids {
+		data, ok := readVar(dir, "Driver"+id, guidGlobal)
+		if !ok {
+			data, ok = readVar(dir, "Driver"+strings.ToLower(id), guidGlobal)
+		}
+		if !ok {
+			rep.Unreadable = append(rep.Unreadable, "Driver"+id)
+			continue
+		}
+		entry := parseLoadOption(data)
+		entry.ID, entry.InOrder = id, driverInOrder[id]
+		sum := sha256.Sum256(data)
+		entry.SHA256 = hex.EncodeToString(sum[:])
+		rep.DriverEntries = append(rep.DriverEntries, entry)
+		out = append(out, finding("efi.driver-entry", "Driver"+id,
+			"UEFI Driver#### load option configured to load a pre-OS driver before the boot loader",
+			entry.FilePath))
+	}
+
+	sysPrepInOrder := map[string]bool{}
+	if data, ok := get("SysPrepOrder", guidGlobal); ok {
+		for i := 0; i+1 < len(data) && len(rep.SysPrepOrder) < maxBootEntries; i += 2 {
+			id := fmt.Sprintf("%04X", binary.LittleEndian.Uint16(data[i:]))
+			rep.SysPrepOrder = append(rep.SysPrepOrder, id)
+			sysPrepInOrder[id] = true
+		}
+	}
+	sids := make([]string, 0, len(sysPrepIDs))
+	for id := range sysPrepIDs {
+		sids = append(sids, id)
+	}
+	sort.Strings(sids)
+	for _, id := range sids {
+		data, ok := readVar(dir, "SysPrep"+id, guidGlobal)
+		if !ok {
+			data, ok = readVar(dir, "SysPrep"+strings.ToLower(id), guidGlobal)
+		}
+		if !ok {
+			rep.Unreadable = append(rep.Unreadable, "SysPrep"+id)
+			continue
+		}
+		entry := parseLoadOption(data)
+		entry.ID, entry.InOrder = id, sysPrepInOrder[id]
+		sum := sha256.Sum256(data)
+		entry.SHA256 = hex.EncodeToString(sum[:])
+		rep.SysPrepEntries = append(rep.SysPrepEntries, entry)
+		out = append(out, finding("efi.sysprep-entry", "SysPrep"+id,
+			"UEFI SysPrep#### load option configured to execute before normal OS boot",
+			entry.FilePath))
 	}
 
 	if data, ok := get("db", guidSecurity); ok {

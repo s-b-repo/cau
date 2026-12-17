@@ -12,6 +12,8 @@ import (
 
 	"github.com/s-b-repo/cau/internal/intel"
 	"github.com/s-b-repo/cau/internal/report"
+	"github.com/s-b-repo/cau/internal/safefs"
+	"github.com/s-b-repo/cau/internal/safehttp"
 	"github.com/s-b-repo/cau/internal/selftest"
 )
 
@@ -77,6 +79,8 @@ update flags:
   --from <file>   merge indicators from a local file (no network)
   --url <url>     fetch indicators from an http(s) feed and merge them (opt-in network)
   --replace       replace the cache instead of merging into it
+  --allow-private-url  with --url: permit a literal loopback/private/link-local
+                   IP host (off by default; redirects there are refused too)
   --feed <path>   cache file to write (default: first of $CAU_ABUSE_FEED,
                   ./signatures/abuse-feed.txt, /usr/local/share, /usr/share)
 
@@ -182,6 +186,7 @@ func cmdFeedUpdate(args []string, stdout, stderr io.Writer) int {
 	url := fs.String("url", "", "fetch indicators from an http(s) feed (opt-in network)")
 	feedPath := fs.String("feed", "", "cache file to write")
 	replace := fs.Bool("replace", false, "replace the cache instead of merging")
+	allowPrivateURL := fs.Bool("allow-private-url", false, "with --url: permit literal loopback/private/link-local IP hosts")
 	manifestPath := fs.String("manifest", "", "integrity baseline to keep in step (default: integrity.json next to the signature DB)")
 	signKey := fs.String("sign-key", "", "Ed25519 private key (hex) to re-sign the baseline after the update")
 	noRebaseline := fs.Bool("no-rebaseline", false, "leave the integrity baseline alone (the daemon will treat the new feed as tampered)")
@@ -190,6 +195,9 @@ func cmdFeedUpdate(args []string, stdout, stderr io.Writer) int {
 	}
 	if *from == "" && *url == "" {
 		return fail(stderr, report.ExitUsage, "update needs --from <file> or --url <url>")
+	}
+	if *allowPrivateURL && *url == "" {
+		return fail(stderr, report.ExitUsage, "--allow-private-url needs --url")
 	}
 
 	// Destination cache: explicit --feed, else the first writable default.
@@ -220,7 +228,10 @@ func cmdFeedUpdate(args []string, stdout, stderr io.Writer) int {
 	switch {
 	case *url != "":
 		fmt.Fprintf(stderr, "[*] Fetching abuse feed from %s …\n", *url)
-		incoming, err = fetchFeed(*url)
+		if strings.HasPrefix(*url, "http://") {
+			fmt.Fprintf(stderr, "[WARN] fetching an unsigned feed over plaintext HTTP: anyone on the path can rewrite it\n")
+		}
+		incoming, err = fetchFeed(*url, *allowPrivateURL)
 	default:
 		incoming, err = loadLocalFeed(*from)
 	}
@@ -334,11 +345,14 @@ func rebaselineFeed(dest, manifestPath, signKeyFile string, stdout, stderr io.Wr
 // feed subsystem and runs only on an explicit `--url`. intel.Parse bounds the
 // read to its cap and fails on anything longer, so an oversized feed is refused
 // here rather than saved as a complete partial feed.
-func fetchFeed(url string) (*intel.Feed, error) {
+func fetchFeed(url string, allowPrivate bool) (*intel.Feed, error) {
 	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
 		return nil, fmt.Errorf("feed url must be http:// or https://")
 	}
-	client := &http.Client{Timeout: 60 * time.Second}
+	if err := safehttp.ValidateRawURL(url, allowPrivate); err != nil {
+		return nil, err
+	}
+	client := safehttp.Client(safehttp.Options{AllowPrivate: allowPrivate, Timeout: 60 * time.Second})
 	resp, err := client.Get(url)
 	if err != nil {
 		return nil, fmt.Errorf("fetch failed: %w", err)
@@ -351,7 +365,9 @@ func fetchFeed(url string) (*intel.Feed, error) {
 }
 
 func loadLocalFeed(path string) (*intel.Feed, error) {
-	f, err := os.Open(path)
+	// safefs.Open opens O_NONBLOCK and fstats the descriptor, so a FIFO at
+	// path is refused promptly instead of blocking the open for a writer.
+	f, _, err := safefs.Open(path)
 	if err != nil {
 		return nil, err
 	}

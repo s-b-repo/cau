@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 )
 
 var (
@@ -90,6 +91,91 @@ func ReadFileNoFollow(path string, limit int64) ([]byte, os.FileInfo, error) {
 	defer f.Close()
 	data, err := ReadAll(f, fi, limit)
 	return data, fi, err
+}
+
+// OpenNonBlock opens path without ever blocking on a FIFO and returns the
+// descriptor plus what it actually is. It does not insist on a regular file:
+// a caller that legitimately reads a block device (a disk image) can ask the
+// descriptor itself — which cannot be swapped — whether the type it got is
+// the type it expected, instead of stat-then-open.
+func OpenNonBlock(path string) (*os.File, os.FileInfo, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|nonBlock, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	return f, fi, nil
+}
+
+// OpenFileNoFollow opens path for writing (or appending) refusing a symbolic
+// link in the final component, so a ledger or download cache swapped for a
+// link to someone else's file cannot be appended to through the link. On
+// platforms without O_NOFOLLOW the Lstat pre-check is best-effort only.
+func OpenFileNoFollow(path string, flags int, perm os.FileMode) (*os.File, error) {
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%s: %w (symbolic link)", path, ErrNotRegular)
+	}
+	f, err := os.OpenFile(path, flags|noFollow, perm)
+	if err != nil {
+		if isSymlinkRefusal(err) {
+			return nil, fmt.Errorf("%s: %w (symbolic link)", path, ErrNotRegular)
+		}
+		return nil, err
+	}
+	return f, nil
+}
+
+// WriteFileAtomic writes data to path via an exclusive temp file in the same
+// directory: the temp is chmodded to perm and fsynced before the rename, and
+// the directory is fsynced after, so a reader never sees a half-written or
+// wrongly-moded file and a crash cannot leave the rename unsynced. A
+// pre-existing file is replaced whole (so perm applies even when the old
+// file had looser modes); a symbolic link at path is refused outright and
+// its target is never touched.
+func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
+	if fi, err := os.Lstat(path); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s: %w (symbolic link)", path, ErrNotRegular)
+		}
+		if fi.IsDir() {
+			return fmt.Errorf("%s: %w (directory)", path, ErrNotRegular)
+		}
+	}
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".safefs-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // no-op once renamed away
+	if err := tmp.Chmod(perm); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 // WalkRoot returns the path to give filepath.Walk or WalkDir for a directory the

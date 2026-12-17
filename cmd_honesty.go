@@ -61,7 +61,9 @@ Flags:
   --output <file>    write the index to this file instead of stdout
   --eval <file>      evaluation report (default: %s if present)
   --expect <file>    coverage expectation (default: %s if present)
-  --db / --rules / --fuzzy-db <path>   override resource locations
+  --db <path>        override hash signature database path
+  --rules <path>     override YARA rules path
+  --fuzzy-db <path>  override fuzzy-hash database path
   --manifest <file>  integrity baseline (default: integrity.json next to the
                      signature DB)
   --pubkey <file>    Ed25519 public key (hex) to verify the baseline signature
@@ -124,13 +126,25 @@ func cmdHonesty(args []string, stdout, stderr io.Writer) int {
 	}
 
 	warn := func(f string, a ...interface{}) { fmt.Fprintf(stderr, "[WARN] "+f+"\n", a...) }
+	var contentPaths []string
+	for _, p := range []struct{ flagVal, envName, rel string }{
+		{*rules, envRules, relRules},
+		{*db, envSignatures, relSignatures},
+		{*fuzzyDB, envFuzzy, relFuzzy},
+	} {
+		if resolved, _ := findResource(p.flagVal, p.envName, p.rel); resolved != "" {
+			contentPaths = append(contentPaths, resolved)
+		}
+	}
 	ix := honesty.Build(honesty.Inputs{
-		Tool:      toolName,
-		Version:   version,
-		Generated: generated,
-		Coverage:  honestyCoverage(*rules, *db, *fuzzyDB, *expect, warn),
-		Eval:      honestyEval(*evalPath),
-		Selftest:  honestySelftest(*manifest, *pubKeyFile, *db, *rules, *fuzzyDB),
+		Tool:          toolName,
+		Version:       version,
+		ContentDigest: contentDigest,
+		ContentDrift:  contentDrift(contentPaths),
+		Generated:     generated,
+		Coverage:      honestyCoverage(*rules, *db, *fuzzyDB, *expect, warn),
+		Eval:          honestyEval(*evalPath),
+		Selftest:      honestySelftest(*manifest, *pubKeyFile, *db, *rules, *fuzzyDB),
 	})
 
 	// Render before touching the output so a failed render leaves no

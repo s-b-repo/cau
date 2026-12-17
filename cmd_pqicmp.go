@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -36,6 +38,7 @@ Subcommands:
   keygen     generate a hybrid ML-KEM-1024 + X25519 key pair (.key / .pub)
   acl        manage True Zero-Trust ACL users & Double 8-Digit TOTP seeds (init|add-user|list|revoke|code)
   dashboard  run the quantum-encrypted Zero-Trust Management Dashboard & API
+  agent      run the persistent Zero-Trust remote agent daemon (register, poll & execute PQ-encrypted commands)
   send       send a quantum-encrypted alert over multi-channel ICMP, UDP-ICMP, or HTTPS/Cloudflare Tunnel
   fetch      fetch alerts from a remote dashboard with end-to-end quantum encryption
   command    authorize and dispatch a serious command (mass_quarantine, mass_allow, etc.) via Double 8-Digit TOTP
@@ -66,6 +69,8 @@ func cmdPQICMP(args []string, stdout, stderr io.Writer) int {
 		return cmdPQICMPACL(args[1:], stdout, stderr)
 	case "dashboard":
 		return cmdPQICMPDashboard(args[1:], stdout, stderr)
+	case "agent":
+		return cmdPQICMPAgent(args[1:], stdout, stderr)
 	case "send":
 		return cmdPQICMPSend(args[1:], stdout, stderr)
 	case "fetch":
@@ -311,12 +316,19 @@ func cmdPQICMPDashboard(args []string, stdout, stderr io.Writer) int {
 	transportKind := fs.String("transport", "icmp", "packet carrier: icmp, icmp6, udp, or none (HTTPS/Cloudflare Tunnel only)")
 	tokenEnv := fs.String("token-env", "CAU_DASHBOARD_TOKEN", "environment variable holding optional ingest/fallback Bearer token")
 	aclPath := fs.String("acl", "", "path to True Zero-Trust ACL JSON file (required for Double 8-Digit TOTP & serious commands)")
+	statePath := fs.String("state", "", "optional persistent state JSON path (mode 0600) for registered agents, commands, policies, and enroll tokens")
+	tlsCert := fs.String("tls-cert", "", "optional TLS certificate PEM path for native HTTPS directly on --http")
+	tlsKey := fs.String("tls-key", "", "optional TLS private key PEM path for native HTTPS directly on --http")
+	requireEnroll := fs.Bool("require-enroll-token", false, "require a valid Zero-Trust enrollment token for new agent registration")
+	bootstrapEnrollEnv := fs.String("bootstrap-enroll-token-env", "", "env var holding initial agent enrollment token")
+	verifySenderPath := fs.String("verify-sender", "", "optional hex Ed25519 public key file to verify alert sender signatures")
 	auditLog := fs.String("audit-log", "", "optional append-only hash-chained zero-trust audit JSONL file (mode 0600)")
 	totpSkew := fs.Int("totp-skew", 0, "allowed 30-second TOTP clock skew steps (0 = strict window per paper, 1 = ±30s)")
 	cfHostname := fs.String("cf-tunnel-hostname", "", "Cloudflare Tunnel public hostname (enables Cloudflare Tunnel mode)")
 	cfTunnelID := fs.String("cf-tunnel-id", "", "optional Cloudflare Tunnel UUID")
 	cfProxies := fs.String("cf-trusted-proxies", "", "comma-separated trusted proxy CIDRs for CF-Connecting-IP (default 127.0.0.1/32,::1/128)")
 	cfAud := fs.String("cf-access-aud", "", "optional Cloudflare Access Application AUD tag to enforce")
+	cfTeamDomain := fs.String("cf-access-team-domain", "", "Cloudflare Access team domain (e.g. myteam.cloudflareaccess.com) for RS256 JWKS verification")
 	cfRequireAccess := fs.Bool("cf-require-access", false, "require valid Cf-Access-Jwt-Assertion header in addition to CAU ACL + Double-TOTP")
 	logPath := fs.String("log", "", "optional append-only JSONL file for decrypted alerts (mode 0600)")
 	maxAlerts := fs.Int("max-alerts", 1000, "maximum in-memory alerts kept for the dashboard")
@@ -401,6 +413,25 @@ func cmdPQICMPDashboard(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	var verifySender ed25519.PublicKey
+	if strings.TrimSpace(*verifySenderPath) != "" {
+		raw, rerr := safefs.ReadFile(*verifySenderPath, 4096)
+		if rerr != nil {
+			fmt.Fprintf(stderr, "[ERROR] read --verify-sender: %v\n", rerr)
+			return report.ExitRunFailed
+		}
+		pubRaw, derr := hex.DecodeString(strings.TrimSpace(string(raw)))
+		if derr != nil || len(pubRaw) != ed25519.PublicKeySize {
+			fmt.Fprintf(stderr, "[ERROR] --verify-sender must contain a 64-hex Ed25519 public key\n")
+			return report.ExitUsage
+		}
+		verifySender = ed25519.PublicKey(pubRaw)
+	}
+	bootstrapEnroll := ""
+	if strings.TrimSpace(*bootstrapEnrollEnv) != "" {
+		bootstrapEnroll = os.Getenv(strings.TrimSpace(*bootstrapEnrollEnv))
+	}
+
 	cfCfg := pqicmp.CloudflareConfig{
 		Enabled:           strings.TrimSpace(*cfHostname) != "" || *cfRequireAccess || strings.TrimSpace(*cfProxies) != "",
 		Hostname:          strings.TrimSpace(*cfHostname),
@@ -408,22 +439,29 @@ func cmdPQICMPDashboard(args []string, stdout, stderr io.Writer) int {
 		ServiceURL:        "http://" + *httpAddr,
 		TrustedProxyCIDRs: splitTargets(*cfProxies),
 		AccessAudience:    strings.TrimSpace(*cfAud),
+		AccessTeamDomain:  strings.TrimSpace(*cfTeamDomain),
 		RequireCFAccess:   *cfRequireAccess,
 	}
 
 	dash, err := pqicmp.NewDashboard(pqicmp.DashboardOptions{
-		PrivateKey:   priv,
-		Transport:    tr,
-		HTTPAddr:     *httpAddr,
-		APIToken:     os.Getenv(*tokenEnv),
-		ACL:          aclPol,
-		ACLPath:      strings.TrimSpace(*aclPath),
-		TOTPSkew:     *totpSkew,
-		AuditLogPath: *auditLog,
-		Cloudflare:   cfCfg,
-		LogPath:      *logPath,
-		Relay:        relaySender,
-		MaxAlerts:    *maxAlerts,
+		PrivateKey:           priv,
+		VerifySender:         verifySender,
+		Transport:            tr,
+		HTTPAddr:             *httpAddr,
+		APIToken:             os.Getenv(*tokenEnv),
+		ACL:                  aclPol,
+		ACLPath:              strings.TrimSpace(*aclPath),
+		StatePath:            strings.TrimSpace(*statePath),
+		TLSCertPath:          strings.TrimSpace(*tlsCert),
+		TLSKeyPath:           strings.TrimSpace(*tlsKey),
+		RequireEnrollToken:   *requireEnroll,
+		BootstrapEnrollToken: bootstrapEnroll,
+		TOTPSkew:             *totpSkew,
+		AuditLogPath:         *auditLog,
+		Cloudflare:           cfCfg,
+		LogPath:              *logPath,
+		Relay:                relaySender,
+		MaxAlerts:            *maxAlerts,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "[ERROR] init dashboard: %v\n", err)
@@ -450,6 +488,58 @@ func cmdPQICMPDashboard(args []string, stdout, stderr io.Writer) int {
 
 	if err := dash.Run(ctx); err != nil {
 		fmt.Fprintf(stderr, "[ERROR] dashboard: %v\n", err)
+		return report.ExitRunFailed
+	}
+	return report.ExitOK
+}
+
+func cmdPQICMPAgent(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("pq-icmp agent", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	baseURL := fs.String("url", "", "Management Dashboard HTTP/HTTPS URL (required)")
+	stateDir := fs.String("state", "/var/lib/cau/pq-agent", "persistent agent state directory (mode 0700)")
+	agentID := fs.String("agent-id", "", "optional persistent agent ID (default: generated from hostname)")
+	group := fs.String("group", "default", "agent fleet group label")
+	enrollTokenEnv := fs.String("enroll-token-env", "CAU_ENROLL_TOKEN", "env var holding Zero-Trust enrollment token")
+	pollInterval := fs.Duration("poll-interval", 10*time.Second, "command polling interval")
+	insecureTLS := fs.Bool("insecure", false, "skip TLS certificate verification (self-signed LAN testing only)")
+	cfIDEnv := fs.String("cf-access-id-env", "CF_ACCESS_CLIENT_ID", "env var holding Cloudflare Access Service Token ID")
+	cfSecEnv := fs.String("cf-access-secret-env", "CF_ACCESS_CLIENT_SECRET", "env var holding Cloudflare Access Service Token Secret")
+	if err := fs.Parse(interspersed(fs, args)); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return report.ExitOK
+		}
+		return report.ExitUsage
+	}
+	if strings.TrimSpace(*baseURL) == "" {
+		fmt.Fprintln(stderr, "[ERROR] --url is required")
+		return report.ExitUsage
+	}
+	daemon, err := pqicmp.NewAgentDaemon(pqicmp.AgentConfig{
+		DashboardURL: strings.TrimSpace(*baseURL),
+		StateDir:     strings.TrimSpace(*stateDir),
+		AgentID:      strings.TrimSpace(*agentID),
+		Group:        strings.TrimSpace(*group),
+		Version:      version,
+		EnrollToken:  os.Getenv(*enrollTokenEnv),
+		CFAccessID:   os.Getenv(*cfIDEnv),
+		CFAccessSec:  os.Getenv(*cfSecEnv),
+		InsecureTLS:  *insecureTLS,
+		PollInterval: *pollInterval,
+		Logf: func(format string, a ...any) {
+			fmt.Fprintf(stdout, "[pq-agent] "+format+"\n", a...)
+		},
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "[ERROR] init agent: %v\n", err)
+		return report.ExitRunFailed
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM) // audit:ok top-level CLI daemon signal context
+	defer stop()
+	fmt.Fprintf(stdout, "[*] CAU Zero-Trust PQ-ICMP Agent %s connecting to %s (group=%s, poll=%s)\n",
+		daemon.AgentID(), *baseURL, *group, *pollInterval)
+	if err := daemon.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		fmt.Fprintf(stderr, "[ERROR] agent: %v\n", err)
 		return report.ExitRunFailed
 	}
 	return report.ExitOK

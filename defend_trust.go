@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/ed25519"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -339,6 +340,38 @@ func integrityState(g *trust.Guard) string {
 // envSIEM configures the SIEM address from the environment, which is what a
 // container or a systemd EnvironmentFile can set alongside the password.
 const envSIEM = "CAU_SIEM"
+
+// configDrifted reports whether the loaded configuration drifted from the
+// signed baseline, in which case its response-affecting keys must not be
+// applied (see applyConfigDefaults). First run and no-baseline hosts are
+// not drifted: with nothing recorded there is nothing to drift from, and
+// the file is applied and baselined as today. A baseline that should check
+// the file but cannot (faulted guard, unreadable key, unverifiable digest)
+// counts as drifted — freezing on the defaults is the feed layer's answer
+// to the same state.
+func configDrifted(cfg trust.Config, manifestPath string, pub ed25519.PublicKey, keyErr error) (bool, string) {
+	if cfg.Path == "" || manifestPath == "" {
+		return false, ""
+	}
+	if keyErr != nil {
+		return true, "the integrity baseline cannot be checked (pinned key unusable: " + keyErr.Error() + "), so the configuration was not believed"
+	}
+	guard, err := trust.NewGuard(manifestPath, pub)
+	if err != nil {
+		return true, "the integrity baseline cannot be checked (" + err.Error() + "), so the configuration was not believed"
+	}
+	if !guard.Loaded() || !guard.Covers(selftestResConfig) {
+		return false, ""
+	}
+	reason, err := guard.VerifyFile(selftestResConfig, cfg.Path)
+	if err != nil {
+		return true, "the configuration could not be verified against the baseline (" + err.Error() + "), so it was not believed"
+	}
+	if reason != "" {
+		return true, "the configuration " + cfg.Path + " does not match the signed baseline (" + reason + "), so its response settings were not applied"
+	}
+	return false, ""
+}
 
 // resolveSIEM decides where incidents are forwarded, and declines to be
 // redirected by an edit to a file.

@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/s-b-repo/cau/internal/safefs"
 	"github.com/s-b-repo/cau/scanner"
@@ -28,6 +29,7 @@ func (s *Server) toolYaraTestRule(raw json.RawMessage) (interface{}, *rpcError) 
 	var warnings []string
 	ys, _, err := scanner.LoadYaraRuleFiles(
 		[]scanner.RuleSource{{Text: args.Rule, Name: "inline"}},
+		scanner.WithTimeout(10*time.Second),
 		scanner.WithWarnFunc(func(f string, a ...interface{}) {
 			warnings = append(warnings, fmt.Sprintf(f, a...))
 		}),
@@ -58,6 +60,11 @@ func (s *Server) toolYaraTestRule(raw json.RawMessage) (interface{}, *rpcError) 
 			real, _, rerr := s.deps.Sandbox.ResolveFile(p)
 			if rerr != nil {
 				entry["error"] = rerr.Error()
+				tested = append(tested, entry)
+				continue
+			}
+			if verr := s.deps.Sandbox.Verify(real); verr != nil {
+				entry["error"] = verr.Error()
 				tested = append(tested, entry)
 				continue
 			}

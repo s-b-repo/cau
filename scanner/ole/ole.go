@@ -274,6 +274,7 @@ func detect(f *cfbFile) (findings []Finding, hasVBA bool, modules int) {
 func extractModuleSources(f *cfbFile) []string {
 	var out []string
 	budget := decompressBudget
+	declared := declaredTextOffsets(f)
 	for _, e := range f.entries {
 		if e.objType != objStream || isMetadataStream(e.name) {
 			continue
@@ -285,11 +286,45 @@ func extractModuleSources(f *cfbFile) []string {
 		if len(raw) == 0 {
 			continue
 		}
-		if src, ok := scanForVBASource(raw, &budget); ok {
+		preferred := declared[strings.ToLower(trimCtrl(e.name))]
+		if src, ok := scanForVBASource(raw, &budget, preferred); ok {
 			out = append(out, src)
 			if len(out) >= maxModulesScanned {
 				break
 			}
+		}
+	}
+	return out
+}
+
+// declaredTextOffsets collects the TextOffset each dir stream declares for
+// its modules, keyed by lower-cased stream name. The stomping pass
+// (stomp.go) uses the same records to split p-code from source; the
+// signature scan uses them only to rank candidates — a container sitting
+// exactly at a declared TextOffset outranks a decoy found earlier in the
+// stream. Bounded like the stomping pass: at most maxVBAProjects dir
+// streams, each decompressed under maxDirDecompressed.
+func declaredTextOffsets(f *cfbFile) map[string][]int {
+	out := make(map[string][]int)
+	dirs := 0
+	for _, e := range f.entries {
+		if e.objType != objStream || !strings.EqualFold(trimCtrl(e.name), "dir") {
+			continue
+		}
+		if dirs >= maxVBAProjects {
+			break
+		}
+		dirs++
+		dec, ok := decompressContainer(f.readEntry(e), maxDirDecompressed)
+		if !ok {
+			continue
+		}
+		for _, m := range parseVBADir(dec).modules {
+			if !m.hasOffset || m.streamName == "" {
+				continue
+			}
+			key := strings.ToLower(trimCtrl(m.streamName))
+			out[key] = append(out[key], int(m.textOffset))
 		}
 	}
 	return out
@@ -303,12 +338,76 @@ func extractModuleSources(f *cfbFile) []string {
 // instead: for each candidate module stream it scans for the 0x01
 // CompressedContainer signature followed by a valid chunk header (signature bits
 // == 0b011), attempts decompression, and accepts the result only if it reads as
-// VBA source text. The decompressor stops at the first invalid chunk signature,
+// VBA source text. Every printable candidate is evaluated and ranked (see
+// scanForVBASource) so a printable decoy placed before the real source
+// cannot shadow it. The decompressor stops at the first invalid chunk signature,
 // so trailing bytes past a container (including PerformanceCache padding) are
 // ignored. The offsets tried per stream (maxScanAttempts) and the total bytes
 // decompressed per file (*budget) are both bounded, so a stream crafted to be
 // dense in 0x01 chunk headers cannot amplify into unbounded work.
-func scanForVBASource(raw []byte, budget *int) (string, bool) {
+// vbaCandidate is one printable decompression found by the signature scan,
+// with the ranking features scanForVBASource sorts by.
+type vbaCandidate struct {
+	src      string
+	offset   int
+	atText   bool // sits at a stomp-declared TextOffset for this stream
+	ratio    float64
+	keywords int
+	length   int
+}
+
+// vbaKeywordScore counts distinct macro tradecraft markers in a candidate
+// (auto-exec entry points plus every suspicious-group needle), lowercased.
+// A decoy container of harmless printable text scores zero; the real
+// source, which names AutoOpen/Shell/download primitives, scores several.
+func vbaKeywordScore(src string) int {
+	lower := strings.ToLower(src)
+	score := 0
+	counted := make(map[string]bool)
+	for _, n := range autoExecNeedles {
+		if !counted[n] && strings.Contains(lower, n) {
+			counted[n] = true
+			score++
+		}
+	}
+	for _, g := range suspiciousGroups {
+		for _, n := range g.needles {
+			if !counted[n] && strings.Contains(lower, n) {
+				counted[n] = true
+				score++
+			}
+		}
+	}
+	return score
+}
+
+func printableRatio(b []byte) float64 {
+	if len(b) == 0 {
+		return 0
+	}
+	printable := 0
+	for _, c := range b {
+		if c == '\t' || c == '\r' || c == '\n' || (c >= 0x20 && c <= 0x7E) {
+			printable++
+		}
+	}
+	return float64(printable) / float64(len(b))
+}
+
+// scanForVBASource evaluates ALL printable decompression candidates in the
+// stream (within the existing attempt and budget caps) and returns the
+// best-ranked one, instead of the first printable decoy. Ranking: a
+// candidate at a declared TextOffset wins first, then macro-keyword
+// presence, then printable ratio, then length, then earliest offset — a
+// total order, so the choice does not depend on scan order. The stomping
+// pass (stomp.go) is independent and unchanged.
+func scanForVBASource(raw []byte, budget *int, preferred []int) (string, bool) {
+	atText := make(map[int]bool, len(preferred))
+	for _, p := range preferred {
+		atText[p] = true
+	}
+	var best vbaCandidate
+	found := false
 	attempts := 0
 	for off := 0; off+3 <= len(raw); off++ {
 		if *budget <= 0 {
@@ -327,12 +426,43 @@ func scanForVBASource(raw []byte, budget *int) (string, bool) {
 		}
 		if decompressed, ok := decompressContainer(raw[off:], *budget); ok {
 			*budget -= len(decompressed)
-			if len(decompressed) >= minVBASourceBytes && looksLikeVBASource(decompressed) {
-				return string(decompressed), true
+			if len(decompressed) < minVBASourceBytes || !looksLikeVBASource(decompressed) {
+				continue
+			}
+			cand := vbaCandidate{
+				src:      string(decompressed),
+				offset:   off,
+				atText:   atText[off],
+				ratio:    printableRatio(decompressed),
+				keywords: vbaKeywordScore(string(decompressed)),
+				length:   len(decompressed),
+			}
+			if !found || cand.betterThan(best) {
+				best, found = cand, true
 			}
 		}
 	}
-	return "", false
+	if !found {
+		return "", false
+	}
+	return best.src, true
+}
+
+// betterThan reports whether c outranks o under the candidate ranking.
+func (c vbaCandidate) betterThan(o vbaCandidate) bool {
+	if c.atText != o.atText {
+		return c.atText
+	}
+	if c.keywords != o.keywords {
+		return c.keywords > o.keywords
+	}
+	if c.ratio != o.ratio {
+		return c.ratio > o.ratio
+	}
+	if c.length != o.length {
+		return c.length > o.length
+	}
+	return c.offset < o.offset
 }
 
 // looksLikeVBASource accepts a blob whose bytes are overwhelmingly printable

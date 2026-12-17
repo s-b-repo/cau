@@ -38,7 +38,7 @@ func Classes() []Class {
 		Class{"linuxpkg.appimage.type2", techSupplyChain, "", 0,
 			"an AppImage type-2 image (self-mounting ELF with an appended SquashFS, runs unsandboxed)"},
 		Class{"linuxpkg.deb.scripts-not-decoded", techSupplyChain, "", 1,
-			"a .deb whose maintainer scripts are packed with xz/zstd and were not inspected"},
+			"a .deb whose maintainer scripts are present but could not be decompressed and were not inspected"},
 		Class{"linuxpkg.snap.package", techSupplyChain, "", 0,
 			"a Snap package (SquashFS); its install/configure hooks run on install (payload not unpacked by the pure-Go scanner)"},
 		Class{"linuxpkg.snap.classic-confinement", techSupplyChain, "", 3,

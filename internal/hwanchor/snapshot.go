@@ -111,8 +111,11 @@ type TPM struct {
 	PCRBank string `json:"pcr_bank"`
 	// PCRs holds PCR 0 to 7 when the TPM is present. They are the kernel's
 	// unsigned report, lower-case hex.
-	PCRs  []PCR `json:"pcrs"`
-	Quote Quote `json:"quote"`
+	PCRs []PCR `json:"pcrs"`
+	// ExtendedPCRs holds OS/bootloader measurements (PCRs 8, 9, 10, 14: GRUB,
+	// kernel/initrd, IMA, MOK) when exposed by sysfs.
+	ExtendedPCRs []PCR `json:"extended_pcrs,omitempty"`
+	Quote        Quote `json:"quote"`
 }
 
 // RNG is the kernel's hardware entropy source.
@@ -503,8 +506,29 @@ func (s *sysfs) tpm(snap *Snapshot) {
 	if noBank {
 		// One line for the missing bank, not eight.
 		snap.unverified("tpm.pcr-sha256", Field{State: StateAbsent, Reason: reasonNoPCRs})
+	} else {
+		// Capture OS/bootloader PCRs (8=GRUB, 9=kernel/initrd, 10=IMA, 14=MOK)
+		// when present on the host without altering the 0..7 firmware PCR contract.
+		for _, idx := range extendedPCRIndices {
+			f := s.attr(fmt.Sprintf("%s/pcr-sha256/%d", dev, idx))
+			if f.State == StateAbsent {
+				continue
+			}
+			if f.State == StateOK {
+				v := strings.ToLower(f.Value)
+				if len(v) != 64 || strings.Trim(v, "0123456789abcdef") != "" {
+					f = Field{State: StateUnreadable, Reason: "not a SHA-256 value"}
+				} else {
+					f.Value = v
+				}
+			}
+			t.ExtendedPCRs = append(t.ExtendedPCRs, PCR{Index: idx, Field: f})
+			snap.unverified(fmt.Sprintf("tpm.pcr.%d", idx), f)
+		}
 	}
 }
+
+var extendedPCRIndices = []int{8, 9, 10, 14}
 
 // ── entropy source ───────────────────────────────────────────────────────────
 

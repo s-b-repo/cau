@@ -3,8 +3,11 @@
 # Requirements: Go 1.24+, libyara 4.3+ with headers (apt install libyara-dev),
 # pkg-config. For a user-local toolchain, `source scripts/dev-env.sh` first.
 
-BINARY   ?= cau
-MCPBINARY ?= cau-mcp
+# Output names and the version stamp use plain `=` on purpose: with `?=` an
+# environment variable silently renames the built binary or restamps the
+# version (command-line overrides still work, environment must not).
+BINARY   = cau
+MCPBINARY = cau-mcp
 PKG      := ./...
 GOFLAGS  ?=
 # VERSION is derived from the newest reachable tag, so `make build` on a
@@ -12,14 +15,14 @@ GOFLAGS  ?=
 # build directory from recorded file paths, which makes the binary reproducible:
 # the same tree built in different directories (or by two packagers) produces
 # the same bytes.
-VERSION  ?= $(shell command git describe --tags --always --dirty 2>/dev/null || git describe --tags --always --dirty 2>/dev/null || echo dev)
+VERSION  = $(shell command git describe --tags --always --dirty 2>/dev/null || git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS  := -X main.version=$(VERSION)
 
 # CONTENT_DIGEST pins what detection content this build ships with, so the
 # agent can tell an installed ruleset that drifted from its release. An empty
 # value (no toolchain, no content) leaves the check off rather than failing
 # the build: freshness is reported, never a build gate.
-CONTENT_DIGEST := $(shell go run ./tools/contentdigest rules signatures/hashes.txt signatures/fuzzy.txt 2>/dev/null)
+CONTENT_DIGEST := $(shell go run $(GOFLAGS) ./tools/contentdigest rules signatures/hashes.txt signatures/fuzzy.txt 2>/dev/null)
 ifneq ($(CONTENT_DIGEST),)
 LDFLAGS += -X main.contentDigest=$(CONTENT_DIGEST)
 endif
@@ -363,4 +366,4 @@ check-cross:
 	done
 
 clean:
-	rm -rf $(BINARY) $(BINARY).exe $(EVAL_OUT) coverage.out
+	rm -rf $(BINARY) $(BINARY).exe $(MCPBINARY) $(MCPBINARY).exe $(EVAL_OUT) coverage.out dist bin *.test peeler.test scanner.test cau_*.deb cau_*.udeb cau_*.dsc cau_*.debian.tar.* cau_*.build cau_*.buildinfo cau_*.changes cau.sarif cau.ocsf.json

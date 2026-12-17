@@ -34,6 +34,10 @@ type KernelReport struct {
 	SigEnforceKnown bool `json:"sig_enforce_known"`
 	// ModuleCount is how many modules /proc/modules lists.
 	ModuleCount int `json:"module_count,omitempty"`
+	// Cmdline is the kernel boot command line from /proc/cmdline (bounded).
+	Cmdline string `json:"cmdline,omitempty"`
+	// DangerousParams lists security-weakening kernel command-line flags found in /proc/cmdline.
+	DangerousParams []string `json:"dangerous_params,omitempty"`
 	// Unreadable names what could not be read.
 	Unreadable []string `json:"unreadable,omitempty"`
 }
@@ -99,17 +103,46 @@ func ScanKernel(procRoot string) (*KernelReport, []string) {
 		rep.Unreadable = append(rep.Unreadable, "sys/kernel/tainted")
 	}
 
-	if data, err := safefs.ReadFile(filepath.Join(procRoot, "sys/kernel/module/sig_enforce"), maxKernelStateBytes); err == nil {
-		if v, perr := strconv.Atoi(strings.TrimSpace(string(data))); perr == nil {
-			rep.SigEnforce = v
-			rep.SigEnforceKnown = true
-		} else {
-			notes = append(notes, "the module signature enforcement mode is unreadable: "+perr.Error())
-			rep.Unreadable = append(rep.Unreadable, "sys/kernel/module/sig_enforce")
-		}
+	// Linux exposes module.sig_enforce at /sys/module/module/parameters/sig_enforce
+	// (values "Y"/"N" or "1"/"0"); also accept a proc-relative path for fixture tests.
+	sigRead := false
+	sigCandidates := []string{}
+	if procRoot == "/proc" {
+		sigCandidates = append(sigCandidates, "/sys/module/module/parameters/sig_enforce")
 	} else {
-		notes = append(notes, "the module signature enforcement mode could not be read: "+err.Error())
-		rep.Unreadable = append(rep.Unreadable, "sys/kernel/module/sig_enforce")
+		sigCandidates = append(sigCandidates, filepath.Join(filepath.Dir(procRoot), "sys/module/module/parameters/sig_enforce"))
+	}
+	sigCandidates = append(sigCandidates, filepath.Join(procRoot, "sys/kernel/module/sig_enforce"))
+	var sigErr error
+	for _, cand := range sigCandidates {
+		data, err := safefs.ReadFile(cand, maxKernelStateBytes)
+		if err != nil {
+			sigErr = err
+			continue
+		}
+		v, ok := parseSigEnforce(strings.TrimSpace(string(data)))
+		if !ok {
+			notes = append(notes, "the module signature enforcement mode is unreadable: unexpected value "+strings.TrimSpace(string(data)))
+			rep.Unreadable = append(rep.Unreadable, "sig_enforce")
+			sigRead = true
+			break
+		}
+		rep.SigEnforce = v
+		rep.SigEnforceKnown = true
+		sigRead = true
+		break
+	}
+	if !sigRead {
+		notes = append(notes, "the module signature enforcement mode could not be read: "+sigErr.Error())
+		rep.Unreadable = append(rep.Unreadable, "sys/module/module/parameters/sig_enforce")
+	}
+
+	if data, err := safefs.ReadFile(filepath.Join(procRoot, "cmdline"), 16<<10); err == nil {
+		line := strings.TrimSpace(string(data))
+		if line != "" {
+			rep.Cmdline = line
+			rep.DangerousParams = dangerousCmdlineParams(line)
+		}
 	}
 
 	if data, err := safefs.ReadFile(filepath.Join(procRoot, "modules"), maxKernelStateBytes); err == nil {
@@ -149,4 +182,45 @@ func decodeTaint(raw uint64) []string {
 		sec = append(sec, s)
 	}
 	return append(sec, other...)
+}
+
+func parseSigEnforce(s string) (int, bool) {
+	switch strings.ToUpper(s) {
+	case "1", "Y", "YES", "TRUE":
+		return 1, true
+	case "0", "N", "NO", "FALSE":
+		return 0, true
+	}
+	return -1, false
+}
+
+// dangerousCmdlineParams extracts kernel boot parameters that disable core
+// Linux mitigations or divert PID 1 to a shell/tmp binary.
+func dangerousCmdlineParams(cmdline string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(tok string) {
+		if !seen[tok] {
+			seen[tok] = true
+			out = append(out, tok)
+		}
+	}
+	for _, tok := range strings.Fields(cmdline) {
+		low := strings.ToLower(tok)
+		switch low {
+		case "nokaslr", "selinux=0", "enforcing=0", "apparmor=0", "lockdown=none",
+			"module.sig_enforce=0", "ima_appraise=off", "noexec=off", "nosmep", "nosmap", "nopti", "mitigations=off":
+			add(tok)
+		default:
+			if strings.HasPrefix(low, "init=") {
+				target := strings.TrimPrefix(tok, tok[:5])
+				base := strings.ToLower(filepath.Base(target))
+				if base == "sh" || base == "bash" || base == "dash" || base == "zsh" ||
+					strings.HasPrefix(target, "/tmp/") || strings.HasPrefix(target, "/var/tmp/") || strings.HasPrefix(target, "/dev/shm/") {
+					add(tok)
+				}
+			}
+		}
+	}
+	return out
 }

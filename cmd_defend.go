@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/s-b-repo/cau/internal/forward"
+	"github.com/s-b-repo/cau/internal/forward/collector"
 	"github.com/s-b-repo/cau/internal/forward/wazuh"
 	"github.com/s-b-repo/cau/internal/harden"
 	"github.com/s-b-repo/cau/internal/ingest"
@@ -194,6 +195,13 @@ report stays the complete record either way.
   --wazuh-ca <file>     PEM CA bundle to trust for the manager's TLS certificate
   --wazuh-insecure      skip TLS verification (explicit opt-in)
   --wazuh-timeout <d>   per-request timeout (default 10s)
+  --sink-url <url>      SIEM/log collector destination (udp://, tcp://, tls://, http(s)://)
+  --sink-format <fmt>   wire format for --sink-url: ecs, cef, leef, gelf, syslog, syslog-ecs, syslog-cef, syslog-leef, otlp (default ecs)
+  --sink-index <name>   OpenSearch/Elasticsearch _bulk index for --sink-url with --sink-format ecs
+  --sink-auth-env <var> env var holding HTTP Authorization header for --sink-url
+  --sink-ca <file>      PEM CA bundle for --sink-url TLS verification
+  --sink-insecure       skip TLS verification / allow http:// for --sink-url
+  --sink-timeout <d>    per-request timeout for --sink-url (default 10s)
   --forward-queue <n>   incidents buffered while the SIEM is down (default 4096)
   --pq-icmp-target <h>  comma-separated Management Dashboard target(s) (LAN IP, public IP, or Cloudflare Tunnel https:// URL)
   --pq-icmp-pubkey <f>  recipient dashboard hybrid ML-KEM-1024 + X25519 public key (.pub)
@@ -248,6 +256,13 @@ type defendFlags struct {
 	wazuhCA            string
 	wazuhInsecure      bool
 	wazuhTimeout       time.Duration
+	sinkURL            string
+	sinkFormat         string
+	sinkIndex          string
+	sinkAuthEnv        string
+	sinkCA             string
+	sinkInsecure       bool
+	sinkTimeout        time.Duration
 	forwardQueue       int
 	pqICMPTarget       string
 	pqICMPPubKey       string
@@ -315,6 +330,13 @@ func parseDefendFlags(args []string, stderr io.Writer) (*defendFlags, error) {
 	fs.StringVar(&f.wazuhCA, "wazuh-ca", "", "PEM CA bundle to trust the Wazuh manager's TLS certificate")
 	fs.BoolVar(&f.wazuhInsecure, "wazuh-insecure", false, "skip Wazuh TLS verification (explicit opt-in; also allows http://)")
 	fs.DurationVar(&f.wazuhTimeout, "wazuh-timeout", wazuh.DefaultTimeout, "per-request timeout for the forwarder")
+	fs.StringVar(&f.sinkURL, "sink-url", "", "SIEM/log collector destination (udp://, tcp://, tls://, http(s)://)")
+	fs.StringVar(&f.sinkFormat, "sink-format", "ecs", "wire format for --sink-url (ecs, cef, leef, gelf, syslog*, otlp)")
+	fs.StringVar(&f.sinkIndex, "sink-index", "", "OpenSearch/Elasticsearch _bulk index for --sink-url with --sink-format ecs")
+	fs.StringVar(&f.sinkAuthEnv, "sink-auth-env", "", "env var holding HTTP Authorization header for --sink-url")
+	fs.StringVar(&f.sinkCA, "sink-ca", "", "PEM CA bundle for --sink-url TLS verification")
+	fs.BoolVar(&f.sinkInsecure, "sink-insecure", false, "skip TLS verification / allow http:// for --sink-url")
+	fs.DurationVar(&f.sinkTimeout, "sink-timeout", collector.DefaultTimeout, "per-request timeout for --sink-url")
 	fs.IntVar(&f.forwardQueue, "forward-queue", forward.DefaultQueue, "incidents buffered while the SIEM is unreachable; the oldest is dropped when full")
 	fs.StringVar(&f.pqICMPTarget, "pq-icmp-target", "", "comma-separated Management Dashboard target(s) (LAN IP, public IP, or Cloudflare Tunnel https:// URL)")
 	fs.StringVar(&f.pqICMPPubKey, "pq-icmp-pubkey", "", "recipient dashboard hybrid ML-KEM-1024 + X25519 public key (.pub)")
@@ -417,7 +439,27 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 		}
 	}
 	exclude := []string{}
-	applyConfigDefaults(cfg, f.given, &f.respond, &f.quarantineFlag, &f.blockExe, &f.netblockOn, &f.reportOnly, &f.feedPath, &f.store, &exclude)
+	// A configuration whose digest drifted from the signed baseline must not
+	// move the response posture: freeze the file's response-affecting keys
+	// at their defaults/flags and raise the drift as tamper (the startFault
+	// below is raised on the incident stream once the defender exists).
+	// The baseline and key are resolved here exactly as they are for the
+	// guard built later, so the check and the guard agree.
+	earlyManifest := f.selftestManifest
+	if earlyManifest == "" && !f.noSelftest {
+		earlyManifest = discoverSelftestManifest(f.dbFlag)
+	}
+	if f.noSelftest {
+		earlyManifest = ""
+	}
+	earlyPub, earlyKeyErr := defendPubkey(f.selftestPubKeyFile)
+	drifted, driftReason := configDrifted(cfg, earlyManifest, earlyPub.key, earlyKeyErr)
+	if drifted {
+		status("[TAMPER] running on built-in defaults for response settings: %s", report.TermSafe(driftReason))
+		faults = append(faults, startFault{tamperConfig, driftReason,
+			"the agent configuration drifted from its signed baseline, so its response settings (respond, quarantine, block-exe, netblock, report-only, feed, quarantine-store, exclude) were not applied and the defaults are in force: " + driftReason})
+	}
+	applyConfigDefaults(cfg, f.given, &f.respond, &f.quarantineFlag, &f.blockExe, &f.netblockOn, &f.reportOnly, &f.feedPath, &f.store, &exclude, drifted)
 
 	if f.format != "text" && f.format != "json" {
 		return fail(stderr, report.ExitUsage, "--format must be text or json")
@@ -567,11 +609,13 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 	}
 	if f.netblockOn {
 		b, err := netblock.Open(netblock.Options{
-			TTL:     blockTTLValue(f.blockTTL),
-			DryRun:  f.netblockDry,
-			Protect: netblock.LocalProtect(f.procRoot, f.etcRoot),
-			Ledger:  netblock.DefaultLedger(""),
-			Sever:   f.sever,
+			TTL:      blockTTLValue(f.blockTTL),
+			DryRun:   f.netblockDry,
+			Protect:  netblock.LocalProtect(f.procRoot, f.etcRoot),
+			ProcRoot: f.procRoot,
+			EtcRoot:  f.etcRoot,
+			Ledger:   netblock.DefaultLedger(""),
+			Sever:    f.sever,
 		})
 		if err != nil {
 			status("[WARN] --netblock: %v", err)
@@ -657,6 +701,22 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 	}
 	defer closeSink()
 
+	closeCollectorSink, err := d.startCollectorSink(defendCollectorSink{
+		url:      f.sinkURL,
+		format:   f.sinkFormat,
+		index:    f.sinkIndex,
+		authEnv:  f.sinkAuthEnv,
+		ca:       f.sinkCA,
+		insecure: f.sinkInsecure,
+		timeout:  f.sinkTimeout,
+		queue:    f.forwardQueue,
+		certPins: forwardOpts.certPins,
+	}, status)
+	if err != nil {
+		return fail(stderr, report.ExitUsage, "%v", err)
+	}
+	defer closeCollectorSink()
+
 	closePQSink, err := d.startPQICMPForward(defendPQICMP{
 		targets:     f.pqICMPTarget,
 		pubKey:      f.pqICMPPubKey,
@@ -689,10 +749,26 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 		return report.ExitOK
 	}
 
+	if d.blockExe {
+		if note := kernelGuardAuditNote(d.kernelBin); note != "" {
+			status("[WARN] %s", note)
+			d.weakness("defend.weak.kernel-audit-only", "audit", note)
+		}
+	}
 	if os.Getenv("GOMEMLIMIT") == "" {
 		debug.SetMemoryLimit(defendMemoryLimit)
 	}
-	status("[*] %s", harden.Apply().Summary())
+	hardenRep := harden.Apply()
+	status("[*] %s", hardenRep.Summary())
+	if len(hardenRep.Concealment.EnvStripped) > 0 {
+		vars := strings.Join(hardenRep.Concealment.EnvStripped, ",")
+		d.tamper("defend.tamper.env-injection", vars,
+			"loader injection variables ("+vars+") were present in cau defend's launch environment and stripped at startup")
+	}
+	if hardenRep.Concealment.TracerPID != 0 {
+		d.tamper("defend.tamper.tracer-attached", fmt.Sprintf("pid=%d", hardenRep.Concealment.TracerPID),
+			fmt.Sprintf("a debugger or ptrace tracer (PID %d) was attached to cau defend at startup", hardenRep.Concealment.TracerPID))
+	}
 	var w *watch.Watcher
 	if !f.noWatch {
 		d.sweepDue.Store(true)
@@ -700,6 +776,7 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 			status("[WARN] real-time watching unavailable, relying on the %s file sweep: %s", d.sweepEvery, report.TermSafe(err.Error()))
 			w = nil
 		} else {
+			w.SetReportSymlinks(true)
 			defer w.Close()
 			status("[*] watching %d directory subscriptions", w.Dirs())
 			if w.Dirs() == 0 {
@@ -724,7 +801,7 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 	}
 	forwardState := "off"
 	if d.sink != nil {
-		forwardState = forwardOpts.url
+		forwardState = redactedURL(forwardOpts.url)
 	}
 	netState := "off"
 	if d.network {

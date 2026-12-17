@@ -295,7 +295,11 @@ func (f *Feed) Save(path string) error {
 		b.WriteString(l)
 		b.WriteByte('\n')
 	}
-	return os.WriteFile(path, []byte(b.String()), 0o644)
+	// Atomic and no-follow: a symlink planted at the cache path is refused
+	// (its target untouched) instead of being written through, and the
+	// rename guarantees the 0644 mode on the new file whatever the old
+	// file's mode was.
+	return safefs.WriteFileAtomic(path, []byte(b.String()), 0o644)
 }
 
 // ── matching ─────────────────────────────────────────────────────────────────

@@ -107,7 +107,9 @@
 package bootscan
 
 import (
+	"path/filepath"
 	"sort"
+	"strings"
 )
 
 // ATT&CK techniques the finding classes map to.
@@ -252,6 +254,11 @@ func Run(opts Options) *Result {
 		for _, n := range notes {
 			res.note(n)
 		}
+		if rep != nil && len(rep.DangerousParams) > 0 {
+			res.add(finding("kernel.cmdline-weakened", filepath.Join(opts.Proc, "cmdline"),
+				"running kernel booted with security-weakening command-line parameters ("+strings.Join(rep.DangerousParams, ", ")+")",
+				strings.Join(rep.DangerousParams, " ")))
+		}
 	}
 
 	if opts.Sysfs != "" {
@@ -351,6 +358,16 @@ func Classes() []Class {
 			"a .efi file that is not a PE image at all"},
 		{"esp.pending-capsule", techFirmware, 0,
 			"a firmware update capsule is queued on the ESP for the next boot (expected during a vendor update)"},
+		{"esp.startup-script", techBootkit, 4,
+			"a UEFI shell startup.nsh auto-exec script is present on the EFI System Partition"},
+		{"esp.bootloader-weakened", techSigningPolicy, 4,
+			"a bootloader configuration on the ESP passes security-weakening kernel parameters (nokaslr, selinux=0, apparmor=0, lockdown=none, module.sig_enforce=0, or shell init=)"},
+		{"kernel.cmdline-weakened", techSigningPolicy, 4,
+			"the running kernel's /proc/cmdline carries security-weakening boot parameters"},
+		{"efi.driver-entry", techBootkit, 3,
+			"a UEFI Driver#### load option is configured to load a pre-OS driver before the boot loader"},
+		{"efi.sysprep-entry", techBootkit, 3,
+			"a UEFI SysPrep#### load option is configured to execute before normal OS boot"},
 		{"efi.setup-mode", techSigningPolicy, scoreSetupMode,
 			"the platform is in Secure Boot setup mode: no platform key is enrolled, so keys can be enrolled without authorisation"},
 		{"efi.secure-boot-disabled", techSigningPolicy, 0,

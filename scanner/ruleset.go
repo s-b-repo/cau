@@ -88,14 +88,29 @@ func (w RuleCompileWarning) Error() string {
 // Unwrap exposes the underlying YARA error for errors.Is/errors.As.
 func (w RuleCompileWarning) Unwrap() error { return w.Err }
 
-// compileRuleSources compiles every source into ONE *yara.Rules, isolating
-// failures: a source that does not compile (by itself, or because it collides
-// with a rule that was already added) is dropped with a warning and the rest of
-// the ruleset is still produced.
+// compileRuleSources compiles every source into compiled rulesets,
+// isolating failures: a source that does not compile (by itself, or because
+// it collides with a rule that was already added) is dropped with a warning
+// and the rest of the ruleset is still produced.
 //
-// It returns the ruleset, the sources that made it into it (in compile order),
-// every diagnostic collected, and an error if nothing usable is left.
-func compileRuleSources(sources []RuleSource, onWarn func(RuleCompileWarning)) (*yara.Rules, []RuleSource, []RuleCompileWarning, error) {
+// Sources compile in two groups. File sources (Path, no Text) compile
+// together WITH libyara include support, so an `include "common.yar"` in an
+// operator rule file keeps working; inline Text sources compile in their
+// own group with includes disabled (they come from a feed/client, not the
+// operator's rules directory, and an include there would read any file this
+// process can). Previously any Text source disabled includes for the whole
+// compile, silently breaking every include in the file group. libyara
+// offers no ruleset merge, so the result is one *yara.Rules per group and
+// the scanner scans with each; a rule defined in both groups is reported
+// as a warning (both copies stay active). Per-source isolation retries run
+// inside each group only, which also drops the old O(n²)-flavoured
+// cross-group prefix recompiles: a failure in one group never recompiles
+// the other.
+//
+// It returns the rulesets, the sources that made it into them (in the
+// caller's original order), every diagnostic collected, and an error if
+// nothing usable is left.
+func compileRuleSources(sources []RuleSource, onWarn func(RuleCompileWarning)) ([]*yara.Rules, []RuleSource, []RuleCompileWarning, error) {
 	if len(sources) == 0 {
 		return nil, nil, nil, fmt.Errorf("no YARA rules to compile")
 	}
@@ -108,11 +123,91 @@ func compileRuleSources(sources []RuleSource, onWarn func(RuleCompileWarning)) (
 		}
 	}
 
-	pass := compileSourcesIsolated(sources, record)
-	if pass.err != nil {
-		return nil, nil, dropped, noUsableRulesError(len(sources), dropped, pass.err)
+	var fileGroup, textGroup []RuleSource
+	for _, s := range sources {
+		if s.Text != "" {
+			textGroup = append(textGroup, s)
+		} else {
+			fileGroup = append(fileGroup, s)
+		}
 	}
-	return pass.rules, pass.kept, append(dropped, pass.warns...), nil
+
+	var rulesets []*yara.Rules
+	var keptSets [][]RuleSource
+	var warnings []RuleCompileWarning
+	var groupErr error
+	for _, group := range [][]RuleSource{fileGroup, textGroup} {
+		if len(group) == 0 {
+			continue
+		}
+		pass := compileSourcesIsolated(group, record)
+		warnings = append(warnings, pass.warns...)
+		if pass.err != nil {
+			if groupErr == nil {
+				groupErr = pass.err
+			} else {
+				groupErr = fmt.Errorf("%w; %w", groupErr, pass.err)
+			}
+			continue
+		}
+		rulesets = append(rulesets, pass.rules)
+		keptSets = append(keptSets, pass.kept)
+	}
+	if len(rulesets) == 0 {
+		return nil, nil, dropped, noUsableRulesError(len(sources), dropped, firstErr(groupErr, fmt.Errorf("no YARA rules to compile")))
+	}
+	allWarnings := append(append([]RuleCompileWarning{}, dropped...), warnings...)
+	allWarnings = append(allWarnings, crossGroupDuplicateWarnings(rulesets)...)
+
+	// Kept sources in the caller's original order (multiset-reconciled:
+	// identical sources are interchangeable, counts are what matter).
+	want := make(map[RuleSource]int)
+	for _, kept := range keptSets {
+		for _, s := range kept {
+			want[s]++
+		}
+	}
+	var kept []RuleSource
+	for _, s := range sources {
+		if want[s] > 0 {
+			want[s]--
+			kept = append(kept, s)
+		}
+	}
+	return rulesets, kept, allWarnings, nil
+}
+
+func firstErr(err, fallback error) error {
+	if err != nil {
+		return err
+	}
+	return fallback
+}
+
+// crossGroupDuplicateWarnings reports any rule identifier defined in more
+// than one compiled group. Both copies remain active (scanning unions the
+// groups), but the collision is visible instead of silent.
+func crossGroupDuplicateWarnings(rulesets []*yara.Rules) []RuleCompileWarning {
+	if len(rulesets) < 2 {
+		return nil
+	}
+	seen := make(map[string]int)
+	var out []RuleCompileWarning
+	for gi, rs := range rulesets {
+		for _, r := range rs.GetRules() {
+			key := r.Namespace() + ":" + r.Identifier()
+			if prev, dup := seen[key]; dup && prev != gi {
+				out = append(out, RuleCompileWarning{
+					Source: "<multiple rule sources>",
+					Err:    fmt.Errorf("rule %s is defined in more than one rule source group; both copies are active", key),
+				})
+				seen[key] = gi // report each duplicated identifier once
+				continue
+			}
+			seen[key] = gi
+		}
+	}
+	return out
 }
 
 // noUsableRulesError folds every dropped source into a single actionable
@@ -222,6 +317,8 @@ func compileOnce(sources []RuleSource) compilePass {
 
 	// Inline text comes from an MCP client, not the operator's rules directory.
 	// include would read any file this process can, past the path sandbox.
+	// compileRuleSources passes homogeneous groups, so this disables
+	// includes exactly for the text group and never for file sources.
 	for i := range sources {
 		if sources[i].Text != "" {
 			compiler.DisableIncludes()

@@ -16,6 +16,8 @@ sudo cau ps --respond stop                                          # freeze con
 sudo cau persist                                                    # audit cron, systemd, keys, accounts, PAM, preload and SUID footholds
 sudo cau net                                                        # inspect sockets, resolver state, and passive packet findings on Linux
 sudo cau net --respond block --block-ttl 30m                        # drop a confirmed peer in cau's own nftables table; the block expires on its own
+sudo cau net isolate --allow 10.0.0.5                               # reversible host isolation keeping only management allowlist peers reachable
+sudo cau net unisolate                                              # remove host isolation and restore normal host traffic
 sudo cau defend                                                     # every layer at once, defending by default: process, file, network, persistence, kernel, canary, package
 sudo cau defend --report-only                                       # the same, changing nothing: watch here first on a host you do not know
 sudo cau defend --siem 10.0.0.5                                     # free: stream every incident to a SIEM as OCSF, start it once and leave it

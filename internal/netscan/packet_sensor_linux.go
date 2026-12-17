@@ -15,40 +15,58 @@ import (
 )
 
 const (
-	capturePrefixLimit = 192
-	socketLockFilter   = 44 // Linux SO_LOCK_FILTER
+	capturePrefixLimit = 512
+	socketLockFilter   = 44    // Linux SO_LOCK_FILTER
+	arphrdNone         = 65534 // Linux ARPHRD_NONE (WireGuard, TUN L3 tunnels)
+	arphrdRawIP        = 519   // Linux ARPHRD_RAWIP (cellular / raw IP tunnels)
 )
 
-// The locked filter keeps a short prefix of TCP and ICMP, including tagged
-// Ethernet frames or IPv6 extension-header chains that need userspace decoding.
+// The locked filter keeps a bounded prefix (512 B) of IPv4 TCP/UDP/ICMP,
+// IPv6 TCP/UDP/ICMPv6/extension headers, ARP (0x0806), and VLAN-tagged frames
+// for wire-level NDR metadata (scans, floods, DNS tunneling, TLS ClientHello
+// SNI/DoH, ICMP tunneling, ARP spoofing, volumetric exfil).
 var packetSocketFilter = []syscall.SockFilter{
-	{Code: syscall.BPF_LD | syscall.BPF_H | syscall.BPF_ABS, K: 12},             // Ethernet type
-	{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: 0x0800, Jt: 4}, // IPv4
-	{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: 0x86dd, Jt: 7}, // IPv6
-	{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: 0x8100, Jt: 11},
-	{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: 0x88a8, Jt: 10},
-	{Code: syscall.BPF_RET | syscall.BPF_K},
-	{Code: syscall.BPF_LD | syscall.BPF_B | syscall.BPF_ABS, K: 23}, // IPv4 protocol
-	{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: ipTCP, Jt: 7},
-	{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: ipICMP, Jt: 6},
-	{Code: syscall.BPF_RET | syscall.BPF_K},
-	{Code: syscall.BPF_LD | syscall.BPF_B | syscall.BPF_ABS, K: 20}, // IPv6 next header
-	{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: ipUDP, Jt: 2},
-	{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: 50, Jt: 1}, // ESP
-	{Code: syscall.BPF_JMP | syscall.BPF_JA, K: 1},
-	{Code: syscall.BPF_RET | syscall.BPF_K},
-	{Code: syscall.BPF_RET | syscall.BPF_K, K: capturePrefixLimit},
+	{Code: syscall.BPF_LD | syscall.BPF_H | syscall.BPF_ABS, K: 12},                   // 0: Ethernet type
+	{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: 0x0800, Jt: 5},       // 1: IPv4 -> 7
+	{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: 0x86dd, Jt: 14},      // 2: IPv6 -> 17
+	{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: 0x0806, Jt: 17},      // 3: ARP  -> 21
+	{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: 0x8100, Jt: 16},      // 4: 802.1Q -> 21
+	{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: 0x88a8, Jt: 15},      // 5: 802.1ad -> 21
+	{Code: syscall.BPF_RET | syscall.BPF_K},                                           // 6: drop
+	{Code: syscall.BPF_LD | syscall.BPF_B | syscall.BPF_ABS, K: 23},                   // 7: IPv4 proto
+	{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: ipTCP, Jt: 12},       // 8: TCP -> 21
+	{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: ipICMP, Jt: 11},      // 9: ICMP -> 21
+	{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: ipUDP, Jt: 0, Jf: 5}, // 10: UDP -> 11 else 16
+	{Code: syscall.BPF_LDX | syscall.BPF_B | syscall.BPF_MSH, K: 14},                  // 11: X = IPv4 IHL*4
+	{Code: syscall.BPF_LD | syscall.BPF_H | syscall.BPF_IND, K: 14},                   // 12: UDP src port
+	{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: 53, Jt: 7},           // 13: DNS resp -> 21
+	{Code: syscall.BPF_LD | syscall.BPF_H | syscall.BPF_IND, K: 16},                   // 14: UDP dst port
+	{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: 53, Jt: 5},           // 15: DNS query -> 21
+	{Code: syscall.BPF_RET | syscall.BPF_K},                                           // 16: drop non-DNS UDP
+	{Code: syscall.BPF_LD | syscall.BPF_B | syscall.BPF_ABS, K: 20},                   // 17: IPv6 next header
+	{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: 50, Jt: 1},           // 18: ESP -> 20 (drop)
+	{Code: syscall.BPF_JMP | syscall.BPF_JA, K: 1},                                    // 19: -> 21
+	{Code: syscall.BPF_RET | syscall.BPF_K},                                           // 20: drop
+	{Code: syscall.BPF_RET | syscall.BPF_K, K: capturePrefixLimit},                    // 21: accept prefix
 }
 
 func openPacketSocket(name string) (int, string, error) {
 	index := 0
+	isL3Tunnel := false
 	if name != "any" {
 		iface, err := net.InterfaceByName(name)
 		if err != nil {
 			return -1, "", err
 		}
-		if len(iface.HardwareAddr) != 6 || iface.Flags&net.FlagLoopback != 0 {
-			return -1, "", fmt.Errorf("interface %q has no supported Ethernet framing", name)
+		if iface.Flags&net.FlagLoopback != 0 {
+			return -1, "", fmt.Errorf("interface %q is loopback", name)
+		}
+		if len(iface.HardwareAddr) != 6 {
+			if iface.Flags&net.FlagPointToPoint != 0 {
+				isL3Tunnel = true
+			} else {
+				return -1, "", fmt.Errorf("interface %q has no supported Ethernet or L3 tunnel framing", name)
+			}
 		}
 		index = iface.Index
 	}
@@ -63,11 +81,13 @@ func openPacketSocket(name string) (int, string, error) {
 			_ = syscall.Close(fd)
 		}
 	}()
-	if err := syscall.AttachLsf(fd, packetSocketFilter); err != nil {
-		return -1, "", fmt.Errorf("attaching packet socket filter: %w", err)
-	}
-	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, socketLockFilter, 1); err != nil {
-		return -1, "", fmt.Errorf("locking packet socket filter: %w", err)
+	if !isL3Tunnel {
+		if err := syscall.AttachLsf(fd, packetSocketFilter); err != nil {
+			return -1, "", fmt.Errorf("attaching packet socket filter: %w", err)
+		}
+		if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, socketLockFilter, 1); err != nil {
+			return -1, "", fmt.Errorf("locking packet socket filter: %w", err)
+		}
 	}
 	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUF, 1<<20); err != nil {
 		return -1, "", fmt.Errorf("sizing packet receive buffer: %w", err)
@@ -229,13 +249,31 @@ func readPacketBatch(fd int, buffer []byte, batch []packetMetadata) (int, error)
 			return n, err
 		}
 		link, ok := addr.(*syscall.SockaddrLinklayer)
-		if !ok || link.Hatype != syscall.ARPHRD_ETHER ||
-			(link.Pkttype != syscall.PACKET_HOST && link.Pkttype != syscall.PACKET_OUTGOING) {
+		if !ok {
 			continue
 		}
-		if m, ok := decodePacket(buffer[:size], link.Pkttype == syscall.PACKET_OUTGOING, link.Ifindex); ok {
-			batch[n] = m
-			n++
+		outbound := link.Pkttype == syscall.PACKET_OUTGOING
+		switch link.Hatype {
+		case syscall.ARPHRD_ETHER:
+			if link.Pkttype != syscall.PACKET_HOST && !outbound && link.Pkttype != syscall.PACKET_BROADCAST {
+				continue
+			}
+			// Broadcast frames are kept solely for wire-level ARP spoof detection.
+			if link.Pkttype == syscall.PACKET_BROADCAST && (size < 14 || binary.BigEndian.Uint16(buffer[12:14]) != 0x0806) {
+				continue
+			}
+			if m, ok := decodePacket(buffer[:size], outbound, link.Ifindex); ok {
+				batch[n] = m
+				n++
+			}
+		case arphrdNone, arphrdRawIP:
+			if link.Pkttype != syscall.PACKET_HOST && !outbound {
+				continue
+			}
+			if m, ok := decodeRawIPPacket(buffer[:size], outbound, link.Ifindex); ok {
+				batch[n] = m
+				n++
+			}
 		}
 	}
 	return n, nil

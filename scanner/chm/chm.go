@@ -157,7 +157,7 @@ func ScanFile(path string, opts Options) *Result {
 		return &Result{FilePath: path, Threshold: opts.threshold(), Skipped: "stat: " + err.Error()}
 	}
 	if fi.Size() > max {
-		return &Result{FilePath: path, Threshold: opts.threshold(), Size: int(fi.Size()), Skipped: "file over the in-memory size limit"}
+		return &Result{FilePath: path, Threshold: opts.threshold(), Size: int(min64(fi.Size(), 1<<62)), Skipped: "file over the in-memory size limit"}
 	}
 	data, err := safefs.ReadFile(path, max)
 	if err != nil {
@@ -365,4 +365,12 @@ func printableName(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// min64 clamps a file size before it is narrowed to int on any architecture.
+func min64(a, b int64) int64 {
+	if a < b {
+		return a
+	}
+	return b
 }

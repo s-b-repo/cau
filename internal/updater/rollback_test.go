@@ -100,6 +100,43 @@ func TestUnreadableInstallStateFailsClosed(t *testing.T) {
 	}
 }
 
+// S2-09: tampering the installed record's date to garbage must not
+// dissolve the rollback floor — the install fails closed.
+func TestTamperedInstalledDateFailsClosed(t *testing.T) {
+	db := installed(t, "current data", newer)
+	raw, err := os.ReadFile(db + StateSuffix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	m.Created = "not-a-date"
+	raw, err = json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(db+StateSuffix, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply(db, bundleAt(t, "replayed old data", older), false); !errors.Is(err, ErrRollback) {
+		t.Fatalf("err = %v, want ErrRollback (fail closed on a tampered date)", err)
+	}
+	if got, _ := os.ReadFile(db); string(got) != "current data" {
+		t.Fatalf("the database changed on a refused install: %q", got)
+	}
+	// Missing date in the installed record fails closed the same way.
+	m.Created = ""
+	raw, _ = json.Marshal(m)
+	if err := os.WriteFile(db+StateSuffix, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply(db, bundleAt(t, "replayed old data", older), false); !errors.Is(err, ErrRollback) {
+		t.Fatalf("missing-date record: err = %v, want ErrRollback", err)
+	}
+}
+
 func TestAFirstInstallHasNothingToCompare(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "hashes.txt")
 	if err := CheckRollback(db, bundleAt(t, "x", older).Manifest); err != nil {

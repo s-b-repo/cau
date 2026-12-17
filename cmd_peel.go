@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"github.com/s-b-repo/cau/internal/parallel"
 	"github.com/s-b-repo/cau/internal/peeler"
 	"github.com/s-b-repo/cau/internal/report"
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 // maxInputBytes caps how much a command reads from an arbitrary input file or
@@ -23,22 +25,26 @@ import (
 const maxInputBytes = 256 << 20
 
 // readFileCapped reads at most cap bytes from path and errors if the file is
-// larger, instead of letting os.ReadFile allocate an unbounded amount.
+// larger, instead of letting os.ReadFile allocate an unbounded amount. It
+// opens through safefs (O_NONBLOCK, then fstat on the descriptor), so a FIFO
+// or device at path is refused promptly instead of blocking in Open waiting
+// for a writer that never comes — the cap check after a blocking open would
+// never be reached.
 func readFileCapped(path string, cap int64) ([]byte, error) {
-	f, err := os.Open(path)
+	f, fi, err := safefs.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	if fi, serr := f.Stat(); serr == nil && fi.Mode().IsRegular() && fi.Size() > cap {
+	if fi.Size() > cap {
 		return nil, fmt.Errorf("%s is %d bytes, over the %d-byte input cap", path, fi.Size(), cap)
 	}
-	data, err := io.ReadAll(io.LimitReader(f, cap+1))
+	data, err := safefs.ReadAll(f, fi, cap)
 	if err != nil {
+		if errors.Is(err, safefs.ErrTooLarge) {
+			return nil, fmt.Errorf("%s exceeds the %d-byte input cap", path, cap)
+		}
 		return nil, err
-	}
-	if int64(len(data)) > cap {
-		return nil, fmt.Errorf("%s exceeds the %d-byte input cap", path, cap)
 	}
 	return data, nil
 }

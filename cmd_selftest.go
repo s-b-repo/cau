@@ -406,6 +406,17 @@ func selftestVerify(resources []selftest.Resource, mpath string, pubKey selftest
 	}
 	if len(drift) == 0 {
 		fmt.Fprintf(stdout, "[*] detection content intact: %d resource(s) match the baseline\n", len(baseline.Entries))
+		if contentDigest != "" {
+			var paths []string
+			for _, r := range resources {
+				if (r.Name == "rules" || r.Name == "signatures" || r.Name == "fuzzy") && r.Path != "" {
+					paths = append(paths, r.Path)
+				}
+			}
+			if note := contentDrift(paths); note != "" {
+				fmt.Fprintf(stderr, "[WARN] %s\n", note)
+			}
+		}
 		return report.ExitOK
 	}
 	for _, d := range drift {

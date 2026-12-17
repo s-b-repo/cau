@@ -3,15 +3,49 @@
 All notable changes to CAU EDR. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.8.0] - 2026-12-08
+## [Unreleased]
+
+## [0.8.0] - 2026-12-17
 
 ### Added
 
-- Scan mounted removable storage, Wine and Proton prefixes, and VM configs and
-  shared folders with `cau scan --external --wine --vms`. Defend discovers these
-  targets by default. Use `--no-external`, `--no-wine`, and `--no-vms` to opt out.
-- Detect removable-media launchers, Wine startup changes, and persistence and
-  process evidence associated with installed virtual machines.
+- **Removable storage, Wine/Proton & VM discovery:** scan mounted removable
+  storage, Wine and Proton prefixes, and VM configs and shared folders with
+  `cau scan --external --wine --vms` (discovered by default under `cau defend`;
+  opt out with `--no-external`, `--no-wine`, and `--no-vms`), plus detectors
+  for removable-media launchers, Wine startup changes, and VM persistence and
+  process evidence.
+- **Linux NDR packet & network containment:** raised AF_PACKET capture cap to
+  512 bytes with L3 tunnel (`ARPHRD_NONE`/`ARPHRD_RAWIP`) and broadcast support;
+  added TLS SNI DoH escape, DNS tunneling, NXDOMAIN/DGA bursts, ICMP tunneling,
+  ARP spoofing, outbound lateral scanning, asymmetric volumetric exfiltration,
+  and completed-handshake auth brute-force analytics (`internal/netscan`). Added
+  CIDR blocking, reversible host isolation (`cau net isolate --allow` /
+  `cau net unisolate`), IPv6/UDP socket severing, and firewall tamper
+  reconciliation (`defend.tamper.firewall-cleared`) (`internal/netblock`).
+- **Linux SDR coverage across distros & firmware:** added Alpine APK and
+  read-only RPM support to `provenance`, `inventory`, and `installed` scriptlet
+  auditing; added `dnf`/`yum`/`pacman`/`zypper`/`apk` providers and kernel
+  restart checks to `patches`; added SELinux/AppArmor/LSM and kernel hardening
+  sysctl checks to `posture`; added UEFI FFS v3 large-file support, Alpine `.apk`
+  and Flatpak bundle inspection, RPM trigger scriptlets, raw LZMA/CPIO/nested
+  firmware unpacking, extended TPM PCRs (8, 9, 10, 14), and boot-chain
+  `cmdline`/`Driver####`/`SysPrep####`/`startup.nsh` persistence checks.
+- **Linux behavior & persistence expansion:** added unpinned eBPF FD detection
+  without `SYS_BPF`, `/etc/ld.so.preload` audit, kernel taint detection,
+  cgroup-vs-`/proc` hidden-PID detection, global rename-storm detection, and
+  expanded persistence checks (systemd `LD_*`/`.socket`/`.mount`, sudoers, PAM,
+  pacman hooks, dnf plugins, `modules-load`, `modprobe`, `core_pattern`,
+  `binfmt.d`, `nsswitch.conf`).
+- **XDR correlation, ingest, forwarding & zero-trust:** added SHA-256 file hash,
+  domain, and parent-PID cross-host correlation keys (`internal/correlate`);
+  added Suricata `eve.json`, Falco JSON, CEF/Syslog, and OCSF evidence ingest
+  parsers (`internal/ingest`); wired SIEM collector flags (`--sink-*`), mTLS,
+  SPKI pinning, and Wazuh JWT caching into `cau defend` (`internal/forward`);
+  wired `cau pq-icmp agent`, full Cloudflare Access JWKS cryptographic JWT
+  verification, replay protection, and fleet policy delivery (`internal/pqicmp`);
+  added `--token-file`, `--tls-cert`, `--tls-key`, and auth rate limiting to
+  `cau-mcp`.
 
 ### Changed
 
@@ -25,6 +59,39 @@ All notable changes to CAU EDR. The format follows
 
 ### Fixed
 
+- **Red-team bypass closure (F1–F12):** closed symlink `IN_CREATE`/sweep
+  evasion, >16 MiB VM-disk extension masquerade via magic verification, padded
+  base64/hex/base32 peeler bypasses, format-mismatch and tradecraft/stego leaf
+  rescan gaps, executable `memfd` library mappings and `LD_AUDIT` process
+  injection, orthogonal process evidence sub-layering, and startup
+  `LD_*`/ptrace tamper detection.
+- **P0 safety, packaging & CI blockers:** fixed Zip64 underflow panics in
+  `scanner/firmware` and `scanner/linuxpkg`, `io.ReadFull` & tar read error
+  handling, `Flux` unbounded memory growth, `bootscan` `sig_enforce`/inverted
+  `BootNext` checks, updater rollback checks, atomic symlink-refusing selftest
+  writes, `safehttp` TAXII default, `test-pipeline.sh` umask/DEBIAN permissions,
+  and systemd/RPM/Arch/logrotate packaging defaults.
+- **Scanner honesty:** `linuxpkg` decodes xz members with the in-tree LZMA
+  decoder and zstd members with the vendored zstd decoder, both bounded by
+  caps; truncated streams warn instead of passing as inspected. Peeler and
+  detector-count documentation corrected (single-byte XOR is reversed since
+  0.7.0; fifteen detector passes).
+- **MCP authentication** hardened in the `cau-mcp` server surface.
+- **Boot-scan containment:** `cau boot-scan` stays strictly read-only and
+  contained to the boot-chain targets it is given.
+- **Netblock absolute paths:** network blocking refuses absolute/special
+  targets it must never act on, by absolute path.
+- **Redirect guards** on outbound HTTP paths.
+- **Updater fail-closed:** signed-update verification failures leave the live
+  database untouched and fail the run (no silent skip).
+- **Build pinning:** CI Go toolchain pinned to the `go.mod` version, action
+  and container-image references pinned by SHA/digest, the Debian orig
+  tarball generated from the checkout and verified instead of fetched
+  unverified, an RPM packaging CI leg added, `sign-release.sh` performs
+  bundle/selftest/checksum/verify steps with a trusted engine built from
+  source (or `$CAU_TRUSTED_ENGINE`) rather than the staged binary, and the
+  Makefile's output-name/version variables can no longer be hijacked from
+  the environment (`make clean` now removes every built artifact).
 - Keep overlapping real-time watches active when another target is detached.
   Refresh removable-media triage when files appear or disappear on a mounted
   volume, and respect excluded paths during triage.

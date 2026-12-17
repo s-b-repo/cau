@@ -456,8 +456,9 @@ func capHint(declared, limit int) int {
 // unknown, then the range-coded data), producing at most limit bytes. A stream
 // whose header declares more than limit, or whose data would produce more, is
 // refused rather than truncated: a partial payload is not something to draw
-// conclusions from. The declared dictionary size is ignored, as the whole
-// output is kept.
+// conclusions from. The declared dictionary size bounds match distances
+// (rounded up to the format minimum, as liblzma does); it allocates nothing,
+// because the whole output is kept as the dictionary.
 func DecodeAlone(in []byte, limit int) ([]byte, error) {
 	if len(in) < aloneHeaderLen+5 || limit <= 0 {
 		return nil, ErrHeader
@@ -466,13 +467,17 @@ func DecodeAlone(in []byte, limit int) ([]byte, error) {
 	if !ok {
 		return nil, ErrHeader
 	}
+	dictSize := binary.LittleEndian.Uint32(in[1:5])
+	if dictSize < minDictSize {
+		dictSize = minDictSize
+	}
 	unpack := binary.LittleEndian.Uint64(in[5:13])
 	sizeKnown := unpack != unknownSize
 	if sizeKnown && unpack > uint64(limit) {
 		return nil, ErrTooLarge
 	}
 
-	d := &decoder{limit: limit}
+	d := &decoder{limit: limit, dictSize: dictSize}
 	if !d.rc.init(in[aloneHeaderLen:]) {
 		return nil, ErrCorrupt
 	}

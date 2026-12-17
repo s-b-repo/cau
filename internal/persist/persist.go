@@ -198,8 +198,10 @@ func Scan(opts Options) *Result {
 		a.checkSUID,
 		a.checkInitScripts,
 		a.checkAptHooks,
+		a.checkPackageManagerHooks,
 		a.checkLinkerConfig,
 		a.checkModuleConfig,
+		a.checkKernelAndNSS,
 		a.checkSensitivePerms,
 		a.checkCapabilities,
 	)
@@ -513,6 +515,22 @@ func execLine(line string) bool {
 	return strings.HasPrefix(t, "Exec")
 }
 
+var systemdPreloadEnv = regexp.MustCompile(`(?i)^\s*Environment(?:File)?\s*=.*\bLD_(?:PRELOAD|AUDIT|LIBRARY_PATH)=`)
+
+func (a *audit) checkSystemdUnit(rel string) {
+	lines := a.read(rel)
+	a.scanExec(rel, lines, "persist.systemd", techSystemd, execLine)
+	for i, line := range lines {
+		if comment(line) {
+			continue
+		}
+		if systemdPreloadEnv.MatchString(line) {
+			a.add(Finding{Class: "persist.systemd.preload-env", Score: 9, Technique: techPreload, Path: rel, Line: i + 1,
+				Detail: "a systemd unit injects a dynamic-linker hook variable into its service environment", Evidence: line})
+		}
+	}
+}
+
 func (a *audit) checkSystemd(accounts []account) {
 	// Transient units (systemd-run) and drop-ins change what a unit runs without
 	// touching a unit file a reviewer would look at.
@@ -537,13 +555,13 @@ func (a *audit) checkSystemd(accounts []account) {
 			if e.IsDir() {
 				if strings.HasSuffix(e.Name(), ".d") {
 					for _, drop := range a.list(rel) {
-						a.scanExec(drop, a.read(drop), "persist.systemd", techSystemd, execLine)
+						a.checkSystemdUnit(drop)
 					}
 				}
 				continue
 			}
-			if e.Type().IsRegular() && (strings.HasSuffix(rel, ".service") || strings.HasSuffix(rel, ".timer") || strings.HasSuffix(rel, ".path")) {
-				a.scanExec(rel, a.read(rel), "persist.systemd", techSystemd, execLine)
+			if e.Type().IsRegular() && (strings.HasSuffix(rel, ".service") || strings.HasSuffix(rel, ".timer") || strings.HasSuffix(rel, ".path") || strings.HasSuffix(rel, ".socket") || strings.HasSuffix(rel, ".mount")) {
+				a.checkSystemdUnit(rel)
 			}
 		}
 	}
@@ -723,7 +741,10 @@ func keyComment(line string) string {
 
 var sudoEveryone = regexp.MustCompile(`^\s*ALL\s+ALL\s*=.*NOPASSWD:\s*ALL`)
 var sudoNoPass = regexp.MustCompile(`^\s*[^#\s%]\S*\s+\S+\s*=.*NOPASSWD:\s*ALL`)
+var sudoNoPassShell = regexp.MustCompile(`^\s*[^#\s]\S*\s+\S+\s*=.*NOPASSWD:.*\b(?:/(?:usr/)?bin/(?:sh|bash|dash|zsh|python\d*(?:\.\d+)?|perl|ruby|php|vim|vi|awk|find|nmap|env|gdb|lua)|(?:^|[\s,])(?:sh|bash|python\d*|perl)\b)`)
 var sudoEnvKeep = regexp.MustCompile(`^\s*Defaults\b.*env_keep\s*\+?=.*\b(?:LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|PYTHONPATH|PERL5LIB)\b`)
+var sudoIncludeWritable = regexp.MustCompile(`^\s*[#@]includedir\s+(?:/tmp/|/var/tmp/|/dev/shm/|/home/|/root/\.)`)
+var sudoDefaultsWritable = regexp.MustCompile(`^\s*Defaults\b.*(?:askpass|editor)\s*=\s*(?:/tmp/|/var/tmp/|/dev/shm/|/home/)`)
 
 func (a *audit) checkSudoers() {
 	files := append([]string{"etc/sudoers"}, a.list("etc/sudoers.d")...)
@@ -736,9 +757,18 @@ func (a *audit) checkSudoers() {
 			case sudoEnvKeep.MatchString(line):
 				a.add(Finding{Class: "persist.sudoers.env-keep-loader", Score: 9, Technique: techSudo, Path: rel, Line: i + 1,
 					Detail: "sudo keeps a loader variable, so any allowed command runs an attacker's library as root", Evidence: line})
+			case sudoIncludeWritable.MatchString(line):
+				a.add(Finding{Class: "persist.sudoers.writable-include", Score: 9, Technique: techSudo, Path: rel, Line: i + 1,
+					Detail: "sudoers includes drop-in rules from a writable or user-controlled directory", Evidence: line})
+			case sudoDefaultsWritable.MatchString(line):
+				a.add(Finding{Class: "persist.sudoers.writable-helper", Score: 8, Technique: techSudo, Path: rel, Line: i + 1,
+					Detail: "sudo Defaults points askpass/editor at a writable path", Evidence: line})
 			case sudoNoPass.MatchString(line):
 				a.add(Finding{Class: "persist.sudoers.user-nopasswd", Score: 4, Technique: techSudo, Path: rel, Line: i + 1,
 					Detail: "a single user has passwordless root; check it is expected", Evidence: line})
+			case sudoNoPassShell.MatchString(line):
+				a.add(Finding{Class: "persist.sudoers.nopasswd-shell", Score: 8, Technique: techSudo, Path: rel, Line: i + 1,
+					Detail: "sudoers grants passwordless root execution of a shell or GTFOBins interpreter", Evidence: line})
 			}
 		}
 	}
@@ -752,16 +782,29 @@ func (a *audit) checkUdev() {
 	}
 }
 
-var pamPermitBackdoor = regexp.MustCompile(`^\s*auth\s+sufficient\s+(?:\S*/)?pam_permit\.so`)
+var pamPermitBackdoor = regexp.MustCompile(`^\s*(?:auth|account|password|session)\s+sufficient\s+(?:\S*/)?pam_permit\.so`)
 var pamExec = regexp.MustCompile(`pam_exec\.so`)
+var pamNonSystemMod = regexp.MustCompile(`^\s*(?:auth|account|password|session)\s+(?:required|requisite|sufficient|optional|\[[^\]]+\])\s+((?:/tmp/|/var/tmp/|/dev/shm/|/home/|/opt/|/var/lib/)\S+\.so\b)`)
+var pamSucceedIfBypass = regexp.MustCompile(`^\s*auth\s+sufficient\s+(?:\S*/)?pam_succeed_if\.so.*\b(?:uid\s*=\s*0|user\s*=\s*root|innetgr|quiet_success)`)
 
 func (a *audit) checkPAM() {
 	for _, rel := range a.list("etc/pam.d") {
 		lines := a.read(rel)
 		for i, line := range lines {
+			if comment(line) {
+				continue
+			}
 			if pamPermitBackdoor.MatchString(line) {
 				a.add(Finding{Class: "persist.pam.permit-backdoor", Score: 9, Technique: techPAM, Path: rel, Line: i + 1,
-					Detail: "'auth sufficient pam_permit.so' accepts any password", Evidence: line})
+					Detail: "'sufficient pam_permit.so' bypasses PAM authentication or account checks", Evidence: line})
+			}
+			if m := pamNonSystemMod.FindStringSubmatch(line); len(m) == 2 {
+				a.add(Finding{Class: "persist.pam.rogue-module", Score: 9, Technique: techPAM, Path: rel, Line: i + 1,
+					Detail: "PAM loads a shared object from a non-system or writable path", Evidence: line, Executable: m[1]})
+			}
+			if pamSucceedIfBypass.MatchString(line) && !strings.HasSuffix(rel, "/su") && !strings.HasSuffix(rel, "/su-l") && !strings.HasSuffix(rel, "/gdm-autologin") {
+				a.add(Finding{Class: "persist.pam.succeed-if-bypass", Score: 8, Technique: techPAM, Path: rel, Line: i + 1,
+					Detail: "PAM auth rule uses 'sufficient pam_succeed_if.so' to short-circuit authentication", Evidence: line})
 			}
 		}
 		a.scanExec(rel, lines, "persist.pam", techPAM, pamExec.MatchString)
@@ -800,13 +843,109 @@ func (a *audit) checkLinkerConfig() {
 	}
 }
 
-// checkModuleConfig reads modprobe's `install` directive, which runs a command
-// in place of loading a module, and the list of modules loaded at boot.
+// checkPackageManagerHooks reads Arch pacman hooks and RPM dnf/yum plugins,
+// which run as root during package operations (the non-Debian complement to
+// checkAptHooks).
+func (a *audit) checkPackageManagerHooks() {
+	for _, rel := range a.list("etc/pacman.d/hooks") {
+		a.scanExec(rel, a.read(rel), "persist.pacman-hook", techShellCfg, func(l string) bool {
+			return strings.HasPrefix(strings.TrimSpace(l), "Exec")
+		})
+	}
+	for _, d := range []string{"etc/dnf/plugins", "etc/yum/pluginconf.d"} {
+		for _, rel := range a.list(d) {
+			a.scanExec(rel, a.read(rel), "persist.rpm-plugin", techShellCfg, nil)
+		}
+	}
+}
+
+// checkModuleConfig reads modprobe's `install`/`remove`/`softdep` directives,
+// which run commands on module load/unload, and `/etc/modules` +
+// `/etc/modules-load.d/*` boot-time module lists.
 func (a *audit) checkModuleConfig() {
 	for _, rel := range a.list("etc/modprobe.d") {
 		a.scanExec(rel, a.read(rel), "persist.modprobe", techModules, func(l string) bool {
-			return strings.HasPrefix(strings.TrimSpace(l), "install ")
+			t := strings.TrimSpace(l)
+			return strings.HasPrefix(t, "install ") || strings.HasPrefix(t, "remove ") || strings.HasPrefix(t, "softdep ")
 		})
+	}
+	modLists := append([]string{"etc/modules"}, a.list("etc/modules-load.d")...)
+	for _, rel := range modLists {
+		for i, line := range a.read(rel) {
+			t := strings.TrimSpace(line)
+			if t == "" || strings.HasPrefix(t, "#") || strings.HasPrefix(t, ";") {
+				continue
+			}
+			// Legitimate entries are bare kernel module names; slashes,
+			// spaces with shell metacharacters, or hidden names are abnormal.
+			if strings.Contains(t, "/") || strings.ContainsAny(t, ";|&`$()") || strings.HasPrefix(t, ".") {
+				a.add(Finding{Class: "persist.modules-load.suspicious", Score: 8, Technique: techModules, Path: rel, Line: i + 1,
+					Detail: "boot-time module load list contains a path, hidden name, or shell metacharacters", Evidence: line})
+			}
+		}
+	}
+}
+
+var nssKnownModules = map[string]bool{
+	"files": true, "dns": true, "myhostname": true, "mymachines": true,
+	"resolve": true, "systemd": true, "compat": true, "nis": true, "nisplus": true,
+	"ldap": true, "sss": true, "winbind": true, "mdns": true, "mdns4": true,
+	"mdns6": true, "mdns_minimal": true, "mdns4_minimal": true, "mdns6_minimal": true,
+	"db": true, "hesiod": true, "libvirt": true, "libvirt_guest": true,
+	"docker": true, "extrausers": true, "altfiles": true, "cache": true,
+}
+
+// checkKernelAndNSS audits core_pattern pipe backdoors, binfmt_misc handlers,
+// and rogue NSS modules in /etc/nsswitch.conf.
+func (a *audit) checkKernelAndNSS() {
+	// 1) /proc/sys/kernel/core_pattern pipe command backdoor (runs as root on any crash).
+	for i, line := range a.read("proc/sys/kernel/core_pattern") {
+		t := strings.TrimSpace(line)
+		if !strings.HasPrefix(t, "|") {
+			continue
+		}
+		cmd := strings.TrimSpace(t[1:])
+		if writablePath.MatchString(" "+cmd) || strings.Contains(cmd, "/bin/sh") || strings.Contains(cmd, "/bin/bash") ||
+			strings.Contains(cmd, "python") || strings.Contains(cmd, "nc ") || strings.Contains(cmd, "curl ") {
+			a.add(Finding{Class: "persist.kernel.core-pattern", Score: 9, Technique: techUdev, Path: "proc/sys/kernel/core_pattern", Line: i + 1,
+				Detail: "kernel core_pattern pipes crash dumps to a shell or writable-path helper (root execution trigger)", Evidence: line})
+		}
+	}
+	// 2) /etc/binfmt.d/* handlers pointing into writable paths.
+	for _, rel := range a.list("etc/binfmt.d") {
+		for i, line := range a.read(rel) {
+			if comment(line) {
+				continue
+			}
+			if writablePath.MatchString(" " + line) {
+				a.add(Finding{Class: "persist.binfmt.writable-interpreter", Score: 9, Technique: techUdev, Path: rel, Line: i + 1,
+					Detail: "binfmt_misc registers a binary format handler from a writable or hidden path", Evidence: line})
+			}
+		}
+	}
+	// 3) /etc/nsswitch.conf rogue modules on passwd/shadow/group/hosts.
+	for i, line := range a.read("etc/nsswitch.conf") {
+		if comment(line) {
+			continue
+		}
+		db, rest, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		db = strings.TrimSpace(db)
+		if db != "passwd" && db != "shadow" && db != "group" && db != "hosts" {
+			continue
+		}
+		for _, tok := range strings.Fields(rest) {
+			if strings.HasPrefix(tok, "[") || strings.HasSuffix(tok, "]") {
+				continue
+			}
+			if strings.Contains(tok, "/") || !nssKnownModules[tok] {
+				a.add(Finding{Class: "persist.nsswitch.unknown-module", Score: 8, Technique: techAuthMod, Path: "etc/nsswitch.conf", Line: i + 1,
+					Detail: "nsswitch.conf configures an unrecognised NSS module (" + tok + ") on " + db, Evidence: line})
+				break
+			}
+		}
 	}
 }
 

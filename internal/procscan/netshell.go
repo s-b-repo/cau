@@ -27,6 +27,31 @@ var relayTools = map[string]bool{
 	"socat": true, "telnet": true, "openssl": true, "curl": true, "rcat": true, "busybox": true,
 }
 
+// isInterpreterProc reports whether either the advertised comm or the
+// underlying executable basename is an interpreter. Checking both defeats
+// prctl(PR_SET_NAME) camouflage on reverse/bind/setuid shells.
+func isInterpreterProc(comm, exe string) bool {
+	if isInterpreter(comm) {
+		return true
+	}
+	if exeBase := baseName(strings.TrimSuffix(exe, " (deleted)")); exeBase != "" && exeBase != comm {
+		return isInterpreter(exeBase)
+	}
+	return false
+}
+
+// isRelayToolProc reports whether either comm or executable basename is a
+// network relay tool (defeating prctl(PR_SET_NAME) camouflage on pipe relays).
+func isRelayToolProc(comm, exe string) bool {
+	if isRelayTool(comm) {
+		return true
+	}
+	if exeBase := baseName(strings.TrimSuffix(exe, " (deleted)")); exeBase != "" && exeBase != comm {
+		return isRelayTool(exeBase)
+	}
+	return false
+}
+
 func isRelayTool(comm string) bool { return relayTools[comm] || relayTools[windowsProgram(comm)] }
 
 // windowsInterpreters run a script given on their command line. Windows
@@ -77,7 +102,7 @@ func markPipeRelays(root string, procs []rawProc) {
 	feeds := map[string]string{}
 	for i := range procs {
 		p := &procs[i]
-		if !isRelayTool(p.comm) || !strings.HasPrefix(p.stdin, "pipe:[") {
+		if !isRelayToolProc(p.comm, p.exeTarget) || !strings.HasPrefix(p.stdin, "pipe:[") {
 			continue
 		}
 		if holdsTCP(filepath.Join(root, strconv.Itoa(p.pid))) {
@@ -89,7 +114,7 @@ func markPipeRelays(root string, procs []rawProc) {
 	}
 	for i := range procs {
 		p := &procs[i]
-		if isInterpreter(p.comm) && p.stdinFIFO {
+		if isInterpreterProc(p.comm, p.exeTarget) && p.stdinFIFO {
 			if tool, ok := feeds[p.stdout]; ok {
 				p.pipeRelay = tool
 			}

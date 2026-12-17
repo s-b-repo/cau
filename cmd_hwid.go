@@ -11,6 +11,7 @@ import (
 
 	"github.com/s-b-repo/cau/internal/hwanchor"
 	"github.com/s-b-repo/cau/internal/report"
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 func hwidUsage(w io.Writer) {
@@ -184,16 +185,18 @@ func hwidRedactedWord(redacted bool) string {
 	return "not redacted"
 }
 
-// hwidReadBaseline reads and validates a baseline file, bounded.
+// hwidReadBaseline reads and validates a baseline file, bounded. It opens
+// through safefs (O_NONBLOCK + fstat on the descriptor), so a FIFO at path
+// is refused promptly instead of blocking in Open.
 func hwidReadBaseline(path string) (*hwanchor.Snapshot, error) {
-	f, err := os.Open(path)
+	f, _, err := safefs.Open(path)
 	if err != nil {
+		if errors.Is(err, safefs.ErrNotRegular) {
+			return nil, errors.New("not a regular file")
+		}
 		return nil, hwidCause(err)
 	}
 	defer f.Close()
-	if fi, serr := f.Stat(); serr != nil || !fi.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
-	}
 	data, err := io.ReadAll(io.LimitReader(f, hwanchor.MaxSnapshotBytes+1))
 	if err != nil {
 		return nil, hwidCause(err)
