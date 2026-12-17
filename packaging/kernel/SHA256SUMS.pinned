@@ -1,0 +1,8 @@
+# Pinned SHA-256 digests for cau-kernel v0.1.0 (https://github.com/s-b-repo/cau-kernel/releases/tag/v0.1.0)
+# scripts/install-cau-kernel.sh verifies every downloaded or air-gapped artifact
+# against this file before touching /usr/bin or /usr/share/cau-kernel.
+d6f19513742949492f06c1fa8c2ccf74619409dbff60c82e423334dd4f32ec41  cau-kernel-0.1.0-linux-amd64-ebpf
+ec3e333351bae4f84d19913b2a263a661dffc136d3304d7f0455dd49613567c0  lsm_fileopen.bpf.o
+1480b938a24d8e72cb6ea02b28248db434afb173a943cee529c5af62a5efa0b6  lsm_guard.bpf.o
+6b46ba3f12c8eea7559082b77da335f7758e0bedfca6458638542bdff2e815f3  lsm_killguard.bpf.o
+42b547cf4e50bab20611a8762371dacee3283623c16cf681a1cc2d871e67f87f  lsm_netshell.bpf.o

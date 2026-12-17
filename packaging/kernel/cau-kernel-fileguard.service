@@ -1,0 +1,27 @@
+# Bundled companion unit for cau-kernel's BPF-LSM file-open execution guard.
+# Enables `cau defend --block-exe` and `cau ps --block-exe` to refuse confirmed
+# malware binaries by inode inside the Linux kernel via BPF-LSM.
+
+[Unit]
+Description=CAU kernel BPF-LSM file-open execution guard
+Documentation=https://github.com/s-b-repo/cau-kernel
+DefaultDependencies=yes
+Before=cau-defend.service
+ConditionPathExists=/usr/share/cau-kernel/lsm_fileopen.bpf.o
+ConditionPathExists=/sys/kernel/btf/vmlinux
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/cau-kernel enforce run --core /usr/share/cau-kernel/lsm_fileopen.bpf.o
+RuntimeDirectory=cau
+RuntimeDirectoryPreserve=yes
+StandardOutput=journal
+StandardError=journal
+Restart=always
+RestartSec=3
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_MAC_ADMIN CAP_SYS_ADMIN CAP_SYS_RESOURCE
+NoNewPrivileges=true
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

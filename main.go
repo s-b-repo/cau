@@ -49,7 +49,7 @@ import (
 )
 
 // version is overridden at build time: -ldflags "-X main.version=v1.2.3".
-var version = "0.8.0-dev"
+var version = "0.9.0-dev"
 
 // contentDigest is the digest of the detection content this build ships with,
 // pinned the same way (see the Makefile). Empty means the check is off: a

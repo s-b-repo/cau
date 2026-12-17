@@ -1,0 +1,24 @@
+# Bundled companion unit for cau-kernel's BPF-LSM network-shell guard.
+# Audits by default; switch --mode audit -> --mode deny via a systemd drop-in
+# after validating socket-stdio services on the host. Fails open on stop.
+
+[Unit]
+Description=CAU kernel BPF-LSM network-shell guard
+Documentation=https://github.com/s-b-repo/cau-kernel
+DefaultDependencies=yes
+Before=cau-defend.service
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/cau-kernel enforce netshell --mode audit --any-program audit --memfd audit --log /run/cau/kernel-events.jsonl
+RuntimeDirectory=cau
+RuntimeDirectoryPreserve=yes
+StandardOutput=null
+Restart=always
+RestartSec=2
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_MAC_ADMIN CAP_SYS_ADMIN CAP_SYS_RESOURCE
+NoNewPrivileges=true
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

@@ -5,6 +5,36 @@ All notable changes to CAU EDR. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-17
+
+### Added
+
+- **Bundled `cau-kernel` eBPF-LSM deployment & host readiness (`internal/posture/kernel_ebpf.go`, `packaging/kernel/`, `scripts/install-cau-kernel.sh`, `packaging/deploy/deploy-linux-stack.sh`):**
+  added kernel BPF-LSM posture auditing (BTF, active LSM list, `bpffs`, pinned
+  `cau-kernel` guard, events log, and exact GRUB `lsm=...,bpf` remediation),
+  pinned release checksums (`packaging/kernel/SHA256SUMS.pinned`), fail-closed
+  verified `cau-kernel` installer (`--check-only`, `--from-dir`, `--dry-run`,
+  `--mode audit|deny`, `--enable-fileguard`), systemd units
+  (`cau-kernel-guard.service`, `cau-kernel-fileguard.service`, and
+  `cau-defend.service.d/10-cau-kernel-guard.conf`), Makefile targets
+  (`install-kernel-units`, `check-kernel-readiness`), and a unified Linux stack
+  deployer (`cau` + optional `cau-kernel` + optional `cau-agent`).
+- **Continuous enterprise benign & wild malware benchmarking (`internal/eval/benchmark.go`, `tools/corpusbench`, `scripts/benchmark-enterprise.sh`, `scripts/benchmark-wild.sh`, `.github/workflows/benchmark.yml`):**
+  added native `corpusbench` harness driving `scanner.Engine` (all 15 detectors
+  + in-process YARA) with throughput (`files/s`, `MiB/s`), p50/p95/p99 latency,
+  Peak RSS, per-detector false-positive attribution, per-family/per-format
+  recall, hash-blind (`--no-hash`) zero-day recall mode, baseline regression
+  gates, JSONL trend history, and nightly GitHub Actions benchmarking.
+
+### Fixed
+
+- **YARA duplicate `nocase` false positives (`rules/rule_list.yar`):** fixed 18
+  family rules (including `conti_ransomware`, `darkside`, `phobos_ransomware`,
+  and `bumblebee`) where two `nocase` strings case-folded to the same token so a
+  single incidental substring (such as `"continue"` matching `"CONTI"` +
+  `"Conti"`) satisfied `2 of them`, cutting real `/usr/bin` enterprise malicious
+  FPR from 19.0% to 0.0%.
+
 ## [0.8.0] - 2026-12-17
 
 ### Added

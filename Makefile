@@ -348,6 +348,24 @@ install-config:
 	install -d $(DESTDIR)/etc/cau
 	install -m 0644 packaging/cau.conf $(DESTDIR)/etc/cau/cau.conf
 
+# Companion cau-kernel BPF-LSM systemd units and cau-defend drop-in. Kept as a
+# dedicated target so distro packages remain independent of cau-kernel while
+# hosts enabling eBPF-LSM can install everything with one command.
+install-kernel-units:
+	install -d $(DESTDIR)$(PREFIX)/lib/systemd/system $(DESTDIR)$(PREFIX)/lib/systemd/system/cau-defend.service.d
+	install -m 0644 packaging/kernel/cau-kernel-guard.service $(DESTDIR)$(PREFIX)/lib/systemd/system/
+	install -m 0644 packaging/kernel/cau-kernel-fileguard.service $(DESTDIR)$(PREFIX)/lib/systemd/system/
+	install -m 0644 packaging/kernel/10-cau-kernel-guard.conf $(DESTDIR)$(PREFIX)/lib/systemd/system/cau-defend.service.d/
+
+check-kernel-readiness:
+	bash scripts/install-cau-kernel.sh --check-only
+
+bench-enterprise:
+	bash scripts/benchmark-enterprise.sh
+
+bench-wild:
+	bash scripts/benchmark-wild.sh
+
 # Cross-build the Android per-device release bundle (arm64 or amd64).
 ANDROID_ARCH ?= arm64
 ANDROID_OUT  ?= dist/android-$(ANDROID_ARCH)

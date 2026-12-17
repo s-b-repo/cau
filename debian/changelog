@@ -1,3 +1,14 @@
+cau (0.9.0-1) unstable; urgency=medium
+
+  * Bundle cau-kernel eBPF-LSM host readiness auditing, pinned checksums,
+    fail-closed installer, systemd units, and unified Linux stack deployer.
+  * Add continuous enterprise benign and wild malware corpus benchmarking
+    (`tools/corpusbench`, `internal/eval/benchmark.go`, nightly CI workflow).
+  * Fix 18 duplicate-nocase YARA family rules in rules/rule_list.yar that
+    triggered false positives on real /usr/bin binaries.
+
+ -- Stephan Botes <stephanbotes0@gmail.com>  Thu, 17 Dec 2026 18:55:00 +0200
+
 cau (0.8.0-1) unstable; urgency=medium
 
   * Add removable-storage, Wine/Proton and VM target discovery.

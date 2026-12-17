@@ -1,0 +1,100 @@
+name: benchmark
+
+# Continuous real-world corpus benchmarking:
+#   1. Enterprise benign benchmark (every night & manual dispatch, no secrets):
+#      installs real enterprise Linux server/developer packages and scans 3,000+
+#      production binaries, libraries, scripts, and configs to measure FPR,
+#      near-misses, throughput (MB/s), p95/p99 latency, and peak RSS.
+#   2. Held-out wild malware recall benchmark (runs when CAU_HELDOUT_KEY and
+#      MB_API_KEY secrets are configured): pulls fresh MalwareBazaar samples on
+#      an ephemeral runner and measures both full and hash-blind (--no-hash)
+#      per-family recall without committing samples to git.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      max_benign:
+        description: "Maximum enterprise benign files to scan"
+        default: "4000"
+        type: string
+      wild_limit:
+        description: "Maximum held-out MalwareBazaar samples to fetch (when secrets set)"
+        default: "200"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  enterprise-benign:
+    name: enterprise benign corpus (FPR & throughput)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: ./.github/actions/cau-env
+
+      - name: Install representative enterprise Linux packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            nginx-light python3 openssh-client openssl curl git jq tar gzip
+
+      - name: Run enterprise benign corpus benchmark
+        env:
+          MAX_BENIGN: ${{ inputs.max_benign || '4000' }} # audit:ok passed through environment
+          BENIGN_DIRS: "/usr/bin,/usr/sbin,/etc,/usr/lib/ssl"
+          MAX_SUSP_FPR: "0.015"
+        run: |
+          set -euo pipefail
+          bash scripts/benchmark-enterprise.sh | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish enterprise benchmark artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: benchmark-enterprise-benign
+          path: eval-out/benchmark/
+          retention-days: 90
+
+  wild-malware-recall:
+    name: wild malware recall (full + hash-blind)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: ./.github/actions/cau-env
+
+      - name: Fetch held-out MalwareBazaar samples and measure recall
+        env:
+          CAU_HELDOUT_KEY: ${{ secrets.CAU_HELDOUT_KEY }}
+          MB_API_KEY: ${{ secrets.MB_API_KEY }}
+          WILD_LIMIT: ${{ inputs.wild_limit || '200' }} # audit:ok passed through environment
+        run: |
+          set -euo pipefail
+          if [ -z "${CAU_HELDOUT_KEY:-}" ] || [ -z "${MB_API_KEY:-}" ]; then
+            echo "## Wild Malware Recall Benchmark" >> "$GITHUB_STEP_SUMMARY"
+            echo "Skipped: configure repository secrets \`CAU_HELDOUT_KEY\` and \`MB_API_KEY\` to enable automated nightly MalwareBazaar recall runs." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          make build
+          ./cau heldout pull --source recent --limit "$WILD_LIMIT"
+          bash scripts/fetch-heldout.sh --limit "$WILD_LIMIT"
+          bash scripts/benchmark-wild.sh | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish wild recall artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: benchmark-wild-recall
+          path: eval-out/benchmark/
+          if-no-files-found: ignore
+          retention-days: 90

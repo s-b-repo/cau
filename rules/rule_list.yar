@@ -487,7 +487,7 @@ rule njrat
     strings:
         $a0 = "njRAT" ascii wide nocase
         $b0 = "NJ-RAT" ascii wide nocase
-        $c0 = "njrat" ascii wide nocase
+        $c0 = "njrat server" ascii wide nocase
 
     condition:
         2 of them
@@ -508,7 +508,7 @@ rule darkcomet
     strings:
         $a0 = "DarkComet" ascii wide nocase
         $b0 = "Dark Comet" ascii wide nocase
-        $c0 = "darkcomet" ascii wide nocase
+        $c0 = "DarkComet-RAT" ascii wide nocase
 
     condition:
         2 of them
@@ -569,8 +569,8 @@ rule plugx
         in_the_wild = true
 
     strings:
-        $a0 = "PlugX" ascii wide nocase
-        $b0 = "plugx" ascii wide nocase
+        $a0 = "PlugX" ascii wide fullword
+        $b0 = "PlugX RAT" ascii wide nocase
         $c0 = "plugx payload" ascii wide nocase
 
     condition:
@@ -674,9 +674,9 @@ rule blackcat_ransomware
         in_the_wild = true
 
     strings:
-        $a0 = "ALPHV" ascii wide nocase
+        $a0 = "ALPHV" ascii wide fullword
         $b0 = "BlackCat" ascii wide nocase
-        $c0 = "blackcat" ascii wide nocase
+        $c0 = "RECOVER-FILES.txt" ascii wide nocase
 
     condition:
         2 of them
@@ -695,8 +695,8 @@ rule conti_ransomware
         in_the_wild = true
 
     strings:
-        $a0 = "CONTI" ascii wide nocase
-        $b0 = "Conti" ascii wide nocase
+        $a0 = "CONTI" ascii wide fullword
+        $b0 = "conti ransomware" ascii wide nocase
         $c0 = "conti locker" ascii wide nocase
 
     condition:
@@ -781,7 +781,7 @@ rule blackbasta
     strings:
         $a0 = "Black Basta" ascii wide nocase
         $b0 = "BlackBasta" ascii wide nocase
-        $c0 = "black basta" ascii wide nocase
+        $c0 = "basta locker" ascii wide nocase
 
     condition:
         2 of them
@@ -800,8 +800,8 @@ rule darkside
         in_the_wild = true
 
     strings:
-        $a0 = "DarkSide" ascii wide nocase
-        $b0 = "Darkside" ascii wide nocase
+        $a0 = "DarkSide" ascii wide fullword
+        $b0 = "Darkside" ascii wide fullword
         $c0 = "darkside locker" ascii wide nocase
 
     condition:
@@ -821,8 +821,8 @@ rule phobos_ransomware
         in_the_wild = true
 
     strings:
-        $a0 = "Phobos" ascii wide nocase
-        $b0 = "PHOBOS" ascii wide nocase
+        $a0 = "Phobos" ascii wide fullword
+        $b0 = "PHOBOS" ascii wide fullword
         $c0 = "phobos locker" ascii wide nocase
 
     condition:
@@ -863,8 +863,8 @@ rule magniber
         in_the_wild = true
 
     strings:
-        $a0 = "Magniber" ascii wide nocase
-        $b0 = "magniber" ascii wide nocase
+        $a0 = "Magniber" ascii wide fullword
+        $b0 = "magniber ransomware" ascii wide nocase
         $c0 = "magniber locker" ascii wide nocase
 
     condition:
@@ -884,8 +884,8 @@ rule emotet
         in_the_wild = true
 
     strings:
-        $a0 = "Emotet" ascii wide nocase
-        $b0 = "emotet" ascii wide nocase
+        $a0 = "Emotet" ascii wide fullword
+        $b0 = "emotet epoch" ascii wide nocase
         $c0 = "emotet loader" ascii wide nocase
 
     condition:
@@ -907,7 +907,7 @@ rule trickbot
     strings:
         $a0 = "TrickBot" ascii wide nocase
         $b0 = "TrickLoader" ascii wide nocase
-        $c0 = "trickbot" ascii wide nocase
+        $c0 = "trickbot module" ascii wide nocase
 
     condition:
         2 of them
@@ -927,8 +927,8 @@ rule buer_loader
 
     strings:
         $a0 = "Buer Loader" ascii wide nocase
-        $b0 = "Buer" ascii wide nocase
-        $c0 = "buer loader" ascii wide nocase
+        $b0 = "Buer" ascii wide fullword
+        $c0 = "buer_loader" ascii wide nocase
 
     condition:
         2 of them
@@ -947,8 +947,8 @@ rule bumblebee
         in_the_wild = true
 
     strings:
-        $a0 = "Bumblebee" ascii wide nocase
-        $b0 = "bumblebee" ascii wide nocase
+        $a0 = "Bumblebee" ascii wide fullword
+        $b0 = "bumblebee payload" ascii wide nocase
         $c0 = "bumblebee loader" ascii wide nocase
 
     condition:
@@ -1031,8 +1031,8 @@ rule rubeus
         in_the_wild = true
 
     strings:
-        $a0 = "Rubeus" ascii wide nocase
-        $b0 = "rubeus" ascii wide nocase
+        $a0 = "Rubeus" ascii wide fullword
+        $b0 = "asktgt" ascii wide nocase
         $c0 = "rubeus kerberos" ascii wide nocase
 
     condition:
@@ -1073,8 +1073,8 @@ rule lazagne
         in_the_wild = true
 
     strings:
-        $a0 = "LaZagne" ascii wide nocase
-        $b0 = "lazagne" ascii wide nocase
+        $a0 = "LaZagne" ascii wide fullword
+        $b0 = "lazagne" ascii wide fullword
         $c0 = "lazagne recoverer" ascii wide nocase
 
     condition:
@@ -1094,8 +1094,8 @@ rule powerview
         in_the_wild = true
 
     strings:
-        $a0 = "PowerView" ascii wide nocase
-        $b0 = "powerview" ascii wide nocase
+        $a0 = "PowerView" ascii wide fullword
+        $b0 = "Invoke-UserHunter" ascii wide nocase
         $c0 = "powerview module" ascii wide nocase
 
     condition:
@@ -1115,9 +1115,9 @@ rule mirai_botnet
         in_the_wild = true
 
     strings:
-        $a0 = "Mirai" ascii wide nocase
+        $a0 = "Mirai" ascii wide fullword
         $b0 = "mirai botnet" ascii wide nocase
-        $c0 = "MIRAI" ascii wide nocase
+        $c0 = "/bin/busybox MIRAI" ascii wide nocase
 
     condition:
         2 of them
@@ -1157,8 +1157,8 @@ rule xorddos
         in_the_wild = true
 
     strings:
-        $a0 = "XorDDoS" ascii wide nocase
-        $b0 = "xorddos" ascii wide nocase
+        $a0 = "XorDDoS" ascii wide fullword
+        $b0 = "BB2FA36AAA9541F0" ascii wide nocase
         $c0 = "xorddos bot" ascii wide nocase
 
     condition:

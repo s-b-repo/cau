@@ -7,14 +7,14 @@
 #
 # Build:
 #   rpmbuild -ba packaging/rpm/cau.spec \
-#       --define "cau_version 0.8.0" \
-#       --define "_sourcedir /path/holding/cau-0.8.0.tar.gz"
+#       --define "cau_version 0.9.0" \
+#       --define "_sourcedir /path/holding/cau-0.9.0.tar.gz"
 #
 # The source is the fixed-bytes tarball the release job publishes
 # (cau-<version>.tar.gz, top-level directory cau-<version>/), not GitHub's
 # generated archive, whose bytes are not stable.
 
-%{!?cau_version: %global cau_version 0.8.0}
+%{!?cau_version: %global cau_version 0.9.0}
 
 Name:           cau
 Version:        %{cau_version}
@@ -117,6 +117,9 @@ exit 0
 %config(noreplace) %{_sysconfdir}/logrotate.d/cau
 
 %changelog
+* Thu Dec 17 2026 Stephan Botes <stephanbotes0@gmail.com> - 0.9.0-1
+- Bundled cau-kernel eBPF-LSM deployment & posture readiness, continuous enterprise/wild corpus benchmarking (`tools/corpusbench`), and duplicate-nocase YARA rule FP fixes.
+
 * Thu Dec 17 2026 Stephan Botes <stephanbotes0@gmail.com> - 0.8.0-1
 - Linux EDR/NDR/SDR/XDR readiness hardening, reversible host isolation, red-team F1-F12 closure, S1-S4 security fixes, and tmpfiles/sysusers packaging.
 
