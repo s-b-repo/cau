@@ -57,6 +57,15 @@ jobs:
     # digest deliberately after re-running this workflow by hand.
     container: debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
     steps:
+      - name: Install the build toolchain
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends \
+            build-essential debhelper pkg-config golang-go libyara-dev \
+            git curl ca-certificates
+          echo "golang: $(go version)"
+          echo "libyara: $(pkg-config --modversion yara)"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         # The Makefile derives the version from `git describe`, so a shallow checkout
         # silently stamps every package with a commit sha instead of the tag, and
@@ -64,15 +73,6 @@ jobs:
         # mistake is invisible. The PKGBUILD stamps the same way.
         with:
           fetch-depth: 0
-
-      - name: Install the build toolchain
-        run: |
-          apt-get update -qq
-          apt-get install -y --no-install-recommends \
-            build-essential debhelper pkg-config golang-go libyara-dev \
-            curl ca-certificates
-          echo "golang: $(go version)"
-          echo "libyara: $(pkg-config --modversion yara)"
 
       # The CHANGELOG claim, made true: the Debian source package is proven to
       # build on every non-tag, non-PR run. A tag build proves it below (it
@@ -170,6 +170,7 @@ jobs:
             rm -rf "$verify_dir"
             trap - EXIT
             echo "orig tarball: $(sha256sum "$orig")"
+            git config --global --add safe.directory "$GITHUB_WORKSPACE"
             scripts/source-archive.sh "$upver" "../cau-${upver}.tar.gz"
             src_sha=$(sha256sum "../cau-${upver}.tar.gz" | cut -d' ' -f1)
             echo "release source archive sha256: $src_sha"
@@ -354,6 +355,7 @@ jobs:
               ;;
           esac
           echo "building cau ${version} RPM"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           mkdir -p rpm-sources rpmbuild dist
           scripts/source-archive.sh "$version" "$PWD/rpm-sources/cau-${version}.tar.gz"
           rpmbuild -ba packaging/rpm/cau.spec \

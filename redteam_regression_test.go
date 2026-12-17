@@ -187,3 +187,34 @@ func TestRedTeamF12OrthogonalLayersAndCrossHostHashes(t *testing.T) {
 		}
 	}
 }
+
+// Self-protection: the defender must never quarantine or kernel-block its own
+// running executable, even when invoked from a temp directory or when test
+// binaries embed YARA/tradecraft fixtures.
+func TestRedTeamSelfExecutableNeverQuarantined(t *testing.T) {
+	selfExe, err := os.Executable()
+	if err != nil || selfExe == "" {
+		t.Skip("os.Executable unavailable")
+	}
+	if !isSelfExecutable(selfExe) {
+		t.Fatalf("isSelfExecutable(%q) = false, want true", selfExe)
+	}
+	other := filepath.Join(t.TempDir(), "other.bin")
+	if err := os.WriteFile(other, []byte("not-self"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if isSelfExecutable(other) {
+		t.Fatalf("isSelfExecutable(%q) = true, want false", other)
+	}
+	d := &defender{store: filepath.Join(t.TempDir(), "vault")}
+	outcome, retryable := d.quarantineFileChecked(selfExe, correlate.Incident{ID: "self-test"})
+	if retryable {
+		t.Fatalf("refusing self-quarantine should not be retryable: %q", outcome)
+	}
+	if !strings.Contains(outcome, "refusing to quarantine the running agent binary") {
+		t.Fatalf("unexpected outcome for self-executable quarantine: %q", outcome)
+	}
+	if _, err := os.Stat(selfExe); err != nil {
+		t.Fatalf("self executable missing after quarantine attempt: %v", err)
+	}
+}

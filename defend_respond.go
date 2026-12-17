@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -160,7 +161,7 @@ func (d *defender) respond(inc correlate.Incident, ps *procscan.Result) []string
 				// If quarantine did not remove the file (e.g. read-only mount,
 				// permission error, or hardlinked copy) and kernel blocking is
 				// enabled, fall back to blocking its inode in cau-kernel.
-				if d.blockExe && (retryable || strings.HasPrefix(outcome, "not quarantined:") || strings.HasPrefix(outcome, "quarantine failed:")) {
+				if d.blockExe && !isSelfExecutable(f) && (retryable || strings.HasPrefix(outcome, "not quarantined:") || strings.HasPrefix(outcome, "quarantine failed:")) {
 					if err := kernelBlock(d.kernelBin, f); err != nil {
 						res = append(res, "kernel block fallback failed: "+err.Error())
 					} else {
@@ -171,6 +172,9 @@ func (d *defender) respond(inc correlate.Incident, ps *procscan.Result) []string
 			})
 		case d.blockExe:
 			steps = append(steps, func() []string {
+				if isSelfExecutable(f) {
+					return []string{"left " + f + " unblocked: refusing to block the running agent binary"}
+				}
 				if err := kernelBlock(d.kernelBin, f); err != nil {
 					failed.Store(true)
 					return []string{"kernel block failed: " + err.Error()}
@@ -206,7 +210,36 @@ func (d *defender) quarantineFile(path string, inc correlate.Incident) string {
 	return outcome
 }
 
+func isSelfExecutable(path string) bool {
+	if path == "" {
+		return false
+	}
+	selfExe, err := os.Executable()
+	if err != nil || selfExe == "" {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(selfExe); err == nil {
+		selfExe = resolved
+	}
+	target := path
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		target = resolved
+	}
+	if filepath.Clean(selfExe) == filepath.Clean(target) {
+		return true
+	}
+	selfInfo, err1 := os.Stat(selfExe)
+	targetInfo, err2 := os.Stat(target)
+	return err1 == nil && err2 == nil && os.SameFile(selfInfo, targetInfo)
+}
+
 func (d *defender) quarantineFileChecked(path string, inc correlate.Incident) (string, bool) {
+	// Never quarantine the running agent binary itself (e.g. when running from
+	// a temp directory or matching embedded signature/rule strings in a test
+	// binary). Process response already protects os.Getpid() and its ancestors.
+	if isSelfExecutable(path) {
+		return "left " + path + " in place: refusing to quarantine the running agent binary", false
+	}
 	// Two incidents can name one file: new evidence raises it again while the
 	// first response is still moving it.
 	lock := d.acting.of(path)
