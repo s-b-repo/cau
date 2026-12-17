@@ -46,6 +46,8 @@ list=$(
         dpkg -L cau
     elif command -v pacman >/dev/null 2>&1 && pacman -Q cau >/dev/null 2>&1; then
         pacman -Ql cau | sed 's/^[^ ]* //'
+    elif command -v rpm >/dev/null 2>&1 && rpm -q cau >/dev/null 2>&1; then
+        rpm -ql cau
     fi | sed 's|^/||'
 )
 
