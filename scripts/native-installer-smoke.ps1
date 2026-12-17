@@ -5,6 +5,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/bounded.ps1"
 $work = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString('N'))
 $install = Join-Path $env:ProgramFiles CAU
 $logMarker = Join-Path $install 'Logs/upgrade-fixture.txt'
@@ -34,9 +35,12 @@ function Invoke-Msi([string]$Operation, [string]$Package) {
 
 function Assert-CauInventory([string[]]$Expected) {
     Write-Output "Checking installed CAU versions [$Expected]"
-    $output = & $inventoryExe inventory --format json
-    if ($LASTEXITCODE -notin 0, 2) { throw "Inventory returned $LASTEXITCODE" }
-    $snapshot = ($output -join "`n") | ConvertFrom-Json
+    # Bounded: cau inventory runs every collector, the Windows ones through
+    # powershell.exe, and a hung one used to take the whole job with it.
+    $inventory = Invoke-BoundedNative -Path $inventoryExe -ArgumentList @('inventory', '--format', 'json') `
+        -Seconds 300 -What 'cau inventory'
+    if ($inventory.ExitCode -notin 0, 2) { throw "Inventory returned $($inventory.ExitCode)" }
+    $snapshot = ($inventory.Output -join "`n") | ConvertFrom-Json
     $view = @($snapshot.collections | Where-Object provider -eq 'windows-uninstall-64')
     if ($view.Count -ne 1 -or $view[0].status -notin 'complete', 'partial') {
         throw 'Inventory could not read the native Windows uninstall registry'
@@ -51,6 +55,9 @@ try {
     Write-Output "Building the Windows $Arch installer fixtures"
     & "$PSScriptRoot/build-windows-installer.ps1" -Payload $Payload -Version 0.0.1 -Output $older -Wix $Wix -Arch $Arch
     & "$PSScriptRoot/build-windows-installer.ps1" -Payload $Payload -Version 0.0.2 -Output $newer -Wix $Wix -Arch $Arch
+    foreach ($fixture in @($older, $newer)) {
+        if (-not (Test-Path -LiteralPath $fixture -PathType Leaf)) { throw "No installer fixture was built at $fixture" }
+    }
     Assert-CauInventory @()
     Invoke-Msi /i $older
     $installed = $older
@@ -64,8 +71,9 @@ try {
     if ((Get-Content -Raw -LiteralPath $logMarker).Trim() -ne 'keep across upgrade') {
         throw 'Upgrade lost protected service logs'
     }
-    & (Join-Path $install 'cau.exe') rules list | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'Installed agent could not load its rules' }
+    $listing = Invoke-BoundedNative -Path (Join-Path $install 'cau.exe') -ArgumentList @('rules', 'list') `
+        -Seconds 300 -What 'installed cau rules'
+    if ($listing.ExitCode -ne 0) { throw 'Installed agent could not load its rules' }
     Invoke-Msi /x $newer
     $installed = $null
     if (Get-Service CauDefend -ErrorAction SilentlyContinue) { throw 'Uninstall left the service registered' }
