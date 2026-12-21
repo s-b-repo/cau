@@ -605,7 +605,7 @@ jobs:
           CAU_DESKTOP_INSTALLERS: ${{ vars.CAU_DESKTOP_INSTALLERS }}
         run: bash scripts/sign-release.sh "$VERSION" release-inputs/dist
 
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           # dist/ in full, the distro packages included: they were staged from
           # the package workflow before signing above, so this one step
