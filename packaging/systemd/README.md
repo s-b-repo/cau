@@ -81,10 +81,14 @@ loaded signatures — cannot be read out via `ptrace`/`/proc/<pid>/mem` or a cor
 dump, and a coerced `exec` cannot escalate. It also logs the running binary's
 SHA-256 so you can compare it against the signed release (`cau verify-self`).
 The unit adds the sandbox around that: unprivileged user, `ProtectProc=invisible`
-(other users cannot even see the process), read-only system, a locked-down
-syscall filter, and `cau selftest` as `ExecStartPre` to report tampered detection
-content before the service starts. The leading `-` on that line is deliberate:
-tampering is reported, and never stops the defence. See
+(hides other processes from the service; use kernel `/proc` `hidepid=2` to hide
+the service from other users), read-only system, a locked-down syscall filter,
+and `cau selftest` as `ExecStartPre` to report tampered detection content before
+the service starts. Note that `cau-defend.service` runs as root (with a narrowed
+bounding set and stderr-redirected `selftest` so `defend.jsonl` stays pure JSONL)
+because real-time watching, `/proc` inspection, signalling, quarantine, and
+firewall response require elevated privileges. The leading `-` on that line is
+deliberate: tampering is reported, and never stops the defence. See
 [Anti-Tamper](../../wiki/Anti-Tamper.md).
 
 ## Packet capture in cau-defend.service
@@ -148,10 +152,9 @@ the vault as they are found, and grant the vault directory in `ReadWritePaths`
 
 ## Windows / macOS
 
-There is no first-party service wrapper yet. The same `cau scan --interval <dur>`
-daemon runs anywhere, so register it as a service with the platform's own tools:
+First-party service integration is included in `cau`:
 
-- **Windows:** wrap it with [NSSM](https://nssm.cc/) or `sc.exe create`, or run
-  one-shot `cau scan` from Task Scheduler on a trigger.
-- **macOS:** a `launchd` plist running `cau scan` with `StartInterval`, or the
-  `--interval` daemon with `KeepAlive`.
+- **Windows:** `cau --windows-service <logdir>` (registered automatically by
+  the MSI installer as `CauDefend` via `service_windows.go`).
+- **macOS:** `packaging/macos/org.cau.defend.plist` LaunchDaemon (and optional
+  `org.cau.peer-blocks.plist` PF broker via `--macos-firewall-service`).

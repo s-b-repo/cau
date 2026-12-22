@@ -391,15 +391,15 @@ func (utf16Layer) Unwrap(b []byte, limit int64) ([]byte, error) {
 	if len(b) >= 2 && b[0] == 0xff && b[1] == 0xfe {
 		b = b[2:]
 	}
+	if int64(len(b)/2) > limit {
+		return nil, errBombCap
+	}
 	out := make([]byte, 0, len(b)/2)
 	for i := 0; i+1 < len(b); i += 2 {
 		if b[i+1] != 0 {
 			return nil, ErrNotThisLayer // not ASCII-range text: leave it alone
 		}
 		out = append(out, b[i])
-	}
-	if int64(len(out)) > limit {
-		return nil, errBombCap
 	}
 	if !plausible(out) {
 		return nil, ErrNotThisLayer

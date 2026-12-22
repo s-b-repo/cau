@@ -54,34 +54,40 @@ Exit codes: 0 ok, 1 integrity failure, 3 the run failed, 4 usage.
 }
 
 // defaultQuarantineDir resolves the vault path: $CAU_QUARANTINE_DIR, else
-// platform-appropriate application data directory ($XDG_DATA_HOME/cau/quarantine
-// or ~/.local/share/cau/quarantine on Linux, %LOCALAPPDATA%\CAU\quarantine on
-// Windows, ~/Library/Application Support/CAU/quarantine on macOS, and
+// platform-appropriate application data directory (~/Library/Application Support/CAU/quarantine
+// on macOS, %ProgramData%\CAU\quarantine when running as LocalSystem or
+// %LOCALAPPDATA%\CAU\quarantine for interactive users on Windows,
+// $XDG_DATA_HOME/cau/quarantine or ~/.local/share/cau/quarantine on Linux, and
 // /data/local/tmp/cau/quarantine fallback on Android).
 func defaultQuarantineDir() string {
 	if env := os.Getenv(envQuarantine); env != "" {
 		return env
 	}
-	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
-		return filepath.Join(xdg, "cau", "quarantine")
-	}
 	switch runtime.GOOS {
-	case "windows":
-		if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
-			return filepath.Join(localAppData, "CAU", "quarantine")
-		}
-		if programData := os.Getenv("ProgramData"); programData != "" {
-			return filepath.Join(programData, "CAU", "quarantine")
-		}
 	case "darwin":
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
 			return filepath.Join(home, "Library", "Application Support", "CAU", "quarantine")
+		}
+	case "windows":
+		localAppData := os.Getenv("LOCALAPPDATA")
+		programData := os.Getenv("ProgramData")
+		if programData != "" && (localAppData == "" || strings.Contains(strings.ToLower(strings.ReplaceAll(localAppData, `\`, "/")), "/systemprofile/")) {
+			return filepath.Join(programData, "CAU", "quarantine")
+		}
+		if localAppData != "" {
+			return filepath.Join(localAppData, "CAU", "quarantine")
+		}
+		if programData != "" {
+			return filepath.Join(programData, "CAU", "quarantine")
 		}
 	case "android":
 		if home, err := os.UserHomeDir(); err == nil && home != "" && home != "/" {
 			return filepath.Join(home, ".local", "share", "cau", "quarantine")
 		}
 		return "/data/local/tmp/cau/quarantine"
+	}
+	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
+		return filepath.Join(xdg, "cau", "quarantine")
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		return filepath.Join(home, ".local", "share", "cau", "quarantine")
@@ -182,7 +188,7 @@ func quarantineList(args []string, stdout, stderr io.Writer) int {
 		return report.ExitOK
 	}
 	if len(entries) == 0 {
-		fmt.Fprintf(stdout, "Vault is empty (%s)\n", s.Dir())
+		fmt.Fprintf(stdout, "Vault is empty (%s)\n", report.TermSafe(s.Dir()))
 		return report.ExitOK
 	}
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
@@ -193,7 +199,7 @@ func quarantineList(args []string, stdout, stderr io.Writer) int {
 	if err := tw.Flush(); err != nil {
 		return fail(stderr, report.ExitRunFailed, "%v", err)
 	}
-	fmt.Fprintf(stdout, "\n%d entr%s in %s\n", len(entries), plural(len(entries)), s.Dir())
+	fmt.Fprintf(stdout, "\n%d entr%s in %s\n", len(entries), plural(len(entries)), report.TermSafe(s.Dir()))
 	return report.ExitOK
 }
 
@@ -217,7 +223,7 @@ func quarantineRestore(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return quarantineErrCode(stderr, err)
 	}
-	fmt.Fprintf(stdout, "restored %s to %s\n", fs.Arg(0), dest)
+	fmt.Fprintf(stdout, "restored %s to %s\n", report.TermSafe(fs.Arg(0)), report.TermSafe(dest))
 	return report.ExitOK
 }
 
@@ -239,7 +245,7 @@ func quarantineVerify(args []string, stdout, stderr io.Writer) int {
 		if err := s.Verify(fs.Arg(0)); err != nil {
 			return quarantineErrCode(stderr, err)
 		}
-		fmt.Fprintf(stdout, "%s: intact\n", fs.Arg(0))
+		fmt.Fprintf(stdout, "%s: intact\n", report.TermSafe(fs.Arg(0)))
 		return report.ExitOK
 	}
 	failed, err := s.VerifyAll()
@@ -247,11 +253,11 @@ func quarantineVerify(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, report.ExitRunFailed, "%v", err)
 	}
 	if len(failed) == 0 {
-		fmt.Fprintf(stdout, "vault intact (%s)\n", s.Dir())
+		fmt.Fprintf(stdout, "vault intact (%s)\n", report.TermSafe(s.Dir()))
 		return report.ExitOK
 	}
 	for _, id := range failed {
-		fmt.Fprintf(stderr, "[INTEGRITY] %s failed verification\n", id)
+		fmt.Fprintf(stderr, "[INTEGRITY] %s failed verification\n", report.TermSafe(id))
 	}
 	return report.ExitThreat
 }
@@ -273,7 +279,7 @@ func quarantineDelete(args []string, stdout, stderr io.Writer) int {
 	if err := s.Delete(fs.Arg(0)); err != nil {
 		return quarantineErrCode(stderr, err)
 	}
-	fmt.Fprintf(stdout, "deleted %s\n", fs.Arg(0))
+	fmt.Fprintf(stdout, "deleted %s\n", report.TermSafe(fs.Arg(0)))
 	return report.ExitOK
 }
 

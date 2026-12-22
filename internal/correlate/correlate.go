@@ -128,23 +128,109 @@ type IncidentRecord struct {
 // it would merge every unrelated incident into one.
 var systemPrefixes = []string{"/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/boot/", "/proc/", "/sys/", "/dev/null", "/dev/tty", "/dev/pts/"}
 
+// windowsProtectedProgramDataSubtrees holds well-known OS/vendor/CAU subtrees
+// under C:\ProgramData that should not correlate unrelated incidents together
+// or be touched by automated quarantine. Arbitrary user-writable subtrees under
+// C:\ProgramData\<name> remain linkable because malware frequently stages there.
+var windowsProtectedProgramDataSubtrees = []string{
+	"programdata/cau",
+	"programdata/microsoft/windows defender",
+	"programdata/microsoft/windows/wer",
+	"programdata/package cache",
+}
+
+// windowsNonQuarantinableProgramDataSubtrees adds shared startup folders that
+// stay visible as linkable evidence but remain an alert for a human rather than
+// an automated quarantine target.
+var windowsNonQuarantinableProgramDataSubtrees = []string{
+	"programdata/microsoft/windows/start menu/programs/startup",
+}
+
+func windowsCleanSlashLower(p string) (string, bool) {
+	norm := strings.ToLower(strings.ReplaceAll(p, `\`, "/"))
+	if strings.HasPrefix(norm, "//./") || strings.HasPrefix(norm, "//?/globalroot") || strings.HasPrefix(norm, "//?/volume{") {
+		return "", false
+	}
+	norm = strings.TrimPrefix(norm, "//?/")
+	if strings.HasPrefix(norm, "globalroot/") || norm == "globalroot" || strings.HasPrefix(norm, "volume{") {
+		return "", false
+	}
+	if len(norm) < 4 || norm[0] < 'a' || norm[0] > 'z' || norm[1] != ':' || norm[2] != '/' {
+		return "", false
+	}
+	if strings.Contains(norm[2:], ":") {
+		return "", false
+	}
+	// Collapse dot segments without depending on host OS separator rules.
+	var parts []string
+	for _, seg := range strings.Split(norm[3:], "/") {
+		switch seg {
+		case "", ".":
+		case "..":
+			if len(parts) > 0 {
+				parts = parts[:len(parts)-1] // audit:ok guarded by len(parts) > 0 above
+			}
+		default:
+			parts = append(parts, seg)
+		}
+	}
+	if len(parts) == 0 {
+		return "", false
+	}
+	return strings.Join(parts, "/"), true
+}
+
+func hasRelPrefix(rel, prefix string) bool {
+	return rel == prefix || strings.HasPrefix(rel, prefix+"/")
+}
+
+func windowsLinkable(path string) bool {
+	rel, ok := windowsCleanSlashLower(path)
+	if !ok {
+		return false
+	}
+	first, _, _ := strings.Cut(rel, "/")
+	if first == "windows" || first == "program files" || first == "program files (x86)" {
+		return false
+	}
+	for _, pre := range windowsProtectedProgramDataSubtrees {
+		if hasRelPrefix(rel, pre) {
+			return false
+		}
+	}
+	return true
+}
+
+func windowsQuarantinable(path string) bool {
+	rel, ok := windowsCleanSlashLower(path)
+	if !ok {
+		return false
+	}
+	if !windowsLinkable(path) {
+		return false
+	}
+	for _, pre := range windowsNonQuarantinableProgramDataSubtrees {
+		if hasRelPrefix(rel, pre) {
+			return false
+		}
+	}
+	return true
+}
+
 // Linkable reports whether a path identifies an artefact worth joining on, and
 // worth acting on.
 func Linkable(path string) bool {
 	if runtime.GOOS == "windows" && filepath.IsAbs(path) {
-		clean := strings.ToLower(filepath.ToSlash(filepath.Clean(path)))
-		volume := filepath.ToSlash(filepath.VolumeName(clean))
-		if len(volume) != 2 || volume[1] != ':' || len(clean) < 4 || strings.Contains(clean[2:], ":") {
-			return false
-		}
-		first, _, _ := strings.Cut(clean[3:], "/")
-		return first != "windows" && first != "program files" && first != "program files (x86)" && first != "programdata"
+		return windowsLinkable(path)
 	}
 	if !strings.HasPrefix(path, "/") {
 		return false
 	}
-	if runtime.GOOS == "darwin" && strings.HasPrefix(filepath.Clean(path)+"/", "/System/") {
-		return false
+	if runtime.GOOS == "darwin" {
+		norm := strings.ToLower(macNormalizeDataVolume(filepath.Clean(path))) + "/"
+		if strings.HasPrefix(norm, "/system/") {
+			return false
+		}
 	}
 	for _, p := range systemPrefixes {
 		if strings.HasPrefix(path, p) {
@@ -179,6 +265,21 @@ func ReferencedPaths(text string) []string {
 		}
 	}
 	return out
+}
+
+// macNormalizeDataVolume strips the APFS /System/Volumes/Data firmlink prefix
+// on macOS so writable user paths on the Data volume are not mistaken for the
+// sealed /System volume.
+func macNormalizeDataVolume(p string) string {
+	lower := strings.ToLower(p)
+	const dataPrefix = "/system/volumes/data"
+	if lower == dataPrefix {
+		return "/"
+	}
+	if strings.HasPrefix(lower, dataPrefix+"/") {
+		return p[len(dataPrefix):]
+	}
+	return p
 }
 
 // CanonicalHash validates and lowercases a 64-hex SHA-256 digest for cross-host linking.
@@ -540,17 +641,14 @@ func actsOnProcess(l Layer) bool {
 // either.
 func Quarantinable(path string) bool {
 	if runtime.GOOS == "windows" && filepath.IsAbs(path) {
-		clean := strings.ToLower(filepath.ToSlash(filepath.Clean(path)))
-		if strings.Contains(clean, "/windows/system32/") || strings.Contains(clean, "/windows/syswow64/") {
-			return false
-		}
-		return Linkable(path)
+		return windowsQuarantinable(path)
 	}
 	if !strings.HasPrefix(path, "/") {
 		return false
 	}
 	clean := filepath.Clean(path)
 	if runtime.GOOS == "darwin" {
+		clean = macNormalizeDataVolume(clean)
 		for _, part := range strings.Split(clean, "/") {
 			if strings.EqualFold(part, "LaunchAgents") || strings.EqualFold(part, "LaunchDaemons") {
 				return false

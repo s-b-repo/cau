@@ -71,6 +71,9 @@ func (s *Snapshot) clone() *Snapshot {
 	out.Interfaces = append([]Interface{}, s.Interfaces...)
 	out.VirtualInterfaces = append([]VirtualInterface{}, s.VirtualInterfaces...)
 	out.TPM.PCRs = append([]PCR{}, s.TPM.PCRs...)
+	if s.TPM.ExtendedPCRs != nil {
+		out.TPM.ExtendedPCRs = append([]PCR{}, s.TPM.ExtendedPCRs...)
+	}
 	out.RNG.Available = append([]string{}, s.RNG.Available...)
 	out.Unverifiable = append([]Unverifiable{}, s.Unverifiable...)
 	if s.Notes != nil {

@@ -63,11 +63,15 @@ func New(roots []string, maxDirs int) (*Watcher, error) {
 
 func openWatchDir(path string) (*windowsWatchDir, error) {
 	apiPath := path
-	if !strings.HasPrefix(path, `\\?\`) {
-		if strings.HasPrefix(path, `\\`) {
-			apiPath = `\\?\UNC\` + path[2:]
+	if !strings.HasPrefix(apiPath, `\\?\`) && !strings.HasPrefix(apiPath, `\\.\`) {
+		if abs, err := filepath.Abs(apiPath); err == nil {
+			apiPath = abs
+		}
+		apiPath = strings.ReplaceAll(apiPath, "/", `\`)
+		if strings.HasPrefix(apiPath, `\\`) {
+			apiPath = `\\?\UNC\` + apiPath[2:]
 		} else {
-			apiPath = `\\?\` + path
+			apiPath = `\\?\` + apiPath
 		}
 	}
 	name, err := syscall.UTF16PtrFromString(apiPath)

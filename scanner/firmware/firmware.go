@@ -337,7 +337,7 @@ func extractCPIO(data []byte, start int64, limits Limits, total *int64) ([]Membe
 		if name == "TRAILER!!!" {
 			break
 		}
-		if fileSize > uint64(len(data)-dataStart) {
+		if dataStart > len(data) || fileSize > uint64(len(data)-dataStart) {
 			skipped++
 			break
 		}
@@ -360,7 +360,7 @@ func extractCPIO(data []byte, start int64, limits Limits, total *int64) ([]Membe
 				out = append(out, Member{Container: "cpio", Path: name, Size: int64(len(cp)), Data: cp})
 			}
 		}
-		if nextPos <= pos {
+		if nextPos < 0 || nextPos <= pos {
 			break
 		}
 		pos = nextPos

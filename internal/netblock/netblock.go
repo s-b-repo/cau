@@ -416,6 +416,9 @@ func (b *Blocker) Ensure() (recreated bool, err error) {
 // remote lockout on headless servers.
 func (b *Blocker) Isolate(allow []string, reason string) (string, error) {
 	if b.backend != BackendNFT && b.backend != BackendIPTables {
+		if b.backend == BackendPF || b.backend == BackendWFP {
+			return "", fmt.Errorf("host isolation is Linux-only; %s supports per-peer session blocking only (not full host isolation)", b.backend)
+		}
 		return "", fmt.Errorf("host isolation requires nftables or iptables on Linux (backend=%s)", b.backend)
 	}
 	var allow4, allow6 []string
@@ -441,6 +444,9 @@ func (b *Blocker) Isolate(allow []string, reason string) (string, error) {
 			continue
 		}
 		return "", fmt.Errorf("invalid --allow address or CIDR %q", raw)
+	}
+	if len(allow4) == 0 && len(allow6) == 0 {
+		return "", errors.New("host isolation requires at least one --allow IP or CIDR to prevent remote lockout")
 	}
 	switch b.backend {
 	case BackendNFT:
@@ -474,6 +480,9 @@ func (b *Blocker) Unisolate() error {
 	case BackendIPTables:
 		return b.iptUnisolate()
 	default:
+		if b.backend == BackendPF || b.backend == BackendWFP {
+			return fmt.Errorf("host isolation is Linux-only; %s supports per-peer session blocking only (not full host isolation)", b.backend)
+		}
 		return fmt.Errorf("host isolation requires nftables or iptables on Linux (backend=%s)", b.backend)
 	}
 }
@@ -875,7 +884,11 @@ func LocalProtect(procRoot, etcRoot string) []string {
 // state directory exists.
 func DefaultLedger(stateDir string) string {
 	if stateDir == "" {
-		stateDir = "/var/lib/cau"
+		if runtime.GOOS == "darwin" {
+			stateDir = "/private/var/log/cau"
+		} else {
+			stateDir = "/var/lib/cau"
+		}
 	}
 	if st, err := os.Stat(stateDir); err != nil || !st.IsDir() {
 		return ""

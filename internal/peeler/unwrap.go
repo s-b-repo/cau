@@ -358,6 +358,9 @@ func (base32Layer) Detect(b []byte) bool {
 func (base32Layer) Unwrap(b []byte, limit int64) ([]byte, error) {
 	src := textBody(b)
 	for _, enc := range []*base32.Encoding{base32.StdEncoding, base32.StdEncoding.WithPadding(base32.NoPadding)} {
+		if want := int64(enc.DecodedLen(len(src))); want > limit {
+			return nil, errBombCap
+		}
 		// base32's DecodeString decodes in place into the single copy it makes
 		// of its input, so aliasing the text instead of copying it first halves
 		// what this layer holds. The copy the stdlib still makes is load

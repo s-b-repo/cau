@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
-	"strings"
 	"syscall"
 	"unsafe"
 
@@ -25,14 +24,11 @@ type quarantineSource struct {
 }
 
 func windowsPathUTF16(name string) (*uint16, error) {
-	if !strings.HasPrefix(name, `\\?\`) && !strings.HasPrefix(name, `\\.\`) {
-		if unc, ok := strings.CutPrefix(name, `\\`); ok {
-			name = `\\?\UNC\` + unc
-		} else {
-			name = `\\?\` + name
-		}
+	longPath, err := windowsLongString(name)
+	if err != nil {
+		return nil, err
 	}
-	return syscall.UTF16PtrFromString(name)
+	return syscall.UTF16PtrFromString(longPath)
 }
 
 func openQuarantineSource(path string, remove bool) (*quarantineSource, error) {
@@ -105,4 +101,8 @@ func (s *quarantineSource) remove(info os.FileInfo, size int64, digest [sha256.S
 	err = s.file.Close()
 	s.file = nil
 	return err
+}
+
+func platformRestoreFile(string, []byte, os.FileMode, bool) (bool, error) {
+	return false, nil
 }

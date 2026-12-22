@@ -129,7 +129,7 @@ func cmdFeedList(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, report.ExitRunFailed, "%v", err)
 	}
-	fmt.Fprintf(stdout, "Feed source : %s\n", path)
+	fmt.Fprintf(stdout, "Feed source : %s\n", report.TermSafe(path))
 	fmt.Fprintf(stdout, "Indicators  : %d\n", f.Count())
 	byKind := f.CountByKind()
 	for _, k := range []string{"ip", "cidr", "domain", "url", "hash"} {
@@ -227,8 +227,8 @@ func cmdFeedUpdate(args []string, stdout, stderr io.Writer) int {
 	var err error
 	switch {
 	case *url != "":
-		fmt.Fprintf(stderr, "[*] Fetching abuse feed from %s …\n", *url)
-		if strings.HasPrefix(*url, "http://") {
+		fmt.Fprintf(stderr, "[*] Fetching abuse feed from %s …\n", report.TermSafe(*url))
+		if strings.HasPrefix(strings.ToLower(*url), "http://") {
 			fmt.Fprintf(stderr, "[WARN] fetching an unsigned feed over plaintext HTTP: anyone on the path can rewrite it\n")
 		}
 		incoming, err = fetchFeed(*url, *allowPrivateURL)
@@ -236,17 +236,17 @@ func cmdFeedUpdate(args []string, stdout, stderr io.Writer) int {
 		incoming, err = loadLocalFeed(*from)
 	}
 	if err != nil {
-		return fail(stderr, report.ExitRunFailed, "%v", err)
+		return fail(stderr, report.ExitRunFailed, "%s", report.TermSafe(err.Error()))
 	}
 
 	added := cache.Merge(incoming)
 	if err := ensureDir(dest); err != nil {
-		return fail(stderr, report.ExitRunFailed, "%v", err)
+		return fail(stderr, report.ExitRunFailed, "%s", report.TermSafe(err.Error()))
 	}
 	if err := cache.Save(dest); err != nil {
-		return fail(stderr, report.ExitRunFailed, "could not write feed cache: %v", err)
+		return fail(stderr, report.ExitRunFailed, "could not write feed cache: %s", report.TermSafe(err.Error()))
 	}
-	fmt.Fprintf(stdout, "Feed updated: %s\n", dest)
+	fmt.Fprintf(stdout, "Feed updated: %s\n", report.TermSafe(dest))
 	fmt.Fprintf(stdout, "  fetched   : %d indicator(s)\n", incoming.Count())
 	fmt.Fprintf(stdout, "  new       : %d\n", added)
 	fmt.Fprintf(stdout, "  total     : %d\n", cache.Count())
@@ -288,7 +288,7 @@ func rebaselineFeed(dest, manifestPath, signKeyFile string, stdout, stderr io.Wr
 	}
 	m, err := selftest.ReadManifest(mpath)
 	if err != nil {
-		fmt.Fprintf(stderr, "[WARN] integrity baseline %s could not be read, so it still describes the old feed: %v\n", mpath, err)
+		fmt.Fprintf(stderr, "[WARN] integrity baseline %s could not be read, so it still describes the old feed: %s\n", report.TermSafe(mpath), report.TermSafe(err.Error()))
 		return
 	}
 	if m.Signature != "" && signKeyFile == "" {
@@ -346,7 +346,8 @@ func rebaselineFeed(dest, manifestPath, signKeyFile string, stdout, stderr io.Wr
 // read to its cap and fails on anything longer, so an oversized feed is refused
 // here rather than saved as a complete partial feed.
 func fetchFeed(url string, allowPrivate bool) (*intel.Feed, error) {
-	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
+	lowURL := strings.ToLower(url)
+	if !strings.HasPrefix(lowURL, "http://") && !strings.HasPrefix(lowURL, "https://") {
 		return nil, fmt.Errorf("feed url must be http:// or https://")
 	}
 	if err := safehttp.ValidateRawURL(url, allowPrivate); err != nil {

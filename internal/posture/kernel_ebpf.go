@@ -35,8 +35,9 @@ type KernelGuardRoots struct {
 	BPFFSPinDir   string
 	BPFFSRoot     string
 	EventsLogPath string
-	BinaryPaths   []string
-	ObjectDirs    []string
+	BinaryPaths     []string
+	ObjectDirs      []string
+	BPFFSMountCheck func(string) bool
 }
 
 // CheckKernelGuard inspects Linux kernel BTF, active LSMs, bpffs mount, and
@@ -84,14 +85,19 @@ func CheckKernelGuard(roots KernelGuardRoots) KernelGuardStatus {
 		}
 	}
 	if !st.BPFLSMEnabled {
-		suggested := append(append([]string(nil), st.ActiveLSMs...), "bpf")
-		if len(suggested) == 1 {
-			suggested = []string{"lockdown", "capability", "landlock", "yama", "apparmor", "bpf"}
+		if len(st.ActiveLSMs) > 0 {
+			suggested := append(append([]string(nil), st.ActiveLSMs...), "bpf")
+			st.Remediation = append(st.Remediation, fmt.Sprintf("BPF-LSM inactive in %s; add lsm=%s to GRUB_CMDLINE_LINUX and reboot", roots.LSMPath, strings.Join(suggested, ",")))
+		} else {
+			st.Remediation = append(st.Remediation, fmt.Sprintf("BPF-LSM inactive or unreadable in %s; read your distro's active LSM list (SELinux or AppArmor), append ,bpf to lsm=... in GRUB_CMDLINE_LINUX, and reboot", roots.LSMPath))
 		}
-		st.Remediation = append(st.Remediation, fmt.Sprintf("BPF-LSM inactive in %s; add lsm=%s to GRUB_CMDLINE_LINUX and reboot", roots.LSMPath, strings.Join(suggested, ",")))
 	}
 
-	if fi, err := os.Stat(roots.BPFFSRoot); err == nil && fi.IsDir() {
+	mountCheck := roots.BPFFSMountCheck
+	if mountCheck == nil {
+		mountCheck = isBPFFSMount
+	}
+	if mountCheck(roots.BPFFSRoot) {
 		st.BPFFSMounted = true
 	} else {
 		st.Remediation = append(st.Remediation, "bpffs not mounted at "+roots.BPFFSRoot+" (mount -t bpf bpffs /sys/fs/bpf)")

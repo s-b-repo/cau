@@ -97,4 +97,9 @@ func TestWatchdogInterval(t *testing.T) {
 	if d := WatchdogInterval(); d != time.Second {
 		t.Errorf("tiny window: got %v, want 1s floor", d)
 	}
+	// A huge window must not overflow int64 nanoseconds into a 1s ping storm.
+	t.Setenv(envWatchdog, "9223372036854775807")
+	if d := WatchdogInterval(); d <= time.Second {
+		t.Errorf("huge WATCHDOG_USEC overflowed to %v", d)
+	}
 }

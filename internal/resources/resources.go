@@ -22,6 +22,7 @@ package resources
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // Environment variables that override resource discovery.
@@ -41,15 +42,25 @@ const (
 // Roots returns the directories searched for a resource, in priority order,
 // with duplicates and empty entries removed.
 func Roots() []string {
+	return rootsForOS(runtime.GOOS)
+}
+
+func rootsForOS(goos string) []string {
 	var roots []string
 	if exe, err := os.Executable(); err == nil {
 		if real, err := filepath.EvalSymlinks(exe); err == nil {
 			exe = real
 		}
 		dir := filepath.Dir(exe)
-		roots = append(roots, dir, filepath.Join(dir, "..", "share", "cau"))
+		if goos == "windows" {
+			roots = append(roots, dir)
+		} else {
+			roots = append(roots, dir, filepath.Join(dir, "..", "share", "cau"))
+		}
 	}
-	roots = append(roots, "/usr/local/share/cau", "/usr/share/cau")
+	if goos != "windows" {
+		roots = append(roots, "/usr/local/share/cau", "/usr/share/cau")
+	}
 	if cwd, err := os.Getwd(); err == nil {
 		roots = append(roots, cwd)
 	}

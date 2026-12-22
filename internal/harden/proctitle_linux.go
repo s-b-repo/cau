@@ -118,12 +118,29 @@ func init() {
 	if len(os.Args) == 0 || len(os.Args[0]) == 0 {
 		return
 	}
-	first := unsafe.StringData(os.Args[0])
 	last := os.Args[len(os.Args)-1]
-	start := uintptr(unsafe.Pointer(first))
-	end := uintptr(unsafe.Pointer(unsafe.StringData(last))) + uintptr(len(last)) + 1 // include NUL
-	if span := int(end - start); span > 1 && span <= 1<<16 {
-		argvRegion = unsafe.Slice(first, span)
+	if len(last) > 0 {
+		start := uintptr(unsafe.Pointer(unsafe.StringData(os.Args[0]))) // audit:ok read-only address inspection to verify contiguous kernel argv block
+		endPtr := uintptr(unsafe.Pointer(unsafe.StringData(last))) + uintptr(len(last)) // audit:ok read-only address bound on non-empty last argv element
+		if endPtr >= start {
+			span := endPtr - start + 1 // include trailing NUL
+			contiguous := span > 1 && span <= 1<<16
+			cursor := start
+			for _, a := range os.Args {
+				if !contiguous || len(a) == 0 {
+					contiguous = false
+					break
+				}
+				if uintptr(unsafe.Pointer(unsafe.StringData(a))) != cursor { // audit:ok verifies every os.Args slice lies contiguously inside [start, endPtr]
+					contiguous = false
+					break
+				}
+				cursor += uintptr(len(a)) + 1
+			}
+			if contiguous && cursor == endPtr+1 {
+				argvRegion = unsafe.Slice(unsafe.StringData(os.Args[0]), int(span)) // audit:ok span bounded to (1, 65536] and verified contiguous over os.Args
+			}
+		}
 	}
 	for i, a := range os.Args {
 		os.Args[i] = strings.Clone(a)

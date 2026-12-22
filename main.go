@@ -49,7 +49,7 @@ import (
 )
 
 // version is overridden at build time: -ldflags "-X main.version=v1.2.3".
-var version = "0.9.0-dev"
+var version = "0.10.0-dev"
 
 // contentDigest is the digest of the detection content this build ships with,
 // pinned the same way (see the Makefile). Empty means the check is off: a
@@ -111,6 +111,7 @@ Usage:
   cau notify    [flags]                show cau defend incidents as native OS notifications (Linux, Windows, macOS, Android)
   cau pq-icmp   <subcommand> [flags]   post-quantum encrypted multi-channel ICMP transport & Management Dashboard API (QUIC-style 4-packet FEC)
   cau capabilities [flags]             report platform capability providers and support
+  cau diag      [flags]                generate a read-only redacted diagnostics bundle (json|tar.gz)
   cau feed      <subcommand>           manage the abuse-intel feed (list/check/update; offline cache + opt-in fetch)
   cau intake    --format <fmt> [flags] ingest a threat-intel feed into the signature DB
   cau update    (--from|--url) [flags] install a signed signature-DB bundle (fail-closed)
@@ -214,6 +215,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdPQICMP(args[1:], stdout, stderr)
 	case "capabilities":
 		return cmdCapabilities(args[1:], stdout, stderr)
+	case "diag":
+		return cmdDiag(args[1:], stdout, stderr)
 	case "intake":
 		return cmdIntake(args[1:], stdout, stderr)
 	case "update":

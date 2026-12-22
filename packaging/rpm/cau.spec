@@ -1,4 +1,5 @@
-# RPM packaging for CAU EDR (Fedora / RHEL / openSUSE family).
+# RPM packaging for CAU EDR (Fedora / RHEL / Rocky / AlmaLinux family).
+# On openSUSE, substitute: libyara-devel, pkg-config, shadow.
 #
 # Builds offline from the release source tarball and its committed vendor/
 # tree, exactly like the Debian package and the Arch PKGBUILD: no module is
@@ -7,14 +8,14 @@
 #
 # Build:
 #   rpmbuild -ba packaging/rpm/cau.spec \
-#       --define "cau_version 0.9.0" \
-#       --define "_sourcedir /path/holding/cau-0.9.0.tar.gz"
+#       --define "cau_version 0.10.0" \
+#       --define "_sourcedir /path/holding/cau-0.10.0.tar.gz"
 #
 # The source is the fixed-bytes tarball the release job publishes
 # (cau-<version>.tar.gz, top-level directory cau-<version>/), not GitHub's
 # generated archive, whose bytes are not stable.
 
-%{!?cau_version: %global cau_version 0.9.0}
+%{!?cau_version: %global cau_version 0.10.0}
 
 Name:           cau
 Version:        %{cau_version}
@@ -115,8 +116,13 @@ exit 0
 %dir %{_sysconfdir}/cau
 %config(noreplace) %{_sysconfdir}/cau/cau.conf
 %config(noreplace) %{_sysconfdir}/logrotate.d/cau
+%dir %attr(0750,cau,cau) %{_localstatedir}/lib/cau
+%dir %attr(0750,cau,cau) %{_localstatedir}/log/cau
 
 %changelog
+* Tue Dec 22 2026 Stephan Botes <stephanbotes0@gmail.com> - 0.10.0-1
+- Add `cau diag`, Linux fanotify/proc_connector/JA3 telemetry, Linux threat YARA rules, cross-OS packaging/signing/OpenVEX templates, and pqicmp/lzma/peeler/sidecar/updater/model/release/quarantine/scanner security & correctness fixes.
+
 * Thu Dec 17 2026 Stephan Botes <stephanbotes0@gmail.com> - 0.9.0-1
 - Bundled cau-kernel eBPF-LSM deployment & posture readiness, continuous enterprise/wild corpus benchmarking (`tools/corpusbench`), and duplicate-nocase YARA rule FP fixes.
 

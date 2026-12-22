@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  TEMPLATE Group Policy Administrative Template for CAU EDR and cau-agent.
+  Registry keys are written under HKLM\SOFTWARE\Policies\CAU.
+
+  NOTE: cau.exe v0.10.0 and cau-agent v0.5.0 read cau.conf / CLI flags / MSI
+  properties (e.g. REPORTONLY=0) rather than HKLM\SOFTWARE\Policies\CAU directly.
+  Use these ADMX/ADML templates with GPO/Intune startup scripts or future
+  registry-backed policy consumers.
+-->
+<policyDefinitions xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   revision="1.0" schemaVersion="1.0"
+                   xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <policyNamespaces>
+    <target prefix="cau" namespace="CAU.Policies.EDR" />
+    <using prefix="windows" namespace="Microsoft.Policies.Windows" />
+  </policyNamespaces>
+  <resources minRequiredRevision="1.0" />
+  <categories>
+    <category name="CAU_Category" displayName="$(string.CAU_Category)" explainText="$(string.CAU_Category_Explain)" />
+  </categories>
+  <policies>
+    <policy name="CAU_ReportOnly" class="Machine" displayName="$(string.CAU_ReportOnly)"
+            explainText="$(string.CAU_ReportOnly_Explain)" key="SOFTWARE\Policies\CAU"
+            valueName="ReportOnly">
+      <parentCategory ref="CAU_Category" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+
+    <policy name="CAU_QuarantineStore" class="Machine" displayName="$(string.CAU_QuarantineStore)"
+            explainText="$(string.CAU_QuarantineStore_Explain)" presentation="$(presentation.CAU_QuarantineStore)"
+            key="SOFTWARE\Policies\CAU">
+      <parentCategory ref="CAU_Category" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <elements>
+        <text id="CAU_QuarantineStore_Text" valueName="QuarantineStore" required="true" maxLength="520" />
+      </elements>
+    </policy>
+
+    <policy name="CAU_LogLevel" class="Machine" displayName="$(string.CAU_LogLevel)"
+            explainText="$(string.CAU_LogLevel_Explain)" presentation="$(presentation.CAU_LogLevel)"
+            key="SOFTWARE\Policies\CAU">
+      <parentCategory ref="CAU_Category" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <elements>
+        <enum id="CAU_LogLevel_Enum" valueName="LogLevel" required="true">
+          <item displayName="$(string.CAU_LogLevel_Info)">
+            <value><string>info</string></value>
+          </item>
+          <item displayName="$(string.CAU_LogLevel_Warn)">
+            <value><string>warn</string></value>
+          </item>
+          <item displayName="$(string.CAU_LogLevel_Error)">
+            <value><string>error</string></value>
+          </item>
+          <item displayName="$(string.CAU_LogLevel_Debug)">
+            <value><string>debug</string></value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+
+    <policy name="CAU_ConsoleURL" class="Machine" displayName="$(string.CAU_ConsoleURL)"
+            explainText="$(string.CAU_ConsoleURL_Explain)" presentation="$(presentation.CAU_ConsoleURL)"
+            key="SOFTWARE\Policies\CAU">
+      <parentCategory ref="CAU_Category" />
+      <supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <elements>
+        <text id="CAU_ConsoleURL_Text" valueName="ConsoleURL" required="true" maxLength="512" />
+      </elements>
+    </policy>
+  </policies>
+</policyDefinitions>

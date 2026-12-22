@@ -95,12 +95,12 @@ const dashboardHTML = `<!doctype html>
     <div class="brand"><span class="brand-dot" id="live-dot"></span>CAU Fleet Console</div>
     <div class="brand-sub">Zero-Trust Post-Quantum Agent Management Board</div>
     <nav class="nav">
-      <button class="active" onclick="showView('fleet',this)"><span>Managed Agents</span><span class="cnt" id="nav-agents">0</span></button>
-      <button onclick="showView('commands',this)"><span>Response &amp; Quorum</span><span class="cnt" id="nav-cmds">0</span></button>
-      <button onclick="showView('alerts',this)"><span>Agent Detections</span><span class="cnt" id="nav-alerts">0</span></button>
-      <button onclick="showView('enroll',this)"><span>Enroll Agents</span><span class="cnt">4 OS</span></button>
-      <button onclick="showView('acl',this)"><span>Zero-Trust ACL</span><span class="cnt" id="nav-users">0</span></button>
-      <button onclick="showView('network',this)"><span>ICMP / CF Tunnel &amp; Audit</span><span class="cnt" id="nav-audit">0</span></button>
+      <button class="active" data-view="fleet"><span>Managed Agents</span><span class="cnt" id="nav-agents">0</span></button>
+      <button data-view="commands"><span>Response &amp; Quorum</span><span class="cnt" id="nav-cmds">0</span></button>
+      <button data-view="alerts"><span>Agent Detections</span><span class="cnt" id="nav-alerts">0</span></button>
+      <button data-view="enroll"><span>Enroll Agents</span><span class="cnt">4 OS</span></button>
+      <button data-view="acl"><span>Zero-Trust ACL</span><span class="cnt" id="nav-users">0</span></button>
+      <button data-view="network"><span>ICMP / CF Tunnel &amp; Audit</span><span class="cnt" id="nav-audit">0</span></button>
     </nav>
     <div class="sidebar-foot">
       <div><strong>Crypto:</strong> ML-KEM-1024 + X25519</div>
@@ -121,8 +121,8 @@ const dashboardHTML = `<!doctype html>
       </div>
       <div class="row" style="margin:0;">
         <span id="session-pill" class="pill warn">Unauthenticated (Zero-Trust Deny)</span>
-        <button class="btn sec sm" onclick="refreshAll()">Refresh</button>
-        <button class="btn sec sm" id="btn-logout" style="display:none;" onclick="logoutSession()">Sign Out</button>
+        <button class="btn sec sm" data-action="refresh">Refresh</button>
+        <button class="btn sec sm" id="btn-logout" style="display:none;" data-action="logout">Sign Out</button>
       </div>
     </div>
 
@@ -133,7 +133,7 @@ const dashboardHTML = `<!doctype html>
           <input id="u-user" placeholder="Operator Username (e.g. alice)">
           <input id="u-t1" placeholder="8-digit TOTP #1 (Device A)" maxlength="8" autocomplete="off">
           <input id="u-t2" placeholder="8-digit TOTP #2 (Device B)" maxlength="8" autocomplete="off">
-          <button class="btn" onclick="openSession()">Open Read Session</button>
+          <button class="btn" data-action="open-session">Open Read Session</button>
           <span class="muted" style="font-size:11px;">Read sessions expire automatically &amp; are NEVER trusted for serious commands.</span>
         </div>
         <div id="auth-msg" class="msg"></div>
@@ -159,17 +159,17 @@ const dashboardHTML = `<!doctype html>
             <span class="muted"> &mdash; select agents below or target a group pattern (e.g. <code>workstations/*</code> or <code>*</code>)</span>
           </div>
           <div class="row" style="margin:0;">
-            <button class="btn danger" onclick="openCommandModal('mass_quarantine', selectedTargets())">Mass Quarantine</button>
-            <button class="btn ok" onclick="openCommandModal('mass_allow', selectedTargets())">Mass Allow</button>
-            <button class="btn warn" onclick="openCommandModal('isolate', selectedTargets())">Isolate Selected</button>
-            <button class="btn sec" onclick="openCommandModal('quarantine', selectedTargets())">Single Quarantine</button>
+            <button class="btn danger" data-action="cmd-selected" data-cmd="mass_quarantine">Mass Quarantine</button>
+            <button class="btn ok" data-action="cmd-selected" data-cmd="mass_allow">Mass Allow</button>
+            <button class="btn warn" data-action="cmd-selected" data-cmd="isolate">Isolate Selected</button>
+            <button class="btn sec" data-action="cmd-selected" data-cmd="quarantine">Single Quarantine</button>
           </div>
         </div>
 
         <div class="toolbar">
           <div class="row" style="margin:0;">
-            <input id="f-agent-q" placeholder="Filter by agent ID, hostname, OS, group, IP..." style="min-width:280px;" oninput="renderAgents()">
-            <select id="f-agent-os" onchange="renderAgents()">
+            <input id="f-agent-q" placeholder="Filter by agent ID, hostname, OS, group, IP..." style="min-width:280px;">
+            <select id="f-agent-os">
               <option value="">All OS</option>
               <option value="linux">Linux</option>
               <option value="windows">Windows</option>
@@ -177,13 +177,13 @@ const dashboardHTML = `<!doctype html>
               <option value="android">Android</option>
             </select>
           </div>
-          <button class="btn sec sm" onclick="toggleAllAgents()">Toggle Select All</button>
+          <button class="btn sec sm" data-action="toggle-all-agents">Toggle Select All</button>
         </div>
 
         <table>
           <thead>
             <tr>
-              <th style="width:28px;"><input type="checkbox" id="chk-all" onclick="toggleAllAgents(this.checked)"></th>
+              <th style="width:28px;"><input type="checkbox" id="chk-all"></th>
               <th>Agent ID / Hostname</th>
               <th>Platform</th>
               <th>Group</th>
@@ -203,10 +203,10 @@ const dashboardHTML = `<!doctype html>
 
         <div class="toolbar" style="margin-top:14px;">
           <div class="row" style="margin:0;">
-            <button class="btn danger" onclick="openCommandModal('mass_quarantine',['*'])">+ New Mass Quarantine</button>
-            <button class="btn ok" onclick="openCommandModal('mass_allow',['*'])">+ New Mass Allow</button>
-            <button class="btn warn" onclick="openCommandModal('isolate',[])">+ Isolate Agent</button>
-            <button class="btn sec" onclick="openCommandModal('kill',[])">+ Kill Process</button>
+            <button class="btn danger" data-action="cmd-open" data-cmd="mass_quarantine" data-targets="*">+ New Mass Quarantine</button>
+            <button class="btn ok" data-action="cmd-open" data-cmd="mass_allow" data-targets="*">+ New Mass Allow</button>
+            <button class="btn warn" data-action="cmd-open" data-cmd="isolate" data-targets="">+ Isolate Agent</button>
+            <button class="btn sec" data-action="cmd-open" data-cmd="kill" data-targets="">+ Kill Process</button>
           </div>
         </div>
 
@@ -217,7 +217,7 @@ const dashboardHTML = `<!doctype html>
             <input id="q-user" placeholder="Admin #2 Username">
             <input id="q-t1" placeholder="Admin #2 8-digit TOTP #1" maxlength="8" autocomplete="off">
             <input id="q-t2" placeholder="Admin #2 8-digit TOTP #2" maxlength="8" autocomplete="off">
-            <button class="btn danger" onclick="approveCommand()">Approve Quorum</button>
+            <button class="btn danger" data-action="approve-cmd">Approve Quorum</button>
           </div>
           <div id="quorum-msg" class="msg"></div>
         </div>
@@ -237,8 +237,8 @@ const dashboardHTML = `<!doctype html>
 
         <div class="toolbar" style="margin-top:14px;">
           <div class="row" style="margin:0;">
-            <input id="f-alert-q" placeholder="Search rule, host, hash, source IP..." style="min-width:260px;" oninput="renderAlerts()">
-            <select id="f-alert-fec" onchange="renderAlerts()">
+            <input id="f-alert-q" placeholder="Search rule, host, hash, source IP..." style="min-width:260px;">
+            <select id="f-alert-fec">
               <option value="">All Deliveries</option>
               <option value="fec">1-of-4 FEC Recovered Only</option>
             </select>
@@ -310,7 +310,7 @@ const dashboardHTML = `<!doctype html>
               <input id="nu-admin" placeholder="Authorizing Admin Username">
               <input id="nu-t1" placeholder="Admin TOTP #1" maxlength="8" autocomplete="off">
               <input id="nu-t2" placeholder="Admin TOTP #2" maxlength="8" autocomplete="off">
-              <button class="btn" onclick="enrollUser()">Enroll Operator</button>
+              <button class="btn" data-action="enroll-user">Enroll Operator</button>
             </div>
             <div id="nu-msg" class="msg"></div>
             <div id="nu-uris" class="codebox" style="display:none;margin-top:8px;"></div>
@@ -326,7 +326,7 @@ const dashboardHTML = `<!doctype html>
             <div class="row">
               <input id="ru-t1" placeholder="Admin TOTP #1" maxlength="8" autocomplete="off">
               <input id="ru-t2" placeholder="Admin TOTP #2" maxlength="8" autocomplete="off">
-              <button class="btn danger" onclick="revokeUser()">Revoke Operator</button>
+              <button class="btn danger" data-action="revoke-user">Revoke Operator</button>
             </div>
             <div id="ru-msg" class="msg"></div>
           </div>
@@ -397,8 +397,8 @@ const dashboardHTML = `<!doctype html>
     </div>
     <div id="m-msg" class="msg"></div>
     <div class="row" style="justify-content:flex-end;margin-top:14px;">
-      <button class="btn sec" onclick="closeModal('cmd-modal')">Cancel</button>
-      <button class="btn danger" onclick="submitCommandModal()">Verify Double-TOTP &amp; Dispatch</button>
+      <button class="btn sec" data-action="close-modal" data-modal="cmd-modal">Cancel</button>
+      <button class="btn danger" data-action="submit-cmd">Verify Double-TOTP &amp; Dispatch</button>
     </div>
   </div>
 </div>
@@ -418,13 +418,18 @@ const dashboardHTML = `<!doctype html>
     </div>
     <div id="am-msg" class="msg"></div>
     <div class="row" style="justify-content:flex-end;margin-top:14px;">
-      <button class="btn sec" onclick="closeModal('agent-modal')">Cancel</button>
-      <button class="btn danger" onclick="submitAgentAdmin()">Verify Double-TOTP &amp; Apply</button>
+      <button class="btn sec" data-action="close-modal" data-modal="agent-modal">Cancel</button>
+      <button class="btn danger" data-action="submit-agent-admin">Verify Double-TOTP &amp; Apply</button>
     </div>
   </div>
 </div>
 
-<script>
+<script src="/dashboard.js"></script>
+</body>
+</html>
+`
+
+const dashboardJS = `
 let sessionToken = '';
 let sessionUser = '';
 let cachedAgents = [];
@@ -599,7 +604,8 @@ async function enrollUser(){
   const msg=document.getElementById('nu-msg');
   const ubox=document.getElementById('nu-uris');
   try{
-    const cr=await fetch('/api/v1/auth/challenge',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:admin,action:'acl:manage',targets:agents,artifact:newUser+':'+role,reason:'acl:add-user'})});
+    const sortedCidrs=[...cidrs].sort().join(',');
+    const cr=await fetch('/api/v1/auth/challenge',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:admin,action:'acl:manage',targets:agents,artifact:newUser+':'+role,reason:'acl:add-user|cidrs='+sortedCidrs})});
     const ch=await cr.json();
     if(!cr.ok){msg.className='msg err';msg.textContent=ch.error||cr.status;return;}
     const rr=await fetch('/api/v1/acl/users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({challenge_id:ch.challenge_id,username:admin,totp1:t1,totp2:t2,new_user:newUser,role:role,allowed_agents:agents,allowed_cidrs:cidrs})});
@@ -650,18 +656,18 @@ function renderAgents(){
     const isOnline=(now-Date.parse(a.last_seen))<300000;
     const chk=selectedSet.has(a.agent_id)?'checked':'';
     return '<tr>'+
-      '<td><input type="checkbox" class="ag-chk" value="'+esc(a.agent_id)+'" '+chk+' onchange="toggleAgent(this.value,this.checked)"></td>'+
+      '<td><input type="checkbox" class="ag-chk" value="'+esc(a.agent_id)+'" '+chk+'></td>'+
       '<td><strong>'+esc(a.agent_id)+'</strong><br><span class="muted">'+esc(a.hostname)+'</span></td>'+
       '<td><span class="pill">'+esc(a.os)+'/'+esc(a.arch)+'</span></td>'+
       '<td><span class="pill zt">'+esc(a.group||'default')+'</span></td>'+
       '<td><span class="pill">'+esc(a.transport)+'</span><br><span class="muted">'+esc(a.last_ip)+'</span></td>'+
       '<td><span class="pill '+(isOnline?'ok':'warn')+'">'+(isOnline?'ONLINE':'STALE')+'</span><br><span class="muted" style="font-size:11px;">'+esc(a.last_seen)+'</span></td>'+
       '<td><div class="row" style="margin:0;gap:5px;">'+
-        '<button class="btn danger sm" onclick="openCommandModal(\'quarantine\',[\''+esc(a.agent_id)+'\'])">Quarantine</button>'+
-        '<button class="btn ok sm" onclick="openCommandModal(\'allow\',[\''+esc(a.agent_id)+'\'])">Allow</button>'+
-        '<button class="btn warn sm" onclick="openCommandModal(\'isolate\',[\''+esc(a.agent_id)+'\'])">Isolate</button>'+
-        '<button class="btn sec sm" onclick="openAgentAdmin(\'group\',\''+esc(a.agent_id)+'\',\''+esc(a.group||'')+'\')">Group</button>'+
-        '<button class="btn sec sm" onclick="openAgentAdmin(\'revoke\',\''+esc(a.agent_id)+'\')">Revoke</button>'+
+        '<button class="btn danger sm" data-action="cmd-open" data-cmd="quarantine" data-targets="'+esc(a.agent_id)+'">Quarantine</button>'+
+        '<button class="btn ok sm" data-action="cmd-open" data-cmd="allow" data-targets="'+esc(a.agent_id)+'">Allow</button>'+
+        '<button class="btn warn sm" data-action="cmd-open" data-cmd="isolate" data-targets="'+esc(a.agent_id)+'">Isolate</button>'+
+        '<button class="btn sec sm" data-action="agent-admin" data-mode="group" data-agent-id="'+esc(a.agent_id)+'" data-group="'+esc(a.group||'')+'">Group</button>'+
+        '<button class="btn sec sm" data-action="agent-admin" data-mode="revoke" data-agent-id="'+esc(a.agent_id)+'">Revoke</button>'+
       '</div></td></tr>';
   }).join('');
 }
@@ -687,9 +693,9 @@ function renderAlerts(){
       '<td>'+(x.recovered_by_fec?'<span class="pill ok">1-of-4 FEC</span>':'<span class="pill">Direct</span>')+'</td>'+
       '<td><pre>'+esc(JSON.stringify(p))+'</pre></td>'+
       '<td><div class="row" style="margin:0;gap:5px;">'+
-        '<button class="btn danger sm" onclick="openCommandModal(\'mass_quarantine\',[\'*\'],\''+esc(art)+'\')">Mass Quarantine</button>'+
-        '<button class="btn ok sm" onclick="openCommandModal(\'mass_allow\',[\'*\'],\''+esc(art)+'\')">Mass Allow</button>'+
-        '<button class="btn sec sm" onclick="openCommandModal(\'quarantine\',[\''+esc(host)+'\'],\''+esc(art)+'\')">Host</button>'+
+        '<button class="btn danger sm" data-action="cmd-open" data-cmd="mass_quarantine" data-targets="*" data-artifact="'+esc(art)+'">Mass Quarantine</button>'+
+        '<button class="btn ok sm" data-action="cmd-open" data-cmd="mass_allow" data-targets="*" data-artifact="'+esc(art)+'">Mass Allow</button>'+
+        '<button class="btn sec sm" data-action="cmd-open" data-cmd="quarantine" data-targets="'+esc(host)+'" data-artifact="'+esc(art)+'">Host</button>'+
       '</div></td></tr>';
   }).join('');
 }
@@ -736,7 +742,7 @@ async function refreshAll(){
         list.map(x=>{
           const rcpts=Object.entries(x.agent_receipts||{}).map(([k,v])=>k+': '+v).join('\n');
           return '<tr>'+
-            '<td><code>'+esc(x.command_id)+'</code>'+(x.status==='pending_quorum'?'<br><button class="btn warn sm" style="margin-top:4px;" onclick="document.getElementById(\'q-cmdid\').value=\''+esc(x.command_id)+'\';document.getElementById(\'q-user\').focus();">Prefill Approve</button>':'')+'</td>'+
+            '<td><code>'+esc(x.command_id)+'</code>'+(x.status==='pending_quorum'?'<br><button class="btn warn sm" style="margin-top:4px;" data-action="prefill-approve" data-command-id="'+esc(x.command_id)+'">Prefill Approve</button>':'')+'</td>'+
             '<td><span class="pill danger">'+esc(x.action)+'</span></td>'+
             '<td><code>'+esc((x.targets||[]).join(', '))+'</code></td>'+
             '<td><code>'+esc(x.artifact)+'</code><br><span class="muted">'+esc(x.reason)+'</span></td>'+
@@ -779,9 +785,50 @@ async function refreshAll(){
     }
   }catch(e){}
 }
+document.addEventListener('click', ev => {
+  const navBtn = ev.target.closest('[data-view]');
+  if (navBtn) {
+    showView(navBtn.dataset.view, navBtn);
+    return;
+  }
+  const el = ev.target.closest('[data-action]');
+  if (!el) return;
+  const action = el.dataset.action;
+  switch (action) {
+    case 'refresh': refreshAll(); break;
+    case 'logout': logoutSession(); break;
+    case 'open-session': openSession(); break;
+    case 'cmd-selected': openCommandModal(el.dataset.cmd, selectedTargets()); break;
+    case 'cmd-open': {
+      const t = el.dataset.targets ? [el.dataset.targets] : [];
+      openCommandModal(el.dataset.cmd, t, el.dataset.artifact || '');
+      break;
+    }
+    case 'toggle-all-agents': toggleAllAgents(); break;
+    case 'approve-cmd': approveCommand(); break;
+    case 'enroll-user': enrollUser(); break;
+    case 'revoke-user': revokeUser(); break;
+    case 'close-modal': closeModal(el.dataset.modal); break;
+    case 'submit-cmd': submitCommandModal(); break;
+    case 'submit-agent-admin': submitAgentAdmin(); break;
+    case 'agent-admin': openAgentAdmin(el.dataset.mode, el.dataset.agentId || '', el.dataset.group || ''); break;
+    case 'prefill-approve':
+      document.getElementById('q-cmdid').value = el.dataset.commandId || '';
+      document.getElementById('q-user').focus();
+      break;
+  }
+});
+document.addEventListener('change', ev => {
+  const t = ev.target;
+  if (t.id === 'chk-all') { toggleAllAgents(t.checked); return; }
+  if (t.classList && t.classList.contains('ag-chk')) { toggleAgent(t.value, t.checked); return; }
+  if (t.id === 'f-agent-os') { renderAgents(); return; }
+  if (t.id === 'f-alert-fec') { renderAlerts(); return; }
+});
+document.addEventListener('input', ev => {
+  if (ev.target.id === 'f-agent-q') renderAgents();
+  if (ev.target.id === 'f-alert-q') renderAlerts();
+});
 refreshAll();
 setInterval(refreshAll, 5000);
-</script>
-</body>
-</html>
 `

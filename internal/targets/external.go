@@ -592,8 +592,8 @@ func auditExternalDesktopLure(mountPath, path string) (ExternalFinding, bool) {
 	execVal := ""
 	for _, rawLine := range strings.Split(string(raw), "\n") {
 		line := strings.TrimSpace(rawLine)
-		if line == "[Desktop Entry]" {
-			hasEntry = true
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			hasEntry = line == "[Desktop Entry]"
 			continue
 		}
 		if hasEntry && strings.HasPrefix(line, "Exec=") {

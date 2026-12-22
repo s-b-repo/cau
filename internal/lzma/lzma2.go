@@ -46,9 +46,9 @@ func (d *decoder) lzma2(in []byte) (consumed int, err error) {
 			if pos+2 > len(in) {
 				return pos, ErrTruncated
 			}
-			size := int(in[pos])<<8 | int(in[pos+1]) + 1
+			size := (int(in[pos])<<8 | int(in[pos+1])) + 1
 			pos += 2
-			if len(d.out)+size > d.limit {
+			if size > d.limit-len(d.out) {
 				return pos, ErrTooLarge
 			}
 			if pos+size > len(in) {
@@ -61,8 +61,8 @@ func (d *decoder) lzma2(in []byte) (consumed int, err error) {
 		if pos+4 > len(in) {
 			return pos, ErrTruncated
 		}
-		unpacked := int(c&0x1F)<<16 | int(in[pos])<<8 | int(in[pos+1]) + 1
-		packed := int(in[pos+2])<<8 | int(in[pos+3]) + 1
+		unpacked := (int(c&0x1F)<<16 | int(in[pos])<<8 | int(in[pos+1])) + 1
+		packed := (int(in[pos+2])<<8 | int(in[pos+3])) + 1
 		pos += 4
 		switch {
 		case c >= 0xC0:
@@ -81,7 +81,7 @@ func (d *decoder) lzma2(in []byte) (consumed int, err error) {
 		case c >= 0xA0:
 			d.resetState()
 		}
-		if len(d.out)+unpacked > d.limit {
+		if unpacked > d.limit-len(d.out) {
 			return pos, ErrTooLarge
 		}
 		if pos+packed > len(in) {

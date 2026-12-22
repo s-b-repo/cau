@@ -16,6 +16,7 @@ package uefi
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -266,7 +267,7 @@ func ScanFile(path string, opts Options) *Result {
 		return &Result{FilePath: path, Threshold: opts.threshold(), Skipped: "stat: " + err.Error()}
 	}
 	if fi.Size() > max {
-		return &Result{FilePath: path, Threshold: opts.threshold(), Size: int(min64(fi.Size(), 1<<62)), Skipped: "file over the in-memory size limit"}
+		return &Result{FilePath: path, Threshold: opts.threshold(), Size: int(min64(fi.Size(), math.MaxInt)), Skipped: "file over the in-memory size limit"}
 	}
 	data, err := safefs.ReadFile(path, max)
 	if err != nil {
@@ -304,9 +305,9 @@ func (w *walker) parseFV(data []byte, off int) (uint64, bool) {
 	// Files begin after the header (ext header, if any, is also after hdrLen in
 	// practice we start at the header end), 8-byte aligned.
 	fileStart := align8(off + hdrLen)
-	fvEnd := off + int(fvLen)
-	if fvLen == 0 || fvEnd > len(data) || fvEnd < off {
-		fvEnd = len(data)
+	fvEnd := len(data)
+	if fvLen > 0 && fvLen <= uint64(len(data)-off) {
+		fvEnd = off + int(fvLen)
 	}
 	p := fileStart
 	for p+24 <= fvEnd && len(s.Inventory) < maxFFSFiles {

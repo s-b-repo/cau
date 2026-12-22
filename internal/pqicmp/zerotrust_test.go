@@ -594,7 +594,7 @@ func TestFullAgentBoardAPIsAndPersistence(t *testing.T) {
 	aA, _, _ = GenerateTOTP(alice.SeedA, curTime, alice.TOTPAlgo)
 	aB, _, _ = GenerateTOTP(alice.SeedB, curTime, alice.TOTPAlgo)
 	chAdd, err := RequestChallenge(ctx, srv.URL, ChallengeRequest{
-		Username: "alice", Action: PermACLManage, Targets: []string{"prod-linux/*"}, Artifact: "dave:responder", Reason: "acl:add-user",
+		Username: "alice", Action: PermACLManage, Targets: []string{"prod-linux/*"}, Artifact: "dave:responder", Reason: "acl:add-user|cidrs=",
 	}, "", "", srv.Client())
 	if err != nil {
 		t.Fatal(err)

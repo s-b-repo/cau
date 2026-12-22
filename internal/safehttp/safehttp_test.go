@@ -22,9 +22,11 @@ func TestValidateURLRefusesNonPublicLiteralHosts(t *testing.T) {
 	for _, raw := range []string{
 		"http://169.254.169.254/latest/meta-data/",
 		"http://10.0.0.5/feed",
+		"http://100.64.0.1/internal",
 		"http://192.168.1.1/feed",
 		"http://127.0.0.1:8923/mcp",
 		"http://[::1]/feed",
+		"http://[::ffff:127.0.0.1]/feed",
 		"http://localhost/feed",
 		"ftp://example.com/feed",
 		"gopher://example.com/feed",
@@ -154,5 +156,26 @@ func TestRedirectChainBound(t *testing.T) {
 	defer srv2.Close()
 	if _, err := c.Get(srv2.URL + "/0"); err == nil {
 		t.Error("an unbounded redirect chain was followed past the bound")
+	}
+}
+
+func TestDialControlRefusesNonPublicIPs(t *testing.T) {
+	for _, addr := range []string{"127.0.0.1:443", "169.254.169.254:80", "10.0.0.1:443", "100.64.0.10:80", "[::1]:443", "[::ffff:127.0.0.1]:80"} {
+		if err := safeDialControl("tcp4", addr, nil); err == nil {
+			t.Errorf("safeDialControl(%q) accepted, want refusal", addr)
+		}
+	}
+	if err := safeDialControl("tcp4", "203.0.113.9:443", nil); err != nil {
+		t.Errorf("safeDialControl(public IP) = %v, want allow", err)
+	}
+	// End-to-end: AllowPrivate=false refuses dialing a local httptest server.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("should-not-reach"))
+	}))
+	defer srv.Close()
+	c := Client(Options{AllowPrivate: false})
+	if resp, err := c.Get(srv.URL); err == nil {
+		resp.Body.Close()
+		t.Fatal("Client with AllowPrivate=false dialed loopback server")
 	}
 }

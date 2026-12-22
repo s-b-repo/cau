@@ -13,6 +13,7 @@
 package sdnotify
 
 import (
+	"math"
 	"net"
 	"os"
 	"strconv"
@@ -87,6 +88,10 @@ func WatchdogInterval() time.Duration {
 	n, err := strconv.ParseInt(usec, 10, 64)
 	if err != nil || n <= 0 {
 		return 0
+	}
+	const maxWatchdogUsec = int64(math.MaxInt64 / time.Microsecond)
+	if n > maxWatchdogUsec {
+		n = maxWatchdogUsec
 	}
 	d := time.Duration(n) * time.Microsecond / 2
 	if d < time.Second {

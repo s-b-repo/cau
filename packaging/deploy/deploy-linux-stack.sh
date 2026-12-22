@@ -80,6 +80,20 @@ if [ -n "$CONSOLE_URL" ]; then
         echo "deploy-linux-stack: --console-url requires --agent-id and --secret-file" >&2
         exit 2
     fi
+    case "$CONSOLE_URL" in
+        https://*) ;;
+        http://127.0.0.1*|http://localhost*|http://\[::1\]*) ;;
+        *)
+            echo "deploy-linux-stack: --console-url must use https:// for non-loopback hosts" >&2
+            exit 2
+            ;;
+    esac
+    case "$CONSOLE_URL$AGENT_ID$SECRET_FILE" in
+        *$'\n'*|*$'\r'*)
+            echo "deploy-linux-stack: invalid control character in console arguments" >&2
+            exit 2
+            ;;
+    esac
     if [ ! -f "$SECRET_FILE" ]; then
         echo "deploy-linux-stack: secret file not found: $SECRET_FILE" >&2
         exit 1
@@ -89,13 +103,17 @@ if [ -n "$CONSOLE_URL" ]; then
         exit 1
     fi
     install -d -m 0750 /etc/cau-console /var/lib/cau-agent
-    {
-        printf 'CAU_CONSOLE_URL=%s\n' "$CONSOLE_URL"
-        printf 'CAU_AGENT_ID=%s\n' "$AGENT_ID"
-        printf 'CAU_AGENT_SECRET_FILE=%s\n' "$SECRET_FILE"
-    } > /etc/cau-console/agent.env
-    chmod 0600 /etc/cau-console/agent.env
-    if command -v systemctl >/dev/null && [ -f /etc/systemd/system/cau-agent.service ]; then
+    (
+        umask 077
+        {
+            printf 'CAU_AGENT_CONSOLE=%s\n' "$CONSOLE_URL"
+            printf 'CAU_AGENT_ID=%s\n' "$AGENT_ID"
+            printf 'CAU_AGENT_SECRET_FILE=%s\n' "$SECRET_FILE"
+        } > /etc/cau-console/agent.env.tmp
+        mv -f /etc/cau-console/agent.env.tmp /etc/cau-console/agent.env
+    )
+    if command -v systemctl >/dev/null && { [ -f /etc/systemd/system/cau-agent.service ] || [ -f /usr/lib/systemd/system/cau-agent.service ] || [ -f /lib/systemd/system/cau-agent.service ]; }; then
+        systemctl daemon-reload
         systemctl enable --now cau-agent.service
     fi
 fi

@@ -74,12 +74,13 @@ func collectDNF(ctx context.Context, bin, source string, result *Assessment, que
 	result.Updates = updates
 	assessedAt := now().UTC()
 	result.AssessedAt = &assessedAt
-	result.Metadata = Metadata{Status: Current}
+	result.Metadata = Metadata{Status: Unknown}
 	result.AssessmentStatus = Complete
 	if warned {
 		result.AssessmentStatus = Partial
 		result.Warnings = append(result.Warnings, source+" reported diagnostics during collection")
 	}
+	result.Warnings = append(result.Warnings, source+" used local cached metadata only; freshness is unknown")
 }
 
 func parseDNFUpdates(data []byte) []Update {
@@ -132,12 +133,13 @@ func collectPacman(ctx context.Context, bin string, result *Assessment, query na
 	result.Updates = updates
 	assessedAt := now().UTC()
 	result.AssessedAt = &assessedAt
-	result.Metadata = Metadata{Status: Current}
+	result.Metadata = Metadata{Status: Unknown}
 	result.AssessmentStatus = Complete
 	if warned {
 		result.AssessmentStatus = Partial
 		result.Warnings = append(result.Warnings, "pacman reported diagnostics during collection")
 	}
+	result.Warnings = append(result.Warnings, "pacman -Qu uses local sync database only; freshness is unknown")
 }
 
 func parsePacmanUpdates(data []byte) []Update {
@@ -173,12 +175,13 @@ func collectZypper(ctx context.Context, bin string, result *Assessment, query na
 	result.Updates = parseZypperUpdates(out)
 	assessedAt := now().UTC()
 	result.AssessedAt = &assessedAt
-	result.Metadata = Metadata{Status: Current}
+	result.Metadata = Metadata{Status: Unknown}
 	result.AssessmentStatus = Complete
 	if warned {
 		result.AssessmentStatus = Partial
 		result.Warnings = append(result.Warnings, "zypper reported diagnostics during collection")
 	}
+	result.Warnings = append(result.Warnings, "zypper --no-refresh uses local cached metadata only; freshness is unknown")
 }
 
 func parseZypperUpdates(data []byte) []Update {

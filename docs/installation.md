@@ -40,17 +40,32 @@ existing logs.
 Verify the installer and the signed release checksum before installing.
 
 On macOS, run `pkgutil --check-signature` on the PKG, then open it in Installer
-or run `sudo installer -pkg <package.pkg> -target /`. The binaries and
-bundled resources go in `/Library/Application Support/CAU`. The launchd job
-is `org.cau.defend` and logs are in `/var/log/cau`.
+or run `sudo installer -pkg <package.pkg> -target /`. The binaries, default
+configuration (`cau.conf.default` copied to `cau.conf` if absent), quarantine
+vault directory, and bundled resources go in `/Library/Application Support/CAU`.
+The launchd job is `org.cau.defend`, log rotation config goes to
+`/etc/newsyslog.d/cau.conf`, and logs are in `/private/var/log/cau`. Grant
+**Full Disk Access** to `/Library/Application Support/CAU/cau` (via System
+Settings or MDM using the template at
+`packaging/macos/mdm/org.cau.fda-pppc.mobileconfig`) so `cau persist` and
+`cau defend` can inspect `/var/at/tabs`, user `Downloads`, and TCC databases;
+without FDA, unreadable paths are reported as incomplete.
+
+Note on macOS platform boundaries: real-time watching uses **FSEvents**
+(asynchronous post-event notification, not inline `EndpointSecurity` blocking),
+and `cau notify` requires a readable log path inside the logged-in GUI user
+session (the default `/private/var/log/cau/incidents.jsonl` is root-only
+`0700`/`0600`). Full `EndpointSecurity` and `NetworkExtension` system
+extensions require separate Apple-approved entitlements on the roadmap.
 
 ```sh
 sudo "/Library/Application Support/CAU/uninstall.sh"
 ```
 
-The uninstaller removes the installed service and package files and retains
-logs and local additions. If you enabled the firewall broker, remove the
-CAU anchor from the site's PF configuration after uninstalling.
+The uninstaller removes the installed service, package files, and
+`/etc/newsyslog.d/cau.conf` while retaining logs (`/private/var/log/cau`),
+`cau.conf`, and any quarantine vault. If you enabled the firewall broker,
+remove the CAU anchor from the site's PF configuration after uninstalling.
 
 On Windows, verify the MSI with `Get-AuthenticodeSignature`, then open it or
 run `msiexec.exe /i <package.msi>` from an elevated prompt. The `CauDefend`
@@ -110,13 +125,17 @@ then start it again. Retain or rotate logs according to the host's policy.
 
 On Windows, enabling `--netblock` in an active service starts a temporary
 Windows Filtering Platform session. macOS uses an [opt-in PF
-service](network.md#macos-pf). On both desktop platforms, `--respond stop`
-freezes confirmed processes with memory intact (Windows `NtSuspendProcess` /
-macOS `task_suspend` or `SIGSTOP`) and `--respond kill` terminates them with a
-verified identity and the required operating system access. `cau notify` shows
-native Windows Toast or macOS Notification Center alerts, and `cau hwid`
-snapshots hardware identity from WMI (Windows) or IORegistry (macOS). Remove
-the report-only flag to enable response.
+service](network.md#macos-pf). On Windows, enabling `--netblock` in an active service starts a temporary
+Windows Filtering Platform session, `--respond stop` freezes confirmed processes
+with `NtSuspendProcess`, `--respond kill` terminates them with verified identity,
+`cau notify` shows native Windows Toast alerts, and `cau hwid` reads WMI.
+On macOS, `--respond stop` freezes confirmed processes (`task_suspend` with a
+verified `SIGSTOP` fallback) and `--respond kill` terminates them (`task_terminate`
+with a verified `SIGKILL` fallback when `task_for_pid` is denied under SIP or
+Hardened Runtime). `cau notify` shows native macOS Notification Center alerts
+(via positional `osascript` arguments in the GUI user session), and `cau hwid`
+reads IORegistry. Remove the report-only flag from the service definition and
+`cau.conf` to enable response.
 
 ## Android
 

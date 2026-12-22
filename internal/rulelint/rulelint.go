@@ -270,6 +270,12 @@ func lintRuleBody(rep *Report, file, name, body string, baseLine int, profile st
 	section := ""
 	var cond []string
 	condLine := 0
+	type seenStr struct {
+		id     string
+		raw    string
+		nocase bool
+	}
+	seenByLower := map[string]seenStr{}
 	for n, raw := range strings.Split(body, "\n") {
 		line := baseLine + n
 		text := strings.TrimSpace(stripComment(raw))
@@ -313,6 +319,15 @@ func lintRuleBody(rep *Report, file, name, body string, baseLine int, profile st
 				}
 				if profile == ProfileCAU && !hasMod(mods, "wide") {
 					add(line, "string-narrow", Warning, fmt.Sprintf("%s has no `wide` modifier: UTF-16LE carriers (Windows binaries) will not match", id))
+				}
+				isNocase := hasMod(mods, "nocase")
+				norm := strings.ToLower(content)
+				if prev, ok := seenByLower[norm]; ok {
+					if prev.nocase || isNocase || prev.raw == content {
+						add(line, "string-dup-nocase", Error, fmt.Sprintf("%s (%q) collapses onto %s (%q): a single match satisfies both in '2 of them' conditions", id, content, prev.id, prev.raw))
+					}
+				} else {
+					seenByLower[norm] = seenStr{id: id, raw: content, nocase: isNocase}
 				}
 			case strings.HasPrefix(lit, "{"):
 				hm := reHexLit.FindStringSubmatch(lit)

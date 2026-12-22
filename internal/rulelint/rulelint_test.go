@@ -220,6 +220,34 @@ func TestRenderers(t *testing.T) {
 	}
 }
 
+func TestDuplicateNocaseStringsAreErrors(t *testing.T) {
+	dir := t.TempDir()
+	dup := `rule dup_nocase {
+	meta:
+		author = "CAU"
+		description = "regression fixture for case-folded duplicate nocase strings"
+		family = "dup_nocase"
+		mitre_attack = "T1486"
+		threat_level = 5
+	strings:
+		$a = "CONTI" ascii wide nocase
+		$b = "Conti" ascii wide nocase
+		$c = "conti locker" ascii wide nocase
+	condition:
+		2 of them
+}
+`
+	write(t, dir, "dup.yar", dup)
+	rep, err := Lint(dir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := codes(rep)
+	if len(got["string-dup-nocase"]) != 1 || got["string-dup-nocase"][0].Severity != Error {
+		t.Fatalf("expected 1 string-dup-nocase error, got %+v", got["string-dup-nocase"])
+	}
+}
+
 func TestHelpers(t *testing.T) {
 	if stripComment(`$a = "http://x" // c`) != `$a = "http://x" ` {
 		t.Error("stripComment must keep // inside strings")

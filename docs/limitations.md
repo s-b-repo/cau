@@ -30,7 +30,7 @@ repository ships.
 | Static (PE) | none above the threshold on the tool set; packed benign tools render as low suspicion with the packer named | `wget.exe` 7/8, `klogger.exe` 6/8 |
 | Static (ELF) | launcher stubs with three or fewer substantive imports (`node`, `gvpr`, `selinuxenabled`); vendor executable sections with non-compiler names (libGL `wtext`, absl `malloc_hook`); one old build with an executable stack; one archiver with an appended data block. Sanitizer runtimes, `libeatmydata` and sudo's noexec shims are named as known libc interposers and not scored | 21 of 4,999 ELF files under Kali's `/usr/bin`, `/usr/sbin`, `/usr/lib/x86_64-linux-gnu`, `/usr/libexec` and `/usr/lib/systemd` carry one weight-1 observation; 0 reach the threshold; 40 of 40 signed kernel modules score 0; a UPX-packed `ls` scores 6/8 |
 | Static (ELF, deep resolution) | the relocation-resolved `.init_array`, symbol-version and raw-syscall-interposer rules add information, not weight, on ordinary software: a normal PIE's constructors resolve into `.text`, a libc build is named as a known interposer, and symbol versions are informational | no benign ELF in the local test corpus crosses the threshold from these rules; a full re-measurement against the 4,999-file set is pending (it is the same open item as every number here) |
-| Static (Mach-O) | measurement pending — the Mach-O pass is new and no macOS corpus has been scanned on the development host. `unsigned` and `signature-unverified` are informational (weight 0), and `encrypted` is weight-1 with the FairPlay-vs-protector ambiguity stated in its detail | 0 measured; a macOS package-set scan is required before a field number can be published |
+| Static (Mach-O) | measurement pending — the Mach-O pass is new and no macOS corpus has been scanned on the development host. `unsigned` and `signature-unverified` are informational (weight 0), `entitlement-relaxed` is weight-1, and `encrypted` is weight-2 with the FairPlay-vs-protector ambiguity stated in its detail | 0 measured; a macOS package-set scan is required before a field number can be published |
 | Stego | a stray ZERO WIDTH SPACE pasted into documentation or a translation file; source files that enumerate Unicode categories (regular-expression libraries, identifier tables); a stray byte-order mark mid-file | 69 of 70,200 benign text artifacts (0.10 %) |
 | Fusion | none observed; the conditional chains each require two independent detectors, so a chain's false-positive surface is the intersection of two error modes, not their union | 0 fused-only detections on the tool set; chain rules measured against the same set show no benign tool escalated by a chain alone |
 | Tradecraft | documentation and example scripts that really are shells (`socat`, WireGuard and netcat examples under `/usr/share/doc`); offensive tools' own package files. GTFOBins shapes stay quiet on plain `sudo sh -c`, `ssh -p 22`, `chmod 4755` and `find -exec sh -c`, because the vectors require the breakout-specific escape syntax. The SaaS-C2 host class scores 3 (corroborating only), so a legitimate Microsoft Graph / Firebase / OpenAI / Anthropic integration never crosses threshold on the host alone; the abusable-path class (score 5) needs a second finding or a verbose file to detect. The bypass pass requires a pairing, so `memfd_create` for shared memory, `prctl(PR_SET_NAME)` in a Go binary, a `dns.resolver` TXT read for SPF and an integrity checker reading `/etc/ld.so.preload` all stay quiet. The newly added classes are the same kind of narrow: the command-assembly class needs its parts to sit within one window of each other, so a logger that truncates a line with `Substring(0, …)` and a syntax-tree walk in another library do not convict a file between them; the punctuation-variable class needs the name to be *entirely* punctuation, so the shell's own `${(f)name}` stays quiet; the web-shell classes need the request to reach the sink, so a page that reads a form field stays quiet; the living-off-the-land classes need the binary named as an executable, so a changelog's "Update" beside a link stays quiet. The Windows script classes are measured on 7,686 scripts from eighteen public administration repositories (PowerShell itself, Pester, dbatools, CSS-Exchange, Chocolatey packages, DSC resources and others): 7 false verdicts, and 63 for the first version of the content, which gave every shape eight points | 4 of 24,999 benign files in the wide sweep, all genuine offensive material shipped by Kali packages; 4 of 2,398 in heldout, not inspected by rule. `make eval` on the shipped corpus: FPs 0 → 0 after the GTFOBins, LOLBAS, LOLC2, LOLFSaaS and ArcticFox-bypass expansions |
@@ -317,14 +317,18 @@ too.
   module's appended signature is detected, never verified (the kernel keyring is
   not available to a file scanner, and the report says so).
 - **Mach-O, what the pass does not do.** It reads the header, load commands,
-  segments and sections, linked dylibs, `LC_RPATH`, the `LC_MAIN` /
-  `LC_UNIXTHREAD` entry point, `LC_CODE_SIGNATURE` (presence only — the
-  signature is not verified against a trust store) and `LC_ENCRYPTION_INFO`, and
-  it enumerates imports and exports from `LC_SYMTAB`. It does not walk the
-  `LC_DYLD_INFO` bind/export trie, so two-level-namespace bind targets beyond
-  the classic symbol table are not resolved; code-signature contents (CDHash,
-  entitlements, Team ID) are not parsed; and the FairPlay-vs-protector ambiguity
-  of an encrypted load region cannot be resolved from the file alone.
+  segments and sections, linked dylibs, `LC_RPATH`, `LC_DYLD_ENVIRONMENT`, the
+  `LC_MAIN` / `LC_UNIXTHREAD` entry point, `LC_CODE_SIGNATURE` (validating the
+  SuperBlob bounds and magic and inspecting `CodeDirectory` flags and selected
+  entitlements XML keys — cryptographic trust against Apple's trust store is
+  not verified), and `LC_ENCRYPTION_INFO`, and it enumerates imports and
+  exports from `LC_SYMTAB`. To keep developer and Homebrew software quiet,
+  `/opt/homebrew/` and `/usr/local/` remain allowlisted for dylib load paths
+  even though those trees may be user-writable on single-user or Intel Macs. It does not walk the `LC_DYLD_INFO` bind/export
+  trie, so two-level-namespace bind targets beyond the classic symbol table are
+  not resolved; CDHash/Team ID/CMS certificate chains are not verified; and the
+  FairPlay-vs-protector ambiguity of an encrypted load region cannot be
+  resolved from the file alone.
 - **Linux packages, what the pass does not do.** The package detector
   (`scanner/linuxpkg`) is detection-only: it reads
   install-time scripts from the package structure but never installs, extracts
@@ -345,6 +349,19 @@ too.
 - **`cau persist` reads links by name.** A link at an audited path is judged by where
   it points and the target is never opened, so a link into a system tree is taken at
   face value. A root attacker can hide content there.
+- **Real-time watch scope & symlinks (F4/F5).** Linux default watch roots now
+  include `/home/*/Downloads` (capped at 32 users, non-root fallback to the
+  current user's `Downloads`; `/opt`, `/usr/local`, and `/var/lib` are still not
+  watched by default unless passed via `--watch`). Linux `enqueueSymlinkTarget`
+  filters `/proc`, `/sys`, and `/dev` on both raw and resolved targets and caps
+  fan-out at 256/min. On macOS, `watch_darwin.go` now resolves FSEvents symlinks
+  with an 8-hop case-folded cycle guard, a 256/min rate cap, and prefix skips
+  for `/dev/`, sealed `/System/` (excluding `/System/Volumes/Data/`),
+  `/usr/lib/`, `/Library/Apple/`, `/private/var/vm/`, `/var/run/`,
+  `/private/var/run/`, `/net/`, and `/Volumes/` (preventing unresponsive
+  autofs/SMB/NFS mounts from stalling the FSEvents callback; removable volumes
+  are watched directly as roots); live compilation and runtime verification of
+  `watch_darwin.go` (cgo/CoreServices) require a Mac.
 - **PID reuse.** `cau ps --respond` compares the start time, name and executable
   immediately before signalling. A window a few system calls wide remains.
 - **32-bit builds.** CI releases 64-bit only. The parsers are tested as real 386

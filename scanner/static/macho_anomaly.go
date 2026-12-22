@@ -7,10 +7,17 @@ import (
 	"strings"
 )
 
-// machoSystemLibDirs are where Apple's and Homebrew's dylibs live; a load path
-// under one of these, or a relocatable @-token, is not suspicious.
+// machoSystemLibDirs are where Apple's and standard third-party dylibs live;
+// writable subtrees like /Library/Caches and /Users are checked first.
 var machoSystemLibDirs = []string{
-	"/usr/lib", "/System/", "/Library/", "/opt/homebrew/", "/usr/local/",
+	"/usr/lib/", "/System/", "/Library/Apple/", "/Library/Frameworks/", "/opt/homebrew/", "/usr/local/",
+}
+
+// machoWritableLibPrefixes are locations under macOS trees where a local user
+// or unprivileged process can drop a hijacking dylib.
+var machoWritableLibPrefixes = []string{
+	"/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp",
+	"/users", "/library/caches", "/private/var/folders",
 }
 
 // machoRelocTokens are the dynamic-loader path tokens that resolve relative to
@@ -97,7 +104,10 @@ func machoAnomalies(m *MachO) []Anomaly {
 			add("macho.imports-none", CatImports, 2, techDynamicAPI, "%sexecutable links no libraries and imports nothing", tag)
 		}
 
-		// ── Load paths ──
+		// ── Load paths & dyld environment ──
+		if len(img.DyldEnv) > 0 {
+			add("macho.dyld-environment", CatDynamic, 2, techHijackFlow, "%sLC_DYLD_ENVIRONMENT sets loader variable(s): %s", tag, strings.Join(boundList(dedupe(img.DyldEnv), 6), ", "))
+		}
 		if bad := machoInsecurePaths(img.RPaths); len(bad) > 0 {
 			add("macho.rpath-insecure", CatDynamic, 2, techHijackFlow, "%sLC_RPATH searches attacker-writable or relative location(s): %s", tag, strings.Join(bad, ", "))
 		}
@@ -112,10 +122,22 @@ func machoAnomalies(m *MachO) []Anomaly {
 		}
 
 		// ── Signature (unverified) ──
-		if img.Signed {
-			add("macho.signature-unverified", CatInfo, 0, "", "%s%d byte code signature present; not verified (the trust store is not available to a file scanner)", tag, img.SignatureSize)
+		if img.InvalidSignature {
+			add("macho.signature-malformed", CatInfo, 2, techMasquerade, "%sLC_CODE_SIGNATURE offset, size, or SuperBlob magic is invalid", tag)
+		} else if img.Signed {
+			mode := "signed"
+			if img.AdhocSigned {
+				mode = "ad-hoc signed"
+			}
+			if img.HardenedRuntime {
+				mode += ", hardened runtime"
+			}
+			add("macho.signature-unverified", CatInfo, 0, "", "%s%d byte code signature (%s); not verified against Apple trust store", tag, img.SignatureSize, mode)
 		} else if img.FileTypeNum == mhExecute {
 			add("macho.unsigned", CatInfo, 0, "", "%sno LC_CODE_SIGNATURE (Gatekeeper enforces signing at launch, not from the file)", tag)
+		}
+		if len(img.RelaxedEntitle) > 0 {
+			add("macho.entitlement-relaxed", CatInfo, 1, techHijackFlow, "%sembedded signature requests relaxed security entitlement(s): %s", tag, strings.Join(boundList(img.RelaxedEntitle, 4), ", "))
 		}
 	}
 
@@ -158,12 +180,23 @@ func machoSuspiciousLoad(name string) bool {
 		// and is normal; a relative path with a separator is not.
 		return strings.Contains(name, "/")
 	}
+	clean := path.Clean(name)
+	lower := strings.ToLower(clean)
+	const dataPrefix = "/system/volumes/data"
+	if strings.HasPrefix(lower, dataPrefix+"/") {
+		clean = clean[len(dataPrefix):]
+		lower = lower[len(dataPrefix):]
+	}
+	for _, root := range machoWritableLibPrefixes {
+		if lower == root || strings.HasPrefix(lower, root+"/") {
+			return true
+		}
+	}
 	for _, d := range machoSystemLibDirs {
-		if strings.HasPrefix(name, d) {
+		if strings.HasPrefix(lower, strings.ToLower(d)) {
 			return false
 		}
 	}
-	clean := path.Clean(name)
 	for _, root := range insecureRPathRoots {
 		if clean == root || strings.HasPrefix(clean, root+"/") {
 			return true

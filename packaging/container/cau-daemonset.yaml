@@ -1,0 +1,83 @@
+# Kubernetes DaemonSet manifest (TEMPLATE) for running CAU EDR as a read-only
+# host scanner across Linux nodes (including immutable OSes such as Flatcar,
+# Bottlerocket, and Fedora Silverblue/CoreOS).
+#
+# By default this runs in report-only / non-destructive mode (`cau scan`) as
+# non-root UID 65532 with readOnlyRootFilesystem and only CAP_DAC_READ_SEARCH.
+# Review host mounts and namespace requirements before enabling `cau defend`.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: cau-sensor
+  namespace: cau-system
+  labels:
+    app.kubernetes.io/name: cau-sensor
+    app.kubernetes.io/version: "0.10.0"
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cau-sensor
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cau-sensor
+    spec:
+      automountServiceAccountToken: false
+      hostPID: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: cau
+          image: ghcr.io/s-b-repo/cau-sensor:0.10.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - defend
+            - --report-only
+            - --host-root=/host
+            - --persist-root=/host
+            - --proc-root=/host/proc
+            - --etc-root=/host/etc
+            - --watch=/host/tmp
+            - --watch=/host/var/tmp
+            - --watch=/host/etc
+            - --no-external
+            - --format=json
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              add: ["DAC_READ_SEARCH"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: host-root
+              mountPath: /host
+              readOnly: true
+            - name: cau-state
+              mountPath: /var/lib/cau
+            - name: cau-logs
+              mountPath: /var/log/cau
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: host-root
+          hostPath:
+            path: /
+            type: Directory
+        - name: cau-state
+          emptyDir: {}
+        - name: cau-logs
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}

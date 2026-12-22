@@ -126,3 +126,24 @@ func TestAddSignatureAuthGates(t *testing.T) {
 		t.Errorf("stdio add_signature = %q, want persisted (stdio trust boundary is the parent process)", got)
 	}
 }
+
+func TestAllowedOriginSamePortAndRateMapBound(t *testing.T) {
+	if !allowedOrigin("", "127.0.0.1:8923", false) {
+		t.Error("empty Origin should be allowed")
+	}
+	if !allowedOrigin("http://127.0.0.1:8923", "127.0.0.1:8923", false) {
+		t.Error("same-port loopback Origin should be allowed")
+	}
+	if allowedOrigin("https://localhost", "localhost", false) {
+		t.Error("https Origin (443) must be refused on plain HTTP listener (80)")
+	}
+	if !allowedOrigin("https://localhost", "localhost", true) {
+		t.Error("https Origin (443) should be allowed on TLS listener (443)")
+	}
+	if allowedOrigin("http://localhost:3000", "127.0.0.1:8923", false) {
+		t.Error("different-port localhost Origin should be refused")
+	}
+	if allowedOrigin("https://evil.example:8923", "127.0.0.1:8923", false) {
+		t.Error("non-loopback Origin should be refused")
+	}
+}

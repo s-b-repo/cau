@@ -156,7 +156,7 @@ func bundleUpdate(args []string, stdout, stderr io.Writer) int {
 		updater.SignatureName: sig,
 	}
 	for name, data := range files {
-		if err := os.WriteFile(filepath.Join(*out, name), data, 0o644); err != nil {
+		if err := safefs.WriteFileAtomic(filepath.Join(*out, name), data, 0o644); err != nil {
 			return fail(stderr, report.ExitRunFailed, "writing %s: %v", name, err)
 		}
 	}
@@ -215,10 +215,10 @@ func bundleChecksums(args []string, stdout, stderr io.Writer) int {
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return fail(stderr, report.ExitRunFailed, "%v", err)
 	}
-	if err := os.WriteFile(filepath.Join(*out, release.SumsName), sumsData, 0o644); err != nil {
+	if err := safefs.WriteFileAtomic(filepath.Join(*out, release.SumsName), sumsData, 0o644); err != nil {
 		return fail(stderr, report.ExitRunFailed, "%v", err)
 	}
-	if err := os.WriteFile(filepath.Join(*out, release.SigName), sig, 0o644); err != nil {
+	if err := safefs.WriteFileAtomic(filepath.Join(*out, release.SigName), sig, 0o644); err != nil {
 		return fail(stderr, report.ExitRunFailed, "%v", err)
 	}
 	fmt.Fprintf(stdout, "[+] wrote %s and %s over %d file(s) to %s\n", release.SumsName, release.SigName, fs.NArg(), *out)

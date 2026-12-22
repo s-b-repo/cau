@@ -2,12 +2,12 @@
 set -eu
 [ "${3:-/}" = / ] || exit 0
 
-for path in '/Library/Application Support/CAU' /var/log/cau; do
+for path in '/Library/Application Support/CAU' /private/var/log/cau /Library/LaunchDaemons; do
     if [ -L "$path" ] || { [ -e "$path" ] && [ ! -d "$path" ]; }; then
         echo "CAU requires a real directory at $path" >&2
         exit 1
     fi
-    if [ -d "$path" ]; then
+    if [ -d "$path" ] && [ "$path" != /Library/LaunchDaemons ]; then
         mode=$(/usr/bin/stat -f %Lp "$path")
         if [ "$(/usr/bin/stat -f %u "$path")" != 0 ] || [ "$((0$mode & 022))" != 0 ]; then
             echo "CAU requires a root-owned directory without group or world write access at $path" >&2

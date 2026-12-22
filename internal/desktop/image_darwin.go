@@ -61,9 +61,11 @@ func processCreation(pid int) uint64 {
 	return uint64(C.cau_process_creation(C.int(pid)))
 }
 
-// TerminateMacProcess requires macOS to grant a task control right to the
-// caller. Holding the right makes termination independent of subsequent PID
-// reuse. The right is released without reading or writing the task's memory.
+// TerminateMacProcess terminates a verified macOS process. It prefers holding
+// a Mach task control right (task_terminate, immune to PID reuse) and falls
+// back to SIGKILL after re-verifying the process creation time and executable
+// path when macOS does not grant task_for_pid (the normal case under SIP and
+// Hardened Runtime without com.apple.security.cs.debugger).
 func TerminateMacProcess(pid int, created uint64, executable string) error {
 	if pid <= 4 || pid > 1<<31-1 || created == 0 || !filepath.IsAbs(executable) {
 		return errors.New("process identity or image was unavailable during collection")
@@ -72,19 +74,25 @@ func TerminateMacProcess(pid int, created uint64, executable string) error {
 		return errors.New("process creation time or image changed since collection")
 	}
 	var task C.mach_port_t
-	if status := C.cau_open_process_task(C.int(pid), &task); status != 0 {
-		return fmt.Errorf("macOS did not grant process termination access: Mach status %d", int(status))
-	}
-	defer C.cau_close_process_task(task)
-	var heldPID C.int
-	if status := C.pid_for_task(task, &heldPID); status != 0 || int(heldPID) != pid {
-		return errors.New("the task handle and requested process do not match")
+	if status := C.cau_open_process_task(C.int(pid), &task); status == 0 {
+		defer C.cau_close_process_task(task)
+		var heldPID C.int
+		if status := C.pid_for_task(task, &heldPID); status != 0 || int(heldPID) != pid {
+			return errors.New("the task handle and requested process do not match")
+		}
+		if processImage(pid) != executable || processCreation(pid) != created {
+			return errors.New("process creation time or image changed since collection")
+		}
+		if status := C.task_terminate(task); status != 0 {
+			return fmt.Errorf("macOS could not terminate the task: Mach status %d", int(status))
+		}
+		return nil
 	}
 	if processImage(pid) != executable || processCreation(pid) != created {
 		return errors.New("process creation time or image changed since collection")
 	}
-	if status := C.task_terminate(task); status != 0 {
-		return fmt.Errorf("macOS could not terminate the task: Mach status %d", int(status))
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		return fmt.Errorf("macOS could not SIGKILL pid %d: %w", pid, err)
 	}
 	return nil
 }

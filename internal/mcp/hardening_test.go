@@ -7,9 +7,12 @@ import (
 	"testing"
 )
 
-func postWithOrigin(srv *Server, origin string) *httptest.ResponseRecorder {
+func postWithOrigin(srv *Server, host, origin string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/mcp",
 		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	if host != "" {
+		req.Host = host
+	}
 	if origin != "" {
 		req.Header.Set("Origin", origin)
 	}
@@ -28,11 +31,12 @@ func TestHTTPRejectsBrowserOrigins(t *testing.T) {
 		"http://evil.example:8923",
 		"http://127.0.0.1.evil.example",
 		"http://localhost.evil.example",
+		"http://localhost:3000",
 		"null",
 		"file://",
 		"not a url",
 	} {
-		if rec := postWithOrigin(srv, origin); rec.Code != http.StatusForbidden {
+		if rec := postWithOrigin(srv, "127.0.0.1:8923", origin); rec.Code != http.StatusForbidden {
 			t.Errorf("Origin %q: status %d, want 403", origin, rec.Code)
 		}
 	}
@@ -40,15 +44,15 @@ func TestHTTPRejectsBrowserOrigins(t *testing.T) {
 
 func TestHTTPAcceptsLocalAndNonBrowserClients(t *testing.T) {
 	srv := testServer(t)
-	for _, origin := range []string{
-		"", // curl, SDKs and agents send no Origin at all
-		"http://localhost:8923",
-		"http://127.0.0.1:8923",
-		"http://[::1]:8923",
-		"https://localhost",
+	for _, tc := range []struct{ host, origin string }{
+		{"127.0.0.1:8923", ""}, // curl, SDKs and agents send no Origin at all
+		{"localhost:8923", "http://localhost:8923"},
+		{"127.0.0.1:8923", "http://127.0.0.1:8923"},
+		{"[::1]:8923", "http://[::1]:8923"},
+		{"localhost", "http://localhost"},
 	} {
-		if rec := postWithOrigin(srv, origin); rec.Code != http.StatusOK {
-			t.Errorf("Origin %q: status %d, want 200", origin, rec.Code)
+		if rec := postWithOrigin(srv, tc.host, tc.origin); rec.Code != http.StatusOK {
+			t.Errorf("Host %q Origin %q: status %d, want 200", tc.host, tc.origin, rec.Code)
 		}
 	}
 }

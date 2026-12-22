@@ -38,6 +38,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -56,10 +57,10 @@ const (
 	// mis-parsed. Bumped only on an incompatible layout change.
 	indexVersion = 1
 
-	// maxEntrySize caps a single quarantined file at 2 GiB. The vault holds
-	// samples, not disk images; an unbounded read here would be a memory
-	// liability with the same shape the scanner's own caps guard against.
-	maxEntrySize = 2 << 30
+	// maxEntrySize caps a single quarantined file at 256 MiB. The vault holds
+	// samples, not disk images; together with in-place XOR masking this bounds
+	// peak memory to ~256 MiB instead of multi-gigabyte allocations.
+	maxEntrySize = 256 << 20
 )
 
 // Errors a caller can branch on.
@@ -134,6 +135,9 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Join(dir, blobSubdir), 0o700); err != nil {
 		return nil, fmt.Errorf("quarantine: create store: %w", err)
 	}
+	if err := restrictVaultDirACL(dir); err != nil {
+		return nil, fmt.Errorf("quarantine: restrict store ACL: %w", err)
+	}
 	s := &Store{dir: dir}
 	err := s.withLock(func() error {
 		// Touch the index so a fresh vault is well-formed on disk and subsequent
@@ -196,6 +200,9 @@ func (s *Store) quarantine(path, threatName string, keepOriginal bool, expectedS
 	if err != nil {
 		return Entry{}, fmt.Errorf("quarantine: resolve path: %w", err)
 	}
+	if err := validateWindowsTargetPath(abs, runtime.GOOS); err != nil {
+		return Entry{}, fmt.Errorf("quarantine: unsafe path %s: %w", abs, err)
+	}
 	// A scan follows symlinks, so the file it flags is often named by a link
 	// and the link is what a no-follow read refuses. The link is resolved here
 	// so the vault takes the bytes the detection was about, and the entry names
@@ -241,10 +248,11 @@ func (s *Store) quarantine(path, threatName string, keepOriginal bool, expectedS
 		return Entry{}, err
 	}
 
-	masked := xorMask(data, key)
-	stored := sha256.Sum256(masked)
+	size := int64(len(data))
+	xorMaskInPlace(data, key)
+	stored := sha256.Sum256(data)
 
-	if err := writeFileAtomic(s.blobPath(id), masked, 0o600, false); err != nil {
+	if err := writeFileAtomic(s.blobPath(id), data, 0o600, false); err != nil {
 		return Entry{}, fmt.Errorf("quarantine: write blob: %w", err)
 	}
 
@@ -252,7 +260,7 @@ func (s *Store) quarantine(path, threatName string, keepOriginal bool, expectedS
 		ID:            id,
 		OriginalPath:  abs,
 		ThreatName:    threatName,
-		Size:          int64(len(data)),
+		Size:          size,
 		Mode:          info.Mode().Perm(),
 		SHA256:        digest,
 		StoredSHA256:  hex.EncodeToString(stored[:]),
@@ -267,7 +275,7 @@ func (s *Store) quarantine(path, threatName string, keepOriginal bool, expectedS
 	}
 
 	if !keepOriginal {
-		if err := removeOriginal(source, info, int64(len(data)), orig); err != nil {
+		if err := removeOriginal(source, info, size, orig); err != nil {
 			// The vault copy is committed; report the removal failure so the
 			// operator knows the live copy is still there, but do not unwind
 			// the vault entry (that would lose the only integrity-checked copy).
@@ -335,15 +343,175 @@ var protectedSystemPrefixes = []string{
 }
 
 func isProtectedQuarantinePath(path string) bool {
-	if path == osConfigPath || strings.HasPrefix(path, osConfigPath+string(os.PathSeparator)) {
-		return true
-	}
-	for _, pre := range protectedSystemPrefixes {
-		if path == pre || strings.HasPrefix(path, pre+"/") {
+	return isProtectedQuarantinePathForOS(path, runtime.GOOS)
+}
+
+func isProtectedQuarantinePathForOS(path, goos string) bool {
+	switch goos {
+	case "windows":
+		norm := strings.ToLower(strings.ReplaceAll(path, `\`, "/"))
+		if strings.HasPrefix(norm, "//./") || strings.HasPrefix(norm, "//?/globalroot") || strings.HasPrefix(norm, "//?/volume{") {
 			return true
 		}
+		norm = strings.TrimPrefix(norm, "//?/")
+		if strings.HasPrefix(norm, "globalroot/") || norm == "globalroot" || strings.HasPrefix(norm, "volume{") {
+			return true
+		}
+		if len(norm) >= 3 && norm[1] == ':' && norm[2] == '/' {
+			rel := strings.TrimRight(norm[3:], "/")
+			for _, pre := range []string{
+				"windows",
+				"program files",
+				"program files (x86)",
+				"programdata/cau",
+				"programdata/microsoft/windows/start menu/programs/startup",
+				"system volume information",
+			} {
+				if rel == pre || strings.HasPrefix(rel, pre+"/") {
+					return true
+				}
+			}
+		}
+		return false
+	case "darwin":
+		norm := strings.ToLower(strings.ReplaceAll(path, `\`, "/"))
+		if norm == "/system/volumes/data" {
+			return true
+		}
+		if rest, ok := strings.CutPrefix(norm, "/system/volumes/data/"); ok {
+			norm = "/" + rest
+		}
+		for _, part := range strings.Split(norm, "/") {
+			if part == "launchagents" || part == "launchdaemons" {
+				return true
+			}
+		}
+		trimmed := norm
+		if !strings.HasSuffix(trimmed, "/") {
+			trimmed += "/"
+		}
+		for _, pre := range []string{
+			"/system/", "/library/apple/", "/library/launchdaemons/",
+			"/library/launchagents/", "/library/application support/cau/",
+			"/library/extensions/", "/library/systemextensions/",
+			"/library/startupitems/", "/library/security/",
+			"/library/coreservices/", "/private/etc/", "/etc/",
+			"/usr/", "/bin/", "/sbin/", "/lib/",
+		} {
+			if strings.HasPrefix(trimmed, pre) {
+				return true
+			}
+		}
+		return false
+	default:
+		if path == osConfigPath || strings.HasPrefix(path, osConfigPath+string(os.PathSeparator)) {
+			return true
+		}
+		for _, pre := range protectedSystemPrefixes {
+			if path == pre || strings.HasPrefix(path, pre+"/") {
+				return true
+			}
+		}
+		return false
 	}
-	return false
+}
+
+var windowsReservedNames = map[string]bool{
+	"con": true, "prn": true, "aux": true, "nul": true,
+	"com1": true, "com2": true, "com3": true, "com4": true, "com5": true,
+	"com6": true, "com7": true, "com8": true, "com9": true,
+	"lpt1": true, "lpt2": true, "lpt3": true, "lpt4": true, "lpt5": true,
+	"lpt6": true, "lpt7": true, "lpt8": true, "lpt9": true,
+}
+
+func validateWindowsTargetPath(path, goos string) error {
+	if goos != "windows" {
+		return nil
+	}
+	check := strings.ReplaceAll(path, `\`, "/")
+	lower := strings.ToLower(check)
+	if strings.HasPrefix(lower, "//./") || strings.HasPrefix(lower, "//?/globalroot") || strings.HasPrefix(lower, "//?/volume{") {
+		return errors.New("Windows device namespace, GLOBALROOT, and raw volume paths are not permitted")
+	}
+	check = strings.TrimPrefix(check, "//?/")
+	lower = strings.ToLower(check)
+	if strings.HasPrefix(lower, "globalroot/") || lower == "globalroot" || strings.HasPrefix(lower, "volume{") {
+		return errors.New("Windows GLOBALROOT and raw volume paths are not permitted")
+	}
+	if rest, ok := strings.CutPrefix(lower, "unc/"); ok {
+		check = check[len(check)-len(rest):]
+	} else if len(check) >= 2 && check[1] == ':' {
+		check = check[2:]
+	}
+	if strings.Contains(check, ":") {
+		return errors.New("alternate data stream syntax is not permitted")
+	}
+	for _, part := range strings.Split(check, "/") {
+		if part == "" || part == "." || part == ".." {
+			continue
+		}
+		trimmed := strings.TrimRight(part, ". ")
+		if trimmed == "" {
+			continue
+		}
+		base, _, _ := strings.Cut(trimmed, ".")
+		base = strings.TrimRight(base, " ")
+		if windowsReservedNames[strings.ToLower(base)] {
+			return fmt.Errorf("reserved Windows device name %q is not permitted", part)
+		}
+	}
+	return nil
+}
+
+func isOSSystemSymlink(dir string) bool {
+	if runtime.GOOS == "windows" {
+		return false
+	}
+	switch filepath.Clean(dir) {
+	case "/var", "/tmp", "/etc", "/var/run", "/bin", "/sbin", "/lib", "/lib64":
+		return true
+	default:
+		return false
+	}
+}
+
+func checkRestoreDestination(dest string) error {
+	if err := validateWindowsTargetPath(dest, runtime.GOOS); err != nil {
+		return fmt.Errorf("quarantine: unsafe restore destination %s: %w", dest, err)
+	}
+	abs, err := filepath.Abs(dest)
+	if err != nil {
+		return fmt.Errorf("quarantine: resolve restore destination: %w", err)
+	}
+	if fi, lerr := os.Lstat(abs); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("quarantine: restore destination %s is a symbolic link", dest)
+	}
+	if rp, rerr := isWindowsReparsePoint(abs); rerr == nil && rp {
+		return fmt.Errorf("quarantine: restore destination %s is a reparse point", dest)
+	}
+	// Walk existing ancestors upward: refuse restoring through non-OS symlinked
+	// or reparse-point parent directories (prevents redirecting restore into
+	// /etc, C:\Windows, ~/.ssh, etc. while allowing OS /var or /tmp links).
+	dir := filepath.Dir(abs)
+	for {
+		if !isOSSystemSymlink(dir) {
+			if fi, lerr := os.Lstat(dir); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("quarantine: restore destination %s traverses symlinked parent directory %s", dest, dir)
+			}
+			if rp, rerr := isWindowsReparsePoint(dir); rerr == nil && rp {
+				return fmt.Errorf("quarantine: restore destination %s traverses reparse-point parent directory %s", dest, dir)
+			}
+		}
+		if resolved, rerr := filepath.EvalSymlinks(dir); rerr == nil && isProtectedQuarantinePathForOS(resolved, runtime.GOOS) {
+			return fmt.Errorf("quarantine: restore destination %s resolves into protected system path %s", dest, resolved)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return nil
 }
 
 func resolveQuarantinePath(abs string) (string, error) {
@@ -372,16 +540,29 @@ func (s *Store) Restore(id, dest string, overwrite bool) (string, error) {
 	if dest == "" {
 		dest = e.OriginalPath
 	}
+	if err := checkRestoreDestination(dest); err != nil {
+		return "", err
+	}
 	data, err := s.loadVerified(e)
 	if err != nil {
 		return "", err
 	}
-	if dir := filepath.Dir(dest); dir != "" {
+	abs, err := filepath.Abs(dest)
+	if err != nil {
+		return "", fmt.Errorf("quarantine: resolve restore destination: %w", err)
+	}
+	if handled, err := platformRestoreFile(abs, data, e.Mode, overwrite); handled {
+		if err != nil {
+			return "", fmt.Errorf("quarantine: write restored file: %w", err)
+		}
+		return dest, nil
+	}
+	if dir := filepath.Dir(abs); dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return "", fmt.Errorf("quarantine: create dest dir: %w", err)
 		}
 	}
-	if err := writeFileAtomic(dest, data, e.Mode, overwrite); err != nil {
+	if err := writeFileAtomic(abs, data, e.Mode, overwrite); err != nil {
 		return "", fmt.Errorf("quarantine: write restored file: %w", err)
 	}
 	return dest, nil
@@ -491,11 +672,11 @@ func (s *Store) loadVerified(e Entry) ([]byte, error) {
 	if err != nil || len(key) == 0 {
 		return nil, fmt.Errorf("%w: mask key for %s is unusable", ErrIntegrity, e.ID)
 	}
-	data := xorMask(masked, key)
-	if got := sha256.Sum256(data); hex.EncodeToString(got[:]) != e.SHA256 {
+	xorMaskInPlace(masked, key)
+	if got := sha256.Sum256(masked); hex.EncodeToString(got[:]) != e.SHA256 {
 		return nil, fmt.Errorf("%w: unmasked bytes for %s do not reproduce the original digest", ErrIntegrity, e.ID)
 	}
-	return data, nil
+	return masked, nil
 }
 
 func (s *Store) find(id string) (Entry, error) {
@@ -527,7 +708,7 @@ func (s *Store) appendEntry(e Entry) error {
 const maxIndexBytes = 256 << 20
 
 func (s *Store) readIndex() (*index, error) {
-	data, err := safefs.ReadFile(s.indexPath(), maxIndexBytes)
+	data, _, err := safefs.ReadFileNoFollow(s.indexPath(), maxIndexBytes)
 	if err != nil {
 		return nil, fmt.Errorf("quarantine: read index: %w", err)
 	}
@@ -562,6 +743,9 @@ func (s *Store) writeIndex(idx *index) error {
 // writeFileAtomic publishes a complete file from a temp file on the same
 // filesystem. Linking the temp name installs it only when path is still free.
 func writeFileAtomic(path string, data []byte, mode os.FileMode, overwrite bool) error {
+	if handled, err := platformWriteFileAtomic(path, data, mode, overwrite); handled {
+		return err
+	}
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {
@@ -605,13 +789,20 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode, overwrite bool)
 	return nil
 }
 
+// xorMaskInPlace masks data in place with key repeated to length, avoiding a
+// second full-file allocation during quarantine and restore.
+func xorMaskInPlace(data, key []byte) {
+	for i := range data {
+		data[i] ^= key[i%len(key)]
+	}
+}
+
 // xorMask returns data XOR-masked with key repeated to length. It is its own
 // inverse, which is why one function serves both store and restore.
 func xorMask(data, key []byte) []byte {
 	out := make([]byte, len(data))
-	for i := range data {
-		out[i] = data[i] ^ key[i%len(key)]
-	}
+	copy(out, data)
+	xorMaskInPlace(out, key)
 	return out
 }
 

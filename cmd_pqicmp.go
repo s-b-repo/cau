@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -502,6 +503,7 @@ func cmdPQICMPAgent(args []string, stdout, stderr io.Writer) int {
 	group := fs.String("group", "default", "agent fleet group label")
 	enrollTokenEnv := fs.String("enroll-token-env", "CAU_ENROLL_TOKEN", "env var holding Zero-Trust enrollment token")
 	pollInterval := fs.Duration("poll-interval", 10*time.Second, "command polling interval")
+	boardPubPath := fs.String("board-pubkey", "", "pinned Management Board Ed25519 signing public key file (base64 or hex) to verify poll responses")
 	insecureTLS := fs.Bool("insecure", false, "skip TLS certificate verification (self-signed LAN testing only)")
 	cfIDEnv := fs.String("cf-access-id-env", "CF_ACCESS_CLIENT_ID", "env var holding Cloudflare Access Service Token ID")
 	cfSecEnv := fs.String("cf-access-secret-env", "CF_ACCESS_CLIENT_SECRET", "env var holding Cloudflare Access Service Token Secret")
@@ -515,6 +517,27 @@ func cmdPQICMPAgent(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "[ERROR] --url is required")
 		return report.ExitUsage
 	}
+	var boardSignPub ed25519.PublicKey
+	if strings.TrimSpace(*boardPubPath) != "" {
+		raw, rerr := safefs.ReadFile(strings.TrimSpace(*boardPubPath), 4096)
+		if rerr != nil {
+			fmt.Fprintf(stderr, "[ERROR] read --board-pubkey: %v\n", rerr)
+			return report.ExitRunFailed
+		}
+		txt := strings.TrimSpace(string(raw))
+		var keyBytes []byte
+		if decoded, derr := base64.StdEncoding.DecodeString(txt); derr == nil && len(decoded) == ed25519.PublicKeySize {
+			keyBytes = decoded
+		} else if decoded, herr := hex.DecodeString(txt); herr == nil && len(decoded) == ed25519.PublicKeySize {
+			keyBytes = decoded
+		} else {
+			fmt.Fprintln(stderr, "[ERROR] --board-pubkey must contain a 32-byte Ed25519 public key (base64 or hex)")
+			return report.ExitRunFailed
+		}
+		boardSignPub = ed25519.PublicKey(keyBytes)
+	} else if strings.HasPrefix(strings.ToLower(strings.TrimSpace(*baseURL)), "http://") || *insecureTLS {
+		fmt.Fprintln(stderr, "[WARN] --board-pubkey not set on unverified transport; poll response server_sig_b64 will not be pinned")
+	}
 	daemon, err := pqicmp.NewAgentDaemon(pqicmp.AgentConfig{
 		DashboardURL: strings.TrimSpace(*baseURL),
 		StateDir:     strings.TrimSpace(*stateDir),
@@ -526,6 +549,7 @@ func cmdPQICMPAgent(args []string, stdout, stderr io.Writer) int {
 		CFAccessSec:  os.Getenv(*cfSecEnv),
 		InsecureTLS:  *insecureTLS,
 		PollInterval: *pollInterval,
+		BoardSignPub: boardSignPub,
 		Logf: func(format string, a ...any) {
 			fmt.Fprintf(stdout, "[pq-agent] "+format+"\n", a...)
 		},

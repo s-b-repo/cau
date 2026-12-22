@@ -35,6 +35,7 @@ cau add-fuzzy [flags]                append a TLSH / ssdeep / imphash signature
 cau rules     lint|list [flags]      lint the YARA rules, or list them with their meta
 cau coverage  [flags]                ATT&CK coverage matrix of the shipped content
 cau honesty   [flags]                what is covered, what was measured, and whether the content is intact
+cau diag      [flags]                write a redacted read-only diagnostics/support bundle (JSON or tar.gz)
 cau eval      <subcommand> [flags]   corpus evaluation harness
 cau heldout   <subcommand> [flags]   encrypted held-out recall-corpus hash database
 cau completion <shell>               print a shell completion script (bash, zsh or fish)
@@ -340,7 +341,7 @@ sudo cau defend --respond stop --quarantine --block-exe \
 | persistence | `cau persist` | as for process |
 | network | socket snapshots with available process attribution, plus Linux resolver and neighbour evidence. On Linux, continuous packet capture adds scan and flood advisories. Beaconing and gateway-MAC churn compare successive samples | as for process |
 | external | telemetry from elsewhere (`--ingest`): another cau host's incidents, an OCSF event from a firewall or an IDS, or a plain JSON line. It joins on the **peer address**, the one identifier two machines agree on, so one C2 address seen from two places is one incident. Remote evidence corroborates and never directs | as for process |
-| kernel | the `cau-kernel enforce netshell` event log, including refused attempts whose process is gone; `--kernel-events` or auto-discovered from `/var/log/cau-kernel/events.jsonl` | with process |
+| kernel | the `cau-kernel enforce netshell` event log, including refused attempts whose process is gone; `--kernel-events` or auto-discovered from `/run/cau/kernel-events.jsonl` (fallback `/var/log/cau-kernel/events.jsonl`, `/var/lib/cau-kernel/events.jsonl`) | with process |
 | canary | decoys from `cau canary plant`; a rewritten or deleted decoy is live evidence; `--canary-manifest` or auto-discovered from `/var/lib/cau/canary.json` | as for process |
 | package | installed maintainer scripts (`cau installed`) | hourly |
 | selftest | the engine's own detection content, verified against the baseline recorded by `cau selftest --record` (ATT&CK T1562.001). A drift is live evidence of tampering and confirms on its own. Auto-discovered from `integrity.json` next to the signature DB | `--selftest-interval` (default 15m) |
@@ -1322,6 +1323,8 @@ cau pq-icmp tunnel config --hostname dash.example.com --service http://127.0.0.1
   - `--url <url>` (default `http://127.0.0.1:8443`), `--limit <n>` (default `50`), `--user <name>`, `--totp1 <8-digits>`, `--totp2 <8-digits>`, `--token-env <var>`, `--cf-access-id-env <var>`, `--cf-access-secret-env <var>`.
 - **`cau pq-icmp command`** — authorizes and dispatches (or approves) a serious response command using fresh Double 8-Digit TOTP:
   - `--url <url>`, `--user <name>`, `--totp1 <8-digits>`, `--totp2 <8-digits>`, `--action <mass_quarantine|mass_allow|quarantine|allow|isolate|kill>`, `--targets <list>`, `--artifact <path|hash|rule>`, `--reason <ticket>`, `--approve <command-id>`, `--cf-access-id-env <var>`, `--cf-access-secret-env <var>`.
+- **`cau pq-icmp agent`** — runs the pull-only remote agent daemon against a Management Dashboard:
+  - `--url <url>` (required), `--state <dir>` (default `/var/lib/cau/pq-agent`, mode `0700`), `--agent-id <id>`, `--group <label>` (default `default`), `--enroll-token-env <var>` (default `CAU_ENROLL_TOKEN`), `--poll-interval <dur>` (default `10s`), `--board-pubkey <file>` (pinned 32-byte Ed25519 signing public key, base64 or hex, to verify poll response `server_sig_b64`; warns loudly if unset on `http://` or `--insecure`), `--insecure`, `--cf-access-id-env <var>`, `--cf-access-secret-env <var>`.
 - **`cau pq-icmp tunnel config`** — prints a `cloudflared` ingress YAML (and optional systemd unit) for exposing the dashboard behind Cloudflare Tunnel:
   - `--hostname <fqdn>`, `--tunnel-id <uuid>`, `--service <url>` (default `http://127.0.0.1:8443`), `--credentials-file <path>`, `--systemd`.
 
@@ -2300,6 +2303,30 @@ modules that were actually linked, each with its go.sum hash. The document has
 no timestamp and no serial number, so the same binary always yields the same
 bytes. Libraries linked through cgo (libyara, the C library) are not Go modules;
 the document says so in a property rather than omitting them silently.
+
+## cau diag
+
+Writes a redacted, read-only diagnostics/support bundle summarizing version,
+OS/arch, posture, kernel guard status, rule counts, config validity (without
+secret values), environment-variable presence (never values), and a redacted
+tail of the defend log. Private keys, tokens, passwords, URL userinfo, and raw
+config contents are never included.
+
+```sh
+cau diag --format json
+cau diag --format tar.gz --output /tmp/cau-diag.tar.gz --tail 100
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--format <fmt>` | `json` | `json` or `tar.gz` |
+| `--output <path>` | stdout | output file (required for `tar.gz`) |
+| `--config <path>` | OS default | agent config path |
+| `--log <path>` | `/var/log/cau/defend.jsonl` (Linux) | defend JSONL log to tail and redact |
+| `--tail <n>` | `50` | maximum log lines to include (max `500`; `0` disables) |
+| `--db <path>` | auto | override signature database path |
+| `--rules <path>` | auto | override YARA rules path |
+| `--fuzzy-db <path>` | auto | override fuzzy signature database path |
 
 ## CI recipes
 

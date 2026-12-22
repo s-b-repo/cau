@@ -44,6 +44,7 @@ type AgentConfig struct {
 	PollInterval time.Duration
 	Client       *http.Client
 	Executor     func(ctx context.Context, cmd SeriousCommand) (status string, detail string)
+	BoardSignPub ed25519.PublicKey
 	// Ops is the host-effecting surface serious commands reach (quarantine,
 	// isolate, kill). Nil means the real operator below, rooted in StateDir;
 	// tests inject a fake. A command whose payload carries no usable target
@@ -104,7 +105,7 @@ func NewAgentDaemon(cfg AgentConfig) (*AgentDaemon, error) {
 				return nil, err
 			}
 			cfg.AgentID = sanitizeAgentID(cfg.Hostname) + "-" + suf
-			if err := os.WriteFile(idFile, []byte(cfg.AgentID+"\n"), 0o600); err != nil {
+			if err := safefs.WriteFileAtomic(idFile, []byte(cfg.AgentID+"\n"), 0o600); err != nil {
 				return nil, err
 			}
 		}
@@ -141,7 +142,7 @@ func NewAgentDaemon(cfg AgentConfig) (*AgentDaemon, error) {
 			return nil, fmt.Errorf("pqicmp agent: generate ed25519 key: %w", err)
 		}
 		signPriv = priv
-		if err := os.WriteFile(edPath, []byte(hex.EncodeToString(priv.Seed())+"\n"), 0o600); err != nil {
+		if err := safefs.WriteFileAtomic(edPath, []byte(hex.EncodeToString(priv.Seed())+"\n"), 0o600); err != nil {
 			return nil, err
 		}
 	}
@@ -216,12 +217,13 @@ func (a *AgentDaemon) Register(ctx context.Context) error {
 // PollOnce pulls any pending quantum-encrypted serious commands, executes them
 // via cfg.Executor, and sends signed execution receipts back to the board.
 func (a *AgentDaemon) PollOnce(ctx context.Context) (int, error) {
-	cmds, err := PollEncryptedCommands(
+	cmds, err := PollEncryptedCommandsVerified(
 		ctx,
 		strings.TrimRight(a.cfg.DashboardURL, "/"),
 		a.cfg.AgentID,
 		a.signPriv,
 		a.pqPriv,
+		a.cfg.BoardSignPub,
 		a.cfg.CFAccessID,
 		a.cfg.CFAccessSec,
 		a.client,
@@ -549,6 +551,9 @@ func (r *realAgentOps) Isolate(_ context.Context, cmd SeriousCommand) (string, e
 					allow = append(allow, p)
 				}
 			}
+		}
+		if len(allow) == 0 {
+			return "", errors.New("refusing host isolation with an empty allowlist (use host:<ip|cidr,...> to prevent lockout)")
 		}
 		what, err := blocker.Isolate(allow, "pqicmp isolate "+cmd.CommandID+": "+cmd.Reason)
 		if err != nil {

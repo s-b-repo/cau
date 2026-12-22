@@ -151,10 +151,12 @@ func (s *Sink) Offer(ev map[string]any) {
 		s.dropped.Add(1)
 		return
 	}
-	for len(s.buf) >= s.opt.Queue {
-		s.buf[0] = nil
-		s.buf = s.buf[1:]
-		s.dropped.Add(1)
+	if len(s.buf) >= s.opt.Queue {
+		evicted := len(s.buf) - s.opt.Queue + 1
+		copy(s.buf, s.buf[evicted:])
+		clear(s.buf[len(s.buf)-evicted:])
+		s.buf = s.buf[:len(s.buf)-evicted]
+		s.dropped.Add(int64(evicted))
 	}
 	s.buf = append(s.buf, ev)
 	s.mu.Unlock()
@@ -178,8 +180,15 @@ func (s *Sink) take() []map[string]any {
 	}
 	batch := make([]map[string]any, n)
 	copy(batch, s.buf[:n])
-	clear(s.buf[:n])
-	s.buf = s.buf[n:]
+	rest := len(s.buf) - n
+	if rest == 0 {
+		clear(s.buf[:n])
+		s.buf = s.buf[:0]
+	} else {
+		copy(s.buf, s.buf[n:])
+		clear(s.buf[rest:])
+		s.buf = s.buf[:rest]
+	}
 	return batch
 }
 

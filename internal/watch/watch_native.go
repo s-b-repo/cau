@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -83,8 +84,9 @@ func (w *nativeWatch) attachmentError(err error) {
 // Dirs counts directly subscribed directories. Each subscription is recursive.
 func (w *nativeWatch) Dirs() int { return len(w.roots) }
 
-// SetReportSymlinks is a no-op on native recursive watchers (FSEvents / Win32
-// directory notifications already emit symlink creation paths).
+// SetReportSymlinks is a no-op on native recursive watchers: Win32 emits
+// reparse-point creation events, while macOS FSEvents currently drops symlink
+// events in watch_darwin.go (covered by periodic sweep/lstat).
 func (w *nativeWatch) SetReportSymlinks(bool) {}
 
 func (w *nativeWatch) Truncated() bool { return w.truncated.Load() }
@@ -166,7 +168,7 @@ func (w *nativeWatch) reportPath(root, path string, newTree bool, kind Kind) {
 }
 
 func samePath(a, b string) bool {
-	if filepath.Separator == '\\' {
+	if filepath.Separator == '\\' || runtime.GOOS == "darwin" {
 		return strings.EqualFold(a, b)
 	}
 	return a == b

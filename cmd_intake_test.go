@@ -116,7 +116,7 @@ func TestCLIIntakeTAXII(t *testing.T) {
 	state := filepath.Join(work, "taxii.state")
 	prov := filepath.Join(work, "intake.jsonl")
 	col := srv.URL + "/api/collections/c1/"
-	args := []string{"intake", "--taxii", col, "--allow-http", "--auth-env", "CAU_TEST_TAXII_AUTH",
+	args := []string{"intake", "--taxii", col, "--allow-http", "--allow-private-url", "--auth-env", "CAU_TEST_TAXII_AUTH",
 		"--taxii-state", state, "--provenance", prov, "--db", db}
 
 	// Cleartext is refused without the opt-in, before any request.
@@ -214,7 +214,7 @@ func TestCLIIntakePersistsTAXIIContinuation(t *testing.T) {
 	}
 	state := filepath.Join(work, "state")
 	col := srv.URL + "/collections/c1/"
-	args := []string{"intake", "--taxii", col, "--allow-http", "--taxii-state", state, "--db", db}
+	args := []string{"intake", "--taxii", col, "--allow-http", "--allow-private-url", "--taxii-state", state, "--db", db}
 	for pass := range 2 {
 		if code, _, stderr := runCLI(t, args...); code != report.ExitOK {
 			t.Fatalf("pass %d failed with exit %d: %s", pass+1, code, stderr)

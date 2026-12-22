@@ -175,6 +175,10 @@ func openWFP() (filterSession, error) {
 }
 
 func (s *windowsFilterSession) add(ip netip.Addr) ([2]uint64, error) {
+	ip = ip.Unmap()
+	if !ip.IsValid() {
+		return [2]uint64{}, fmt.Errorf("invalid IP address for Windows peer filter")
+	}
 	address := ip.AsSlice()
 	var ids [2]C.UINT64
 	var ipv6 C.BOOL

@@ -163,6 +163,8 @@ type packetAnalytics struct {
 	nxdomain               map[string]time.Time
 	nxAlerted              time.Time
 	dohAlerted             map[string]time.Time
+	ja3Alerted             map[string]time.Time
+	tlsBeacons             map[tlsBeaconKey]*tlsBeaconTracker
 	icmpTunnels            map[netip.Addr]*icmpTunnelState
 	wireARP                map[wireARPKey]*wireARPEntry
 	floodAlerts            map[packetService]time.Time
@@ -182,6 +184,8 @@ func newPacketAnalytics() packetAnalytics {
 		dnsTunnels:  make(map[string]*dnsTunnelState),
 		nxdomain:    make(map[string]time.Time),
 		dohAlerted:  make(map[string]time.Time),
+		ja3Alerted:  make(map[string]time.Time),
+		tlsBeacons:  make(map[tlsBeaconKey]*tlsBeaconTracker),
 		icmpTunnels: make(map[netip.Addr]*icmpTunnelState),
 		wireARP:     make(map[wireARPKey]*wireARPEntry),
 		floodAlerts: make(map[packetService]time.Time),
@@ -239,7 +243,9 @@ func (a *packetAnalytics) observe(m packetMetadata, now time.Time) {
 	if m.dataBytes > 0 {
 		a.observeVolume(remote.Addr(), m.outbound, uint64(m.dataBytes), m.interfaceIndex, now)
 	}
-	if m.tlsSNI != "" && m.outbound {
+	if m.tlsClientHello && m.outbound {
+		a.observeTLSClientHello(remote, m.tlsSNI, m.tlsJA3, m.interfaceIndex, now)
+	} else if m.tlsSNI != "" && m.outbound {
 		a.observeTLSSNI(remote, m.tlsSNI, m.interfaceIndex, now)
 	}
 
@@ -371,7 +377,7 @@ func (a *packetAnalytics) observeVolume(peer netip.Addr, outbound bool, bytes ui
 		v.rxBytes += bytes
 	}
 	v.last = now
-	if v.txBytes >= packetExfilBytesThreshold && v.txBytes > v.rxBytes*10 && now.Sub(v.alerted) >= packetScanWindow {
+	if v.txBytes >= packetExfilBytesThreshold && v.txBytes/10 > v.rxBytes && now.Sub(v.alerted) >= packetScanWindow {
 		v.alerted = now
 		a.emit(Finding{
 			Class: "netscan.packet.volumetric-exfil", Score: 6, Technique: "T1048",
@@ -640,6 +646,9 @@ func (a *packetAnalytics) addScanTarget(key packetScanKey, target netip.AddrPort
 		}
 		count++
 	}
+	if free < 0 {
+		return
+	}
 	group.targets[free] = packetTarget{endpoint: target, at: now}
 	if count+1 < packetScanTargets {
 		return
@@ -801,6 +810,22 @@ func (a *packetAnalytics) sweep(now time.Time) {
 	for sni, ts := range a.dohAlerted {
 		if now.Sub(ts) >= packetScanWindow {
 			delete(a.dohAlerted, sni)
+		}
+	}
+	for k, ts := range a.ja3Alerted {
+		if now.Sub(ts) >= packetScanWindow {
+			delete(a.ja3Alerted, k)
+		}
+	}
+	for k, tr := range a.tlsBeacons {
+		if now.Sub(tr.last) >= packetScanWindow {
+			delete(a.tlsBeacons, k)
+		}
+	}
+	nxCutoff := now.Add(-time.Minute)
+	for name, ts := range a.nxdomain {
+		if ts.Before(nxCutoff) {
+			delete(a.nxdomain, name)
 		}
 	}
 }

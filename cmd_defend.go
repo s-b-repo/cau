@@ -51,7 +51,7 @@ finding. No layer waits for another, so a slow one delays only itself.
                whatever persistence entries point at
   persistence  what will run after a reboot or login (cau persist)
   kernel       the cau-kernel exec guard's event log (--kernel-events or
-               auto-discovered from /var/log/cau-kernel/events.jsonl)
+               auto-discovered from /run/cau/kernel-events.jsonl)
   canary       planted decoys (--canary-manifest or auto-discovered from
                /var/lib/cau/canary.json): nothing legitimate touches one
   package      installed packages' maintainer scripts (cau installed), hourly
@@ -102,7 +102,7 @@ itself needs.
 
 Flags:
   --report-only         change nothing: alert and forward, never act
-  --config <file>       agent configuration (default /etc/cau/cau.conf). The
+  --config <file>       agent configuration (default `+trust.DefaultConfigPathForOS()+`). The
                         only place a setting can be signed, so it is where the
                         SIEM address belongs. Precedence: built-in default, then
                         this file, then the command line.
@@ -307,7 +307,7 @@ func parseDefendFlags(args []string, stderr io.Writer) (*defendFlags, error) {
 	fs.StringVar(&f.respond, "respond", string(procscan.ActionStop), "act on confirmed processes: stop, kill or none")
 	fs.BoolVar(&f.quarantineFlag, "quarantine", true, "move confirmed files into the vault")
 	fs.BoolVar(&f.reportOnly, "report-only", false, "change nothing: alert and forward, but never stop, quarantine or block")
-	fs.StringVar(&f.configPath, "config", "", "agent configuration file (default "+trust.DefaultConfigPath+")")
+	fs.StringVar(&f.configPath, "config", "", "agent configuration file (default "+trust.DefaultConfigPathForOS()+")")
 	fs.StringVar(&f.siem, "siem", "", "SIEM address: an IP, host, host:port or full URL (overrides the config file)")
 	fs.StringVar(&f.store, "quarantine-store", "", "vault directory")
 	fs.BoolVar(&f.blockExe, "block-exe", true, "ask the kernel to refuse confirmed files (skipped when cau-kernel is absent)")
@@ -655,7 +655,7 @@ func runDefend(args []string, stdout, stderr io.Writer, stop <-chan struct{}, re
 		status("[*] no integrity baseline: content and configuration cannot be verified (record one with 'cau selftest --record')")
 	case guard.Signed():
 		status("[*] integrity baseline %s verified against the pinned key", guard.Path())
-		keys := trust.SigningKeysNearby(filepath.Dir(guard.Path()), filepath.Dir(trust.DefaultConfigPath))
+		keys := trust.SigningKeysNearby(filepath.Dir(guard.Path()), filepath.Dir(trust.DefaultConfigPathForOS()))
 		if keys = withoutPath(keys, d.selftestPubKey.path); len(keys) > 0 {
 			status("[WARN] what looks like a signing key is on this host (%s): an attacker who can rewrite the content can sign their own baseline over it, which makes the signature worth no more than a digest. Keep it elsewhere.",
 				strings.Join(keys, " "))

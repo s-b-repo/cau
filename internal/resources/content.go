@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/s-b-repo/cau/internal/safefs"
 )
@@ -66,7 +67,7 @@ func RuleFiles(rulesPath string) ([]string, error) {
 		if d.IsDir() {
 			return nil
 		}
-		switch filepath.Ext(p) {
+		switch strings.ToLower(filepath.Ext(p)) {
 		case ".yar", ".yara":
 			out = append(out, p)
 		}

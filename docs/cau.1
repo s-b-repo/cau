@@ -183,6 +183,13 @@ capabilities and distinguish supported providers from unavailable integrations.
 Use \fB\-\-format json\fR for the versioned report or
 \fB\-\-kernel-report file\fR to read a saved Linux kernel drift observation.
 .TP
+.B cau diag \fR[\fPflags\fR]
+Generate a read-only, redacted diagnostics bundle (\fBjson\fR or \fBtar.gz\fR)
+with configuration summary, detection content counts, host posture, Linux
+kernel-guard readiness, environment variable presence markers, and an optional
+redacted log tail. Private keys, tokens, passwords, and raw environment values
+are never included.
+.TP
 .B cau feed \fR<\fBlist\fP|\fBcheck\fP|\fBupdate\fR>
 Manage the local abuse-intel feed from its offline cache.
 .TP

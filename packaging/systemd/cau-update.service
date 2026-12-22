@@ -18,7 +18,7 @@
 #   [Service]
 #   Environment=CAU_UPDATE_URL=https://github.com/s-b-repo/cau/releases/latest/download
 #   Environment=CAU_UPDATE_PUBKEY=/etc/cau/release-pubkey.hex
-#   Environment=CAU_UPDATE_NAME=cau-v<version>-linux-amd64
+#   Environment=CAU_UPDATE_NAME=cau-v0.10.0-linux-amd64
 # Then:
 #   systemctl enable --now cau-update.timer
 #
@@ -29,7 +29,7 @@
 # on every release. Set it to the version this package shipped — `cau version`
 # prints it — and the preflight verifies the binary that is actually running.
 # The release checksums carry, for example:
-#   cau-v0.1.0-linux-amd64   cau-v0.1.0-linux-arm64
+#   cau-v0.10.0-linux-amd64   cau-v0.10.0-linux-arm64
 # Adapt <goos>-<goarch> to the host; a name that does not match an entry fails
 # closed rather than skipping the check.
 #
@@ -55,16 +55,19 @@ Environment=CAU_UPDATE_NAME=
 # instead of a confusing usage error from the tool (or, for the name, a
 # "file is not listed" that looks like tampering).
 ExecStartPre=/bin/sh -c 'test -n "$CAU_UPDATE_URL" || { echo "cau-update: CAU_UPDATE_URL is not set (systemctl edit cau-update.service)"; exit 78; }'
-ExecStartPre=/bin/sh -c 'test -n "$CAU_UPDATE_NAME" || { echo "cau-update: CAU_UPDATE_NAME is not set (systemctl edit cau-update.service); set it to the release filename of the installed binary, e.g. cau-v0.1.0-linux-amd64"; exit 78; }'
+ExecStartPre=/bin/sh -c 'test -n "$CAU_UPDATE_NAME" || { echo "cau-update: CAU_UPDATE_NAME is not set (systemctl edit cau-update.service); set it to the release filename of the installed binary, e.g. cau-v0.10.0-linux-amd64"; exit 78; }'
 ExecStartPre=/usr/bin/cau verify-self --url ${CAU_UPDATE_URL} --pubkey ${CAU_UPDATE_PUBKEY} --name ${CAU_UPDATE_NAME}
 ExecStart=/usr/bin/cau update --url ${CAU_UPDATE_URL} --pubkey ${CAU_UPDATE_PUBKEY} --db /usr/share/cau/signatures/hashes.txt
 Nice=10
 
 # ── Least privilege ─────────────────────────────────────────────────────────
 # This unit writes exactly one place: the signature database directory (the
-# database, its .bak rollback copy and its .manifest install record). It needs
-# no capability at all, only ownership of that directory:
-#   useradd --system --no-create-home --shell /usr/sbin/nologin cau
+# database, its .bak rollback copy and its .manifest install record).
+# Distro packages leave /usr/share/cau/signatures root-owned; if you enable
+# this timer, either chown that directory to a dedicated updater account via a
+# drop-in (`User=cau-update`) so cau-scan/cau-daemon (User=cau) cannot modify
+# their own signature database, or use root-run offline `cau update --from <dir>`.
+# As shipped it uses User=cau to match existing installs:
 #   chown -R cau:cau /usr/share/cau/signatures
 User=cau
 Group=cau

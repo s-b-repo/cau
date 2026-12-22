@@ -11,6 +11,7 @@
 package chm
 
 import (
+	"math"
 	"os"
 	"path"
 	"sort"
@@ -157,7 +158,7 @@ func ScanFile(path string, opts Options) *Result {
 		return &Result{FilePath: path, Threshold: opts.threshold(), Skipped: "stat: " + err.Error()}
 	}
 	if fi.Size() > max {
-		return &Result{FilePath: path, Threshold: opts.threshold(), Size: int(min64(fi.Size(), 1<<62)), Skipped: "file over the in-memory size limit"}
+		return &Result{FilePath: path, Threshold: opts.threshold(), Size: int(min64(fi.Size(), math.MaxInt)), Skipped: "file over the in-memory size limit"}
 	}
 	data, err := safefs.ReadFile(path, max)
 	if err != nil {
@@ -265,19 +266,21 @@ func enumerate(data []byte) (names []string, truncated bool) {
 	}
 	seen := map[string]bool{}
 	for ci := int(firstPMGL); ci <= int(lastPMGL) && ci < numChunks; ci++ {
-		start := itspHeaderLen + ci*chunkSize
-		if start < 0 || start+chunkSize > len(dir) || start+0x14 > len(dir) {
+		start64 := uint64(itspHeaderLen) + uint64(ci)*uint64(chunkSize)
+		if uint64(chunkSize) > uint64(len(dir)) || uint64(0x14) > uint64(len(dir)) ||
+			start64 > uint64(len(dir))-uint64(chunkSize) || start64 > uint64(len(dir))-0x14 {
 			truncated = true
 			break
 		}
+		start := int(start64)
 		chunk := dir[start : start+chunkSize]
 		if string(chunk[0:4]) != "PMGL" {
 			continue // PMGI index chunk or padding; skip
 		}
-		freeSpace := int(le32(chunk, 0x4))
-		end := chunkSize - freeSpace
-		if end <= 0x14 || end > chunkSize {
-			end = chunkSize
+		freeSpace := le32(chunk, 0x4)
+		end := chunkSize
+		if chunkSize > 0x14 && freeSpace < uint32(chunkSize-0x14) {
+			end = chunkSize - int(freeSpace)
 		}
 		p := 0x14
 		for p < end {
@@ -325,8 +328,14 @@ func enumerate(data []byte) (names []string, truncated bool) {
 // encint decodes a CHM variable-length integer (big-endian, high bit =
 // continuation) from b[p:limit].
 func encint(b []byte, p, limit int) (val uint64, n int, ok bool) {
+	if p < 0 || limit > len(b) {
+		return 0, 0, false
+	}
 	for n < 10 && p+n < limit {
 		c := b[p+n]
+		if val > math.MaxUint64>>7 {
+			return 0, 0, false
+		}
 		val = (val << 7) | uint64(c&0x7f)
 		n++
 		if c&0x80 == 0 {

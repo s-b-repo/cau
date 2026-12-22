@@ -12,6 +12,7 @@ package main
 
 import (
 	"crypto/ed25519"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"net"
@@ -306,6 +307,7 @@ func run(args []string, stdin *os.File, stdout, stderr *os.File) int {
 			return 1
 		}
 		if *tlsCert != "" {
+			httpSrv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 			logf("serving MCP over HTTPS (TLS) on %s%s", *httpAddr, httpPath)
 			if err := httpSrv.ListenAndServeTLS(*tlsCert, *tlsKey); err != nil {
 				logf("https serve: %v", err)

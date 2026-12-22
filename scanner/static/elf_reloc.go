@@ -19,6 +19,9 @@ import (
 // names beginning with "_" or ".", ending in "64", or beginning with "str" or
 // "mem" (the families that are too common to carry family signal).
 func telfhashExcluded(name string) bool {
+	if name == "" {
+		return true
+	}
 	switch name {
 	case "__libc_start_main", "main", "abort", "cachectl", "cacheflush", "puts", "atol", "malloc_trim":
 		return true

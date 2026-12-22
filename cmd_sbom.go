@@ -2,15 +2,16 @@ package main
 
 import (
 	"debug/buildinfo"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"runtime/debug"
 	"sort"
 	"strings"
 
 	"github.com/s-b-repo/cau/internal/report"
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 // A software bill of materials for a released binary, in CycloneDX 1.5 JSON.
@@ -157,13 +158,13 @@ func bundleSBOM(args []string, stdout, stderr io.Writer) int {
 		}
 		return report.ExitOK
 	}
-	f, err := os.Create(*output)
+	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
-		return fail(stderr, report.ExitRunFailed, "cannot write %s: %v", *output, err)
+		return fail(stderr, report.ExitRunFailed, "encoding SBOM: %v", err)
 	}
-	werr := writeJSON(f, doc)
-	if cerr := f.Close(); werr != nil || cerr != nil {
-		return fail(stderr, report.ExitRunFailed, "writing %s: %v %v", *output, werr, cerr)
+	data = append(data, '\n')
+	if err := safefs.WriteFileAtomic(*output, data, 0o644); err != nil {
+		return fail(stderr, report.ExitRunFailed, "writing %s: %v", *output, err)
 	}
 	fmt.Fprintf(stdout, "[+] wrote CycloneDX %s SBOM for %s: %d components -> %s\n", cycloneDXVersion, name, len(doc.Components), *output)
 	return report.ExitOK

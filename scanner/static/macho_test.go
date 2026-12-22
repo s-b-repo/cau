@@ -26,11 +26,15 @@ type machoSpec struct {
 	// badEntry emits LC_MAIN with an out-of-range entryoff.
 	mainSeg  int
 	badEntry bool
-	sign     bool
-	signSize uint32
-	cryptid  uint32
-	imports  []string
-	overlay  []byte
+	sign         bool
+	signSize     uint32
+	signBadMagic bool
+	signFlags    uint32
+	entitlements string
+	dyldEnv      []string
+	cryptid      uint32
+	imports      []string
+	overlay      []byte
 }
 
 func defaultMachoSpec() machoSpec {
@@ -101,6 +105,16 @@ func buildMachO(t *testing.T, spec machoSpec) []byte {
 		o.PutUint32(b[0:], lcRpath)
 		o.PutUint32(b[4:], uint32(sz))
 		o.PutUint32(b[8:], 12) // path offset
+		copy(b[12:], name)
+		cmds = append(cmds, lc{bytes: b, segIdx: -1})
+	}
+	for _, ev := range spec.dyldEnv {
+		name := append([]byte(ev), 0)
+		sz := (12 + len(name) + 7) &^ 7
+		b := make([]byte, sz)
+		o.PutUint32(b[0:], lcDyldEnvironment)
+		o.PutUint32(b[4:], uint32(sz))
+		o.PutUint32(b[8:], 12)
 		copy(b[12:], name)
 		cmds = append(cmds, lc{bytes: b, segIdx: -1})
 	}
@@ -231,7 +245,41 @@ func buildMachO(t *testing.T, spec machoSpec) []byte {
 		copy(buf[symOff:], nlist)
 		copy(buf[strOff:], strtab)
 	}
-	if sigIdx >= 0 {
+	if sigIdx >= 0 && !spec.signBadMagic && spec.signSize >= 64 {
+		// Emit a minimal CS_SuperBlob with a CodeDirectory (and optional entitlements XML).
+		sb := buf[sigOff : sigOff+int(spec.signSize)]
+		be := binary.BigEndian
+		nBlobs := uint32(1)
+		entBytes := []byte(nil)
+		if spec.entitlements != "" {
+			entBytes = append([]byte(spec.entitlements), 0)
+			nBlobs = 2
+		}
+		cdOff := uint32(12 + 8*nBlobs)
+		cdLen := uint32(20)
+		entOff := cdOff + cdLen
+		totalLen := entOff
+		if len(entBytes) > 0 {
+			totalLen += uint32(8 + len(entBytes))
+		}
+		if int(totalLen) <= len(sb) {
+			be.PutUint32(sb[0:4], csMagicEmbeddedSignature)
+			be.PutUint32(sb[4:8], totalLen)
+			be.PutUint32(sb[8:12], nBlobs)
+			be.PutUint32(sb[12:16], csSlotCodeDirectory)
+			be.PutUint32(sb[16:20], cdOff)
+			be.PutUint32(sb[cdOff:cdOff+4], csMagicCodeDirectory)
+			be.PutUint32(sb[cdOff+4:cdOff+8], cdLen)
+			be.PutUint32(sb[cdOff+12:cdOff+16], spec.signFlags)
+			if len(entBytes) > 0 {
+				be.PutUint32(sb[20:24], csSlotEntitlements)
+				be.PutUint32(sb[24:28], entOff)
+				be.PutUint32(sb[entOff:entOff+4], csMagicEmbeddedEntitlements)
+				be.PutUint32(sb[entOff+4:entOff+8], uint32(8+len(entBytes)))
+				copy(sb[entOff+8:], entBytes)
+			}
+		}
+	} else if sigIdx >= 0 {
 		for i := 0; i < int(spec.signSize); i++ {
 			buf[sigOff+i] = 0x30
 		}
@@ -426,5 +474,138 @@ func TestMachODetectedByAnalyze(t *testing.T) {
 	m := parseMacho(t, spec)
 	if !machoHasClass(m, "macho.segment-high-entropy") {
 		t.Errorf("expected macho.segment-high-entropy; anomalies=%+v", machoAnomalies(m))
+	}
+}
+
+func TestMachOForgedSignatureDoesNotHideOverlay(t *testing.T) {
+	// Craft a binary whose LC_CODE_SIGNATURE points to offset 0 with size
+	// matching the appended payload; it must be rejected as malformed and the
+	// appended overlay must still be reported.
+	spec := defaultMachoSpec()
+	spec.sign = true
+	spec.signSize = 4096
+	spec.signBadMagic = true
+	buf := buildMachO(t, spec)
+	// Repoint LC_CODE_SIGNATURE (dataoff=0, datasize=4096) and append 4096 bytes after segments.
+	o := binary.LittleEndian
+	p := 32
+	ncmds := int(o.Uint32(buf[16:]))
+	for range ncmds {
+		cmd := o.Uint32(buf[p:])
+		sz := int(o.Uint32(buf[p+4:]))
+		if cmd == lcCodeSignature {
+			o.PutUint32(buf[p+8:], 0)
+			o.PutUint32(buf[p+12:], 4096)
+			break
+		}
+		p += sz
+	}
+	m, err := ParseMachO(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Arches[0].Signed || !m.Arches[0].InvalidSignature {
+		t.Fatalf("forged LC_CODE_SIGNATURE accepted: %+v", m.Arches[0])
+	}
+	if m.Overlay.Size < 4096 {
+		t.Fatalf("forged signature hid overlay: %+v", m.Overlay)
+	}
+	if !machoHasClass(m, "macho.signature-malformed") {
+		t.Error("expected macho.signature-malformed")
+	}
+}
+
+func TestMachOValidSignatureWithAppendedPayload(t *testing.T) {
+	spec := defaultMachoSpec()
+	spec.sign = true
+	spec.signSize = 1024
+	spec.signFlags = csFlagRuntime
+	payload := make([]byte, 2048)
+	for i := range payload {
+		payload[i] = byte((uint64(i)*2654435761 + 19) >> 2)
+	}
+	spec.overlay = payload
+	m := parseMacho(t, spec)
+	if !m.Arches[0].Signed || !m.Arches[0].HardenedRuntime {
+		t.Fatalf("expected signed hardened-runtime binary: %+v", m.Arches[0])
+	}
+	if m.Overlay.Size != int64(len(payload)) {
+		t.Fatalf("expected full appended payload size %d, got %+v", len(payload), m.Overlay)
+	}
+	if !machoHasClass(m, "macho.overlay-high-entropy") && !machoHasClass(m, "macho.overlay-present") {
+		t.Error("expected overlay anomaly after valid signature")
+	}
+}
+
+func TestMachODyldEnvAndRelaxedEntitlements(t *testing.T) {
+	spec := defaultMachoSpec()
+	spec.sign = true
+	spec.signSize = 1024
+	spec.signFlags = csFlagAdhoc
+	spec.entitlements = `<plist><dict><!-- <key>com.apple.security.cs.disable-library-validation</key><false/> --><key>com.apple.security.cs.disable-library-validation</key><false/><key>com.apple.security.cs.disable-library-validation</key><!-- comment --><true/><key>com.apple.security.cs.allow-jit</key><true/><key>com.apple.security.get-task-allow</key><false/></dict></plist>`
+	spec.dyldEnv = []string{"DYLD_INSERT_LIBRARIES=/Users/Shared/hook.dylib"}
+	spec.dylibs = []string{"/Library/Caches/evil.dylib", "/Users/alice/bad.dylib", "/System/Volumes/Data/Users/alice/bad2.dylib"}
+	m := parseMacho(t, spec)
+	img := m.Arches[0]
+	if !img.AdhocSigned || img.HardenedRuntime {
+		t.Fatalf("unexpected signing flags: %+v", img)
+	}
+	if len(img.RelaxedEntitle) != 2 ||
+		img.RelaxedEntitle[0] != "com.apple.security.cs.disable-library-validation" ||
+		img.RelaxedEntitle[1] != "com.apple.security.cs.allow-jit" {
+		t.Fatalf("unexpected entitlements: %v", img.RelaxedEntitle)
+	}
+	for _, want := range []string{"macho.dyld-environment", "macho.entitlement-relaxed", "macho.dylib-suspicious-path"} {
+		if !machoHasClass(m, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+}
+
+func TestMachODuplicateCodeSignatureRejected(t *testing.T) {
+	spec := defaultMachoSpec()
+	spec.sign = true
+	spec.signSize = 1024
+	buf := buildMachO(t, spec)
+	// Insert a duplicate LC_CODE_SIGNATURE right after the existing load
+	// commands and shift payload offsets forward by 16 bytes.
+	o := binary.LittleEndian
+	lcSize := int(o.Uint32(buf[20:]))
+	ncmds := int(o.Uint32(buf[16:]))
+	// Shift payload forward by 16 bytes and adjust segment/main/sig offsets.
+	dup := make([]byte, len(buf)+16)
+	copy(dup[:32+lcSize], buf[:32+lcSize])
+	copy(dup[32+lcSize+16:], buf[32+lcSize:])
+	p := 32
+	var sigCmd []byte
+	for range ncmds {
+		cmd := o.Uint32(dup[p:])
+		sz := int(o.Uint32(dup[p+4:]))
+		switch cmd {
+		case lcSegment64:
+			if off := o.Uint64(dup[p+40:]); off > 0 {
+				o.PutUint64(dup[p+40:], off+16)
+			}
+		case lcMain:
+			o.PutUint64(dup[p+8:], o.Uint64(dup[p+8:])+16)
+		case lcCodeSignature:
+			o.PutUint32(dup[p+8:], o.Uint32(dup[p+8:])+16)
+			sigCmd = append([]byte(nil), dup[p:p+16]...)
+		}
+		p += sz
+	}
+	copy(dup[32+lcSize:32+lcSize+16], sigCmd)
+	o.PutUint32(dup[16:], uint32(ncmds+1))
+	o.PutUint32(dup[20:], uint32(lcSize+16))
+
+	m, err := ParseMachO(dup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Arches[0].Signed || !m.Arches[0].InvalidSignature {
+		t.Fatalf("duplicate LC_CODE_SIGNATURE accepted: %+v", m.Arches[0])
+	}
+	if !machoHasClass(m, "macho.signature-malformed") {
+		t.Error("expected macho.signature-malformed for duplicate LC_CODE_SIGNATURE")
 	}
 }

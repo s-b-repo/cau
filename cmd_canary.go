@@ -122,7 +122,7 @@ func canaryCheck(args []string, stdout, stderr io.Writer) int {
 		tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(tw, "Status\tPath\tDetail")
 		for _, r := range results {
-			fmt.Fprintf(tw, "%s\t%s\t%s\n", r.Status, r.Canary.Path, r.Detail)
+			fmt.Fprintf(tw, "%s\t%s\t%s\n", r.Status, report.TermSafe(r.Canary.Path), report.TermSafe(r.Detail))
 		}
 		if err := tw.Flush(); err != nil {
 			return fail(stderr, report.ExitRunFailed, "%v", err)

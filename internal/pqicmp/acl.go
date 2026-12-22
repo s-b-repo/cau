@@ -182,32 +182,7 @@ func (p *ACLPolicy) SaveACLFile(filePath string) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(filePath)
-	if dir == "" {
-		dir = "."
-	}
-	tmp, err := os.CreateTemp(dir, ".cau-acl-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, filePath)
+	return safefs.WriteFileAtomic(filePath, append(data, '\n'), 0o600)
 }
 
 // AddUser creates and enrolls a new passwordless operator with two fresh
@@ -462,7 +437,7 @@ func NewAuditLog(logPath string, maxItems int) *AuditLog {
 }
 
 func (a *AuditLog) loadExisting() {
-	f, err := os.Open(a.path)
+	f, _, err := safefs.OpenNoFollow(a.path)
 	if err != nil {
 		return
 	}
@@ -491,6 +466,31 @@ func (a *AuditLog) loadExisting() {
 		}
 	}
 	_ = sc.Err() // audit:ok best-effort reload of existing audit log; keep parsed prefix on truncated tail
+}
+
+// appendFileNoFollow appends line to path (mode 0600) without following a
+// symlink at path.
+func appendFileNoFollow(filePath string, line []byte) error {
+	dir := filepath.Dir(filePath)
+	if dir == "" {
+		dir = "."
+	}
+	base := filepath.Base(filePath)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	f, err := root.OpenFile(base, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) // audit:ok os.Root.OpenFile confines path to dir and refuses symlinks
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(line)
+	cerr := f.Close()
+	if werr != nil {
+		return werr
+	}
+	return cerr
 }
 
 // Record appends a hash-chained audit entry.
@@ -525,10 +525,7 @@ func (a *AuditLog) Record(actor, clientIP, action string, targets []string, comm
 	if a.path != "" {
 		if line, err := json.Marshal(e); err == nil {
 			line = append(line, '\n')
-			if f, err := os.OpenFile(a.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
-				_, _ = f.Write(line)
-				_ = f.Close()
-			}
+			_ = appendFileNoFollow(a.path, line)
 		}
 	}
 	return e
@@ -553,11 +550,21 @@ func (a *AuditLog) Entries(limit int) []AuditEntry {
 func (a *AuditLog) VerifyChain() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	genesis := strings.Repeat("0", 64)
 	for i, e := range a.entries {
 		if hashAuditEntry(e) != e.EntryHash {
 			return false
 		}
-		if i > 0 && e.PrevHash != a.entries[i-1].EntryHash {
+		if i == 0 {
+			if len(a.entries) < a.maxItems && e.Seq != 1 {
+				return false
+			}
+			if e.Seq == 1 && e.PrevHash != genesis {
+				return false
+			}
+			continue
+		}
+		if e.Seq != a.entries[i-1].Seq+1 || e.PrevHash != a.entries[i-1].EntryHash {
 			return false
 		}
 	}

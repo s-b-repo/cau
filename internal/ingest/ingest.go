@@ -43,6 +43,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -518,7 +519,7 @@ func fromFalco(data []byte, host string) ([]correlate.Signal, error) {
 				files = append(files, s)
 			}
 		case "proc.pid":
-			if f, ok := v.(float64); ok && f > 0 {
+			if f, ok := v.(float64); ok && f >= 1 && f <= math.MaxInt32 {
 				pid = int(f)
 			}
 		}

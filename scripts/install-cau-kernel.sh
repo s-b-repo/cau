@@ -19,17 +19,27 @@ PIN_FILE="${REPO_ROOT}/packaging/kernel/SHA256SUMS.pinned"
 CHECK_ONLY=0
 DRY_RUN=0
 ENABLE_FILEGUARD=0
+ALLOW_ARCH_MISMATCH=0
 GUARD_MODE="audit"
 FROM_DIR=""
 PREFIX="/usr"
 SYSTEMD_DIR="/etc/systemd/system"
+
+need_arg() {
+    if [ "$#" -lt 2 ]; then
+        echo "install-cau-kernel: $1 requires a value" >&2
+        exit 2
+    fi
+}
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --check-only) CHECK_ONLY=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         --enable-fileguard) ENABLE_FILEGUARD=1; shift ;;
+        --allow-arch-mismatch) ALLOW_ARCH_MISMATCH=1; shift ;;
         --mode)
+            need_arg "$@"
             GUARD_MODE="$2"
             case "$GUARD_MODE" in
                 audit|deny) ;;
@@ -37,8 +47,9 @@ while [ "$#" -gt 0 ]; do
             esac
             shift 2
             ;;
-        --from-dir) FROM_DIR="$2"; shift 2 ;;
-        --prefix) PREFIX="$2"; shift 2 ;;
+        --from-dir) need_arg "$@"; FROM_DIR="$2"; shift 2 ;;
+        --prefix) need_arg "$@"; PREFIX="$2"; shift 2 ;;
+        --systemd-dir) need_arg "$@"; SYSTEMD_DIR="$2"; shift 2 ;;
         -h|--help)
             sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
@@ -84,18 +95,37 @@ check_kernel_readiness() {
         ok=1
     fi
 
-    if [ -d /sys/fs/bpf ]; then
-        echo "  bpffs        : present (/sys/fs/bpf)"
+    if bpffs_is_mounted; then
+        echo "  bpffs        : mounted (/sys/fs/bpf)"
     else
-        echo "  bpffs        : MISSING (mount -t bpf bpffs /sys/fs/bpf)"
+        echo "  bpffs        : NOT MOUNTED (mount -t bpf bpffs /sys/fs/bpf)"
         ok=1
     fi
     return "$ok"
 }
 
+bpffs_is_mounted() {
+    if command -v findmnt >/dev/null 2>&1; then
+        findmnt -n -t bpf --mountpoint /sys/fs/bpf >/dev/null 2>&1
+        return $?
+    fi
+    if command -v mountpoint >/dev/null 2>&1; then
+        mountpoint -q /sys/fs/bpf >/dev/null 2>&1
+        return $?
+    fi
+    [ -r /proc/self/mountinfo ] || return 1
+    awk '$5 == "/sys/fs/bpf" && $0 ~ / - bpf / { found=1 } END { exit !found }' /proc/self/mountinfo
+}
+
 if [ "$CHECK_ONLY" -eq 1 ]; then
     check_kernel_readiness
     exit $?
+fi
+
+HOST_ARCH=$(uname -m)
+if [ "$HOST_ARCH" != "x86_64" ] && [ "$ALLOW_ARCH_MISMATCH" -ne 1 ]; then
+    echo "install-cau-kernel: refusing to install linux-amd64 prebuilt binary on ${HOST_ARCH}; build cau-kernel from source for ${HOST_ARCH} (or pass --allow-arch-mismatch only for staging)" >&2
+    exit 1
 fi
 
 check_kernel_readiness || echo "[WARN] continuing installation; BPF-LSM guards will activate once prerequisites are enabled"
@@ -129,7 +159,7 @@ else
     echo "== Downloading cau-kernel v${VERSION} from ${BASE_URL} =="
     command -v curl >/dev/null || { echo "install-cau-kernel: curl is required" >&2; exit 1; }
     for a in "${ASSETS[@]}"; do
-        curl -fsSL --proto '=https' --tlsv1.2 -o "$STAGE/$a" "${BASE_URL}/${a}"
+        curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 -o "$STAGE/$a" "${BASE_URL}/${a}"
     done
 fi
 

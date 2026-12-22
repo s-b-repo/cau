@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/s-b-repo/cau/internal/correlate"
@@ -29,10 +30,50 @@ var defaultWatchRoots = []string{
 	"/etc/ssh", "/etc/ssh/sshd_config.d", "/etc/NetworkManager/dispatcher.d", "/etc/polkit-1/rules.d",
 }
 
+func linuxUserDropZones(homeRoot, userHome string, isRoot bool, maxUsers int) []string {
+	var out []string
+	if maxUsers <= 0 {
+		maxUsers = 32
+	}
+	if isRoot {
+		if entries, err := os.ReadDir(homeRoot); err == nil {
+			for _, ent := range entries {
+				if len(out) >= maxUsers {
+					break
+				}
+				name := ent.Name()
+				if strings.HasPrefix(name, ".") || name == "lost+found" {
+					continue
+				}
+				if ent.Type()&fs.ModeSymlink != 0 || !ent.IsDir() {
+					continue
+				}
+				dl := filepath.Join(homeRoot, name, "Downloads")
+				if fi, lerr := os.Lstat(dl); lerr == nil && fi.Mode().IsDir() && fi.Mode()&fs.ModeSymlink == 0 {
+					out = append(out, dl)
+				}
+			}
+		}
+	}
+	if len(out) == 0 && userHome != "" && userHome != "/" {
+		dl := filepath.Join(userHome, "Downloads")
+		if fi, err := os.Lstat(dl); err == nil && fi.Mode().IsDir() && fi.Mode()&fs.ModeSymlink == 0 {
+			out = append(out, dl)
+		}
+	}
+	return out
+}
+
 func defendWatchRoots(roots []string) []string {
 	if runtime.GOOS == "linux" {
 		if len(roots) == 0 {
-			return defaultWatchRoots
+			out := append([]string(nil), defaultWatchRoots...)
+			var home string
+			if dir, err := os.UserHomeDir(); err == nil {
+				home = dir
+			}
+			out = append(out, linuxUserDropZones("/home", home, os.Geteuid() == 0, 32)...)
+			return out
 		}
 		return roots
 	}
@@ -43,19 +84,78 @@ func defendWatchRoots(roots []string) []string {
 		}
 		switch runtime.GOOS {
 		case "darwin":
-			roots = []string{"/private/tmp", "/private/var/tmp", "/Library/LaunchAgents", "/Library/LaunchDaemons"}
-			if home != "" {
+			roots = []string{
+				"/private/tmp", "/private/var/tmp", "/Users/Shared",
+				"/Library/LaunchAgents", "/Library/LaunchDaemons",
+				"/Library/StartupItems", "/Library/Extensions", "/Library/SystemExtensions",
+			}
+			userAdded := 0
+			if os.Geteuid() == 0 {
+				if entries, err := os.ReadDir("/Users"); err == nil {
+					for _, ent := range entries {
+						if userAdded >= 48 {
+							break
+						}
+						name := ent.Name()
+						if strings.HasPrefix(name, ".") || name == "Shared" || name == "Guest" {
+							continue
+						}
+						if ent.Type()&fs.ModeSymlink != 0 || !ent.IsDir() {
+							continue
+						}
+						userHome := filepath.Join("/Users", name)
+						roots = append(roots, filepath.Join(userHome, "Downloads"), filepath.Join(userHome, "Library", "LaunchAgents"))
+						userAdded++
+					}
+				}
+			}
+			if userAdded == 0 && home != "" {
 				roots = append(roots, filepath.Join(home, "Downloads"), filepath.Join(home, "Library", "LaunchAgents"))
 			}
 		case "windows":
 			roots = []string{os.TempDir()}
-			if home != "" {
-				roots = append(roots, filepath.Join(home, "Downloads"))
-			}
 			for _, variable := range []string{"APPDATA", "ProgramData"} {
 				if dir := os.Getenv(variable); filepath.IsAbs(dir) {
 					roots = append(roots, filepath.Join(dir, "Microsoft", "Windows", "Start Menu", "Programs", "Startup"))
 				}
+			}
+			// Under LocalSystem (CauDefend service), %TEMP% and home point at
+			// systemprofile rather than interactive user profiles. Enumerate
+			// user profiles (bounded so we stay well below maxNativeRoots=128).
+			winUsersAdded := 0
+			sysDrive := os.Getenv("SystemDrive")
+			if sysDrive == "" {
+				sysDrive = filepath.VolumeName(os.TempDir())
+			}
+			if sysDrive != "" {
+				usersDir := sysDrive + `\Users`
+				if entries, err := os.ReadDir(usersDir); err == nil {
+					for _, ent := range entries {
+						if winUsersAdded >= 32 {
+							break
+						}
+						name := ent.Name()
+						lower := strings.ToLower(name)
+						if strings.HasPrefix(name, ".") || lower == "default" || lower == "default user" || lower == "all users" {
+							continue
+						}
+						if ent.Type()&fs.ModeSymlink != 0 || !ent.IsDir() {
+							continue
+						}
+						userDir := filepath.Join(usersDir, name)
+						roots = append(roots, filepath.Join(userDir, "Downloads"))
+						if lower != "public" {
+							roots = append(roots,
+								filepath.Join(userDir, "AppData", "Local", "Temp"),
+								filepath.Join(userDir, "AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup"),
+							)
+						}
+						winUsersAdded++
+					}
+				}
+			}
+			if winUsersAdded == 0 && home != "" {
+				roots = append(roots, filepath.Join(home, "Downloads"))
 			}
 		case "android":
 			roots = []string{"/data/local/tmp", "/sdcard/Download", "/sdcard/Documents"}
@@ -84,6 +184,25 @@ func defendWatchRoots(roots []string) []string {
 // at boot. Anything else under a watch needs the persistence audit straight away.
 var dropZones = []string{"/tmp/", "/var/tmp/", "/dev/shm/", "/var/www/", "/srv/", "/data/local/tmp/", "/sdcard/Download/", "/sdcard/Documents/"}
 
+func normalizeMatchPath(p, goos string) string {
+	if goos == "windows" {
+		return strings.ToLower(strings.ReplaceAll(filepath.Clean(p), `\`, "/"))
+	}
+	if goos == "darwin" {
+		return strings.ToLower(filepath.Clean(p))
+	}
+	return filepath.Clean(p)
+}
+
+func sameOrUnderPath(path, root, goos string) bool {
+	if root == "" {
+		return false
+	}
+	p := normalizeMatchPath(path, goos)
+	r := strings.TrimRight(normalizeMatchPath(root, goos), "/")
+	return p == r || strings.HasPrefix(p, r+"/")
+}
+
 // isVaultPath reports whether path lies inside the configured quarantine vault
 // or is a quarantine staging entry. An empty store never matches arbitrary paths.
 func (d *defender) isVaultPath(path string) bool {
@@ -93,7 +212,7 @@ func (d *defender) isVaultPath(path string) bool {
 	if d.store == "" {
 		return false
 	}
-	return strings.HasPrefix(path, d.store+string(filepath.Separator))
+	return sameOrUnderPath(path, d.store, runtime.GOOS)
 }
 
 func (d *defender) enqueue(path string) {
@@ -134,17 +253,81 @@ func (d *defender) enqueue(path string) {
 	}
 }
 
+const (
+	symlinkFanoutLimit  = 256
+	symlinkFanoutWindow = time.Minute
+)
+
+type symlinkBudget struct {
+	count int
+	since time.Time
+}
+
+var (
+	symlinkMu      sync.Mutex
+	symlinkBudgets = map[*defender]*symlinkBudget{}
+)
+
+func allowSymlinkFanout(d *defender, now time.Time) bool {
+	symlinkMu.Lock()
+	defer symlinkMu.Unlock()
+	if len(symlinkBudgets) > 64 {
+		for k, b := range symlinkBudgets {
+			if now.Sub(b.since) > symlinkFanoutWindow {
+				delete(symlinkBudgets, k)
+			}
+		}
+	}
+	b := symlinkBudgets[d]
+	if b == nil || now.Sub(b.since) > symlinkFanoutWindow {
+		symlinkBudgets[d] = &symlinkBudget{count: 1, since: now}
+		return true
+	}
+	if b.count >= symlinkFanoutLimit {
+		return false
+	}
+	b.count++
+	return true
+}
+
+func isVirtualKernelPath(p string) bool {
+	clean := filepath.Clean(p)
+	for _, root := range []string{"/proc", "/sys", "/dev"} {
+		if clean == root || strings.HasPrefix(clean, root+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // enqueueSymlinkTarget resolves a newly appeared symlink and enqueues the file
 // it names, so a payload kept outside the watched roots and referenced by a
-// link inside them is still scanned as it lands.
+// link inside them is still scanned as it lands. Pseudo-filesystems (/proc,
+// /sys, /dev) are never probed, and per-minute fan-out is capped.
 func (d *defender) enqueueSymlinkTarget(path string) {
 	fi, err := os.Lstat(path)
 	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
 		return
 	}
+	if !allowSymlinkFanout(d, time.Now()) {
+		d.requestSweep()
+		return
+	}
+	if raw, rerr := os.Readlink(path); rerr == nil {
+		rawTarget := raw
+		if !filepath.IsAbs(rawTarget) {
+			rawTarget = filepath.Join(filepath.Dir(path), rawTarget)
+		}
+		if isVirtualKernelPath(rawTarget) {
+			return
+		}
+	}
 	target, err := filepath.EvalSymlinks(path)
 	if err != nil || target == "" || target == path {
 		return // dangling, or a link to itself: a sweep will see what is there
+	}
+	if isVirtualKernelPath(target) {
+		return
 	}
 	tf, err := os.Stat(target)
 	if err != nil || !tf.Mode().IsRegular() {
@@ -168,10 +351,8 @@ func (d *defender) excluded(path string) bool {
 	if len(d.exclude) == 0 {
 		return false
 	}
-	clean := filepath.Clean(path)
-	sep := string(filepath.Separator)
 	for _, e := range d.exclude {
-		if clean == e || strings.HasPrefix(clean, e+sep) {
+		if sameOrUnderPath(path, e, runtime.GOOS) {
 			return true
 		}
 	}
@@ -181,7 +362,9 @@ func (d *defender) excluded(path string) bool {
 func startupWatchPath(path string) bool {
 	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
 		if strings.EqualFold(part, "LaunchAgents") || strings.EqualFold(part, "LaunchDaemons") ||
-			strings.EqualFold(part, "Startup") {
+			strings.EqualFold(part, "Startup") || strings.EqualFold(part, "StartupItems") ||
+			strings.EqualFold(part, "SystemExtensions") || strings.EqualFold(part, "Extensions") ||
+			strings.EqualFold(part, "periodic") {
 			return true
 		}
 	}
@@ -214,7 +397,31 @@ func (d *defender) healWatch(w *watch.Watcher, status func(string, ...interface{
 	}
 }
 
+func isLinuxDropZonePath(p string) bool {
+	clean := filepath.Clean(p)
+	if !strings.HasPrefix(clean, "/home/") {
+		return false
+	}
+	rest := clean[len("/home/"):]
+	user, sub, ok := strings.Cut(rest, "/")
+	if !ok || user == "" {
+		return false
+	}
+	return sub == "Downloads" || strings.HasPrefix(sub, "Downloads/")
+}
+
 func isDropZone(path string) bool {
+	if runtime.GOOS == "windows" {
+		norm := strings.ToLower(strings.ReplaceAll(path, `\`, "/"))
+		for _, m := range []string{"/appdata/local/temp/", "/windows/temp/", "/users/public/", "/downloads/"} {
+			if strings.Contains(norm, m) {
+				return true
+			}
+		}
+	}
+	if runtime.GOOS == "linux" && isLinuxDropZonePath(path) {
+		return true
+	}
 	for _, z := range dropZones {
 		if strings.HasPrefix(path, z) {
 			return true
@@ -228,10 +435,9 @@ func isDropZone(path string) bool {
 // event arrives. A root that is itself inside an excluded tree is dropped whole;
 // a root that only contains one is narrowed to what survives.
 func removeRoot(roots []string, exclude string) []string {
-	clean := filepath.Clean(exclude)
 	kept := make([]string, 0, len(roots))
 	for _, r := range roots {
-		if r == clean || strings.HasPrefix(r, clean+string(filepath.Separator)) {
+		if sameOrUnderPath(r, exclude, runtime.GOOS) {
 			continue
 		}
 		kept = append(kept, r)

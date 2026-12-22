@@ -89,9 +89,13 @@ else
     trusted_tmp=$(mktemp -d)
     trusted_engine="$trusted_tmp/cau-$version-linux-amd64"
     # Build with the exact same release recipe (VERSION, CONTENT_DIGEST,
-    # -trimpath, -buildmode=pie) so the trusted engine's digest matches the
-    # staged release binary for selftest recording and verify-self.
-    if ! make -C "$repo_root" build VERSION="$version" BINARY="$trusted_engine"; then
+    # PINNED_UPDATE_KEY, -trimpath, -buildmode=pie) so the trusted engine's
+    # digest matches the staged release binary for selftest recording and verify-self.
+    if [[ -n ${CAU_UPDATE_PUBKEY_HEX:-} && ! ${CAU_UPDATE_PUBKEY_HEX} =~ ^[0-9a-fA-F]{64}$ ]]; then
+        echo "CAU_UPDATE_PUBKEY_HEX must be empty or a 64-char hex Ed25519 public key" >&2
+        exit 1
+    fi
+    if ! make -C "$repo_root" build VERSION="$version" BINARY="$trusted_engine" PINNED_UPDATE_KEY="${CAU_UPDATE_PUBKEY_HEX:-}"; then
         echo "building the trusted engine from $repo_root failed; refusing to sign with the staged binary" >&2
         exit 1
     fi

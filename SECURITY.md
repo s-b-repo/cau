@@ -15,10 +15,10 @@ default build stamp names the in-development line (for example
 
 | Component | Version | Supported |
 |---|---|---|
-| Engine (`cau`, `cau-mcp`) | 0.8.x (current) | Yes — fixes in a patch release on the next signed update channel |
-| Engine (`cau`, `cau-mcp`) | 0.7.x (previous) | Yes — security fixes in a patch release |
+| Engine (`cau`, `cau-mcp`) | 0.10.x (current) | Yes — fixes in a patch release on the next signed update channel |
+| Engine (`cau`, `cau-mcp`) | 0.9.x (previous) | Yes — security fixes in a patch release |
 | Engine (unreleased) | latest commit on the release branch | Best effort — fixes land there first |
-| Engine | < 0.7 | No |
+| Engine | < 0.9 | No |
 | Console (`cau-console`) | current release | Yes — under the customer's commercial agreement |
 | Console | end-of-life releases | No — see the console release notes for the supported window |
 | `cau-kernel` (separate repository) | current release | Yes — report through the same channel |

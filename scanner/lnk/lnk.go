@@ -19,6 +19,7 @@ package lnk
 
 import (
 	"encoding/binary"
+	"math"
 	"os"
 	"strings"
 	"unicode/utf16"
@@ -222,7 +223,7 @@ func ScanFile(path string, opts Options) *Result {
 		return &Result{FilePath: path, Threshold: opts.threshold(), Skipped: "stat: " + err.Error()}
 	}
 	if fi.Size() > DefaultMaxSize {
-		return &Result{FilePath: path, Size: int(min64(fi.Size(), 1<<62)), Threshold: opts.threshold(),
+		return &Result{FilePath: path, Size: int(min64(fi.Size(), math.MaxInt)), Threshold: opts.threshold(),
 			Skipped: "file over the in-memory size limit"}
 	}
 	data, err := safefs.ReadFile(path, DefaultMaxSize)

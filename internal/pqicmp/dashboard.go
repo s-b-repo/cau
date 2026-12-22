@@ -19,7 +19,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"runtime"
 	"slices"
 	"strconv"
@@ -27,6 +26,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 const (
@@ -141,6 +142,8 @@ type HealthStatus struct {
 // servers, and optionally relays alerts onward to another management dashboard.
 type Dashboard struct {
 	priv          *PrivateKey
+	boardSignPriv ed25519.PrivateKey
+	boardSignPub  ed25519.PublicKey
 	pubText       []byte
 	pubHash       string
 	verifySender  ed25519.PublicKey
@@ -163,20 +166,22 @@ type Dashboard struct {
 	maxAlerts     int
 	reasm         *Reassembler
 
-	mu            sync.RWMutex
-	alerts        []AlertRecord
-	alertNext     int // next slot in the alert ring
-	sessions      map[string]*readSession
-	agents        map[string]*RemoteAgent
-	commands      []*SeriousCommand
-	policies      []FleetPolicyEntry
-	enrollTokens  []EnrollToken
-	seenAgentSigs map[string]int64
-	logMu         sync.Mutex
-	nextID        atomic.Uint64
-	decryptErrors atomic.Uint64
-	relayedTotal  atomic.Uint64
-	relayErrors   atomic.Uint64
+	mu               sync.RWMutex
+	alerts           []AlertRecord
+	alertNext        int // next slot in the alert ring
+	sessions         map[string]*readSession
+	agents           map[string]*RemoteAgent
+	revokedAgents    map[string]bool
+	revokedAgentKeys map[string]bool
+	commands         []*SeriousCommand
+	policies         []FleetPolicyEntry
+	enrollTokens     []EnrollToken
+	seenAgentSigs    map[string]int64
+	logMu            sync.Mutex
+	nextID           atomic.Uint64
+	decryptErrors    atomic.Uint64
+	relayedTotal     atomic.Uint64
+	relayErrors      atomic.Uint64
 }
 
 // NewDashboard constructs a Management Dashboard with validated defaults.
@@ -198,36 +203,43 @@ func NewDashboard(opts DashboardOptions) (*Dashboard, error) {
 	if strings.TrimSpace(opts.BootstrapEnrollToken) != "" {
 		bootHash = hashSecretHex(opts.BootstrapEnrollToken)
 	}
+	boardSeed := sha256.Sum256(append([]byte("cau-pqicmp-board-ed25519-v1|"), opts.PrivateKey.X25519.Bytes()...))
+	boardSignPriv := ed25519.NewKeyFromSeed(boardSeed[:])
+	boardSignPub := boardSignPriv.Public().(ed25519.PublicKey)
 	d := &Dashboard{
-		priv:          opts.PrivateKey,
-		pubText:       pubText,
-		pubHash:       hex.EncodeToString(sum[:]),
-		verifySender:  opts.VerifySender,
-		transport:     opts.Transport,
-		httpAddr:      addr,
-		apiToken:      opts.APIToken,
-		acl:           opts.ACL,
-		aclPath:       opts.ACLPath,
-		statePath:     opts.StatePath,
-		tlsCertPath:   opts.TLSCertPath,
-		tlsKeyPath:    opts.TLSKeyPath,
-		requireEnroll: opts.RequireEnrollToken || bootHash != "",
-		bootstrapHash: bootHash,
-		totp:          NewDoubleTOTPVerifier(opts.TOTPSkew),
-		rateLimit:     newIPRateLimiter(300, time.Minute),
-		audit:         NewAuditLog(opts.AuditLogPath, 4000),
-		cf:            opts.Cloudflare,
-		logPath:       opts.LogPath,
-		relay:         opts.Relay,
-		maxAlerts:     maxAlerts,
-		reasm:         NewReassembler(opts.ReasmTTL),
-		alerts:        make([]AlertRecord, 0, min(maxAlerts, 64)),
-		sessions:      map[string]*readSession{},
-		agents:        map[string]*RemoteAgent{},
-		commands:      make([]*SeriousCommand, 0, 32),
-		policies:      make([]FleetPolicyEntry, 0, 16),
-		enrollTokens:  make([]EnrollToken, 0, 8),
-		seenAgentSigs: map[string]int64{},
+		priv:             opts.PrivateKey,
+		boardSignPriv:    boardSignPriv,
+		boardSignPub:     boardSignPub,
+		pubText:          pubText,
+		pubHash:          hex.EncodeToString(sum[:]),
+		verifySender:     opts.VerifySender,
+		transport:        opts.Transport,
+		httpAddr:         addr,
+		apiToken:         opts.APIToken,
+		acl:              opts.ACL,
+		aclPath:          opts.ACLPath,
+		statePath:        opts.StatePath,
+		tlsCertPath:      opts.TLSCertPath,
+		tlsKeyPath:       opts.TLSKeyPath,
+		requireEnroll:    opts.RequireEnrollToken || bootHash != "",
+		bootstrapHash:    bootHash,
+		totp:             NewDoubleTOTPVerifier(opts.TOTPSkew),
+		rateLimit:        newIPRateLimiter(300, time.Minute),
+		audit:            NewAuditLog(opts.AuditLogPath, 4000),
+		cf:               opts.Cloudflare,
+		logPath:          opts.LogPath,
+		relay:            opts.Relay,
+		maxAlerts:        maxAlerts,
+		reasm:            NewReassembler(opts.ReasmTTL),
+		alerts:           make([]AlertRecord, 0, min(maxAlerts, 64)),
+		sessions:         map[string]*readSession{},
+		agents:           map[string]*RemoteAgent{},
+		revokedAgents:    map[string]bool{},
+		revokedAgentKeys: map[string]bool{},
+		commands:         make([]*SeriousCommand, 0, 32),
+		policies:         make([]FleetPolicyEntry, 0, 16),
+		enrollTokens:     make([]EnrollToken, 0, 8),
+		seenAgentSigs:    map[string]int64{},
 	}
 	if d.logPath != "" {
 		d.loadExistingAlerts()
@@ -254,8 +266,14 @@ func (h *alertHistory) Pop() any {
 	return rec
 }
 
+// BoardSignPubKey returns the dashboard's Ed25519 identity public key used
+// to sign command-poll responses so MITM relays cannot forge sealed commands.
+func (d *Dashboard) BoardSignPubKey() ed25519.PublicKey {
+	return append(ed25519.PublicKey(nil), d.boardSignPub...)
+}
+
 func (d *Dashboard) loadExistingAlerts() {
-	f, err := os.Open(d.logPath)
+	f, _, err := safefs.OpenNoFollow(d.logPath)
 	if err != nil {
 		return
 	}
@@ -516,12 +534,7 @@ func (d *Dashboard) appendLog(rec AlertRecord) {
 		return
 	}
 	line = append(line, '\n')
-	f, err := os.OpenFile(d.logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return
-	}
-	_, _ = f.Write(line)
-	_ = f.Close()
+	_ = appendFileNoFollow(d.logPath, line)
 }
 
 // Alerts returns up to limit most recent alerts (newest first).
@@ -600,6 +613,7 @@ func (d *Dashboard) Health() HealthStatus {
 func (d *Dashboard) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", d.handleIndex)
+	mux.HandleFunc("/dashboard.js", d.handleDashboardJS)
 	mux.HandleFunc("/api/v1/pubkey", d.handlePubKey)
 
 	// Zero-Trust Double 8-Digit TOTP authentication endpoints.
@@ -865,7 +879,12 @@ func (d *Dashboard) handleChallenge(w http.ResponseWriter, r *http.Request) {
 		digest = ComputeActionDigest("command:cancel", nil, req.CommandID, req.Reason)
 		targetScope = req.CommandID
 	case PermRelaySend:
-		digest = ComputeActionDigest(PermRelaySend, req.Targets, req.Artifact, req.Reason)
+		sumHex := strings.ToLower(strings.TrimSpace(req.PayloadSHA256))
+		if raw, err := hex.DecodeString(sumHex); err != nil || len(raw) != sha256.Size {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "payload_sha256 (64-char hex) is required for relay:send"})
+			return
+		}
+		digest = ComputeActionDigest(PermRelaySend, nil, req.Artifact+"|sha256:"+sumHex, req.Reason)
 	case PermACLManage:
 		digest = ComputeActionDigest(PermACLManage, req.Targets, req.Artifact, req.Reason)
 		targetScope = formatTargetsScope(req.Targets)
@@ -1066,11 +1085,27 @@ func (d *Dashboard) handleSubmitSeriousCommand(w http.ResponseWriter, r *http.Re
 
 	d.mu.Lock()
 	if len(d.commands) >= maxCommands {
-		d.commands = append(d.commands[1:], cmd)
-	} else {
-		d.commands = append(d.commands, cmd)
+		evictIdx := -1
+		for i, c := range d.commands {
+			if c.Status == "completed" || c.Status == "cancelled" || c.Status == "failed" || c.Status == "partial" {
+				evictIdx = i
+				break
+			}
+		}
+		if evictIdx < 0 {
+			d.mu.Unlock()
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "command queue full (no terminal commands to evict)"})
+			return
+		}
+		d.commands = append(d.commands[:evictIdx], d.commands[evictIdx+1:]...)
 	}
-	_ = d.saveStateLocked()
+	d.commands = append(d.commands, cmd)
+	if serr := d.saveStateLocked(); serr != nil {
+		d.commands = d.commands[:len(d.commands)-1] // audit:ok rollback of append on line above
+		d.mu.Unlock()
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persist state failed"})
+		return
+	}
 	d.mu.Unlock()
 
 	d.audit.Record(user.Username, clientIP, perm, req.Targets, cmd.CommandID, req.ChallengeID, "allow", "status="+status+" reason="+cmd.Reason)
@@ -1141,12 +1176,20 @@ func (d *Dashboard) handleApproveCommand(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	prevApprovers := append([]string(nil), targetCmd.Approvers...)
+	prevStatus := targetCmd.Status
 	targetCmd.Approvers = append(targetCmd.Approvers, user.Username)
 	if len(targetCmd.Approvers) >= targetCmd.RequiredQuorum {
 		targetCmd.Status = "queued"
 	}
+	if serr := d.saveStateLocked(); serr != nil {
+		targetCmd.Approvers = prevApprovers
+		targetCmd.Status = prevStatus
+		d.mu.Unlock()
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persist state failed"})
+		return
+	}
 	cp := *targetCmd
-	_ = d.saveStateLocked()
 	d.mu.Unlock()
 
 	d.audit.Record(user.Username, clientIP, "command:approve", cp.Targets, cp.CommandID, req.ChallengeID, "allow", "quorum reached; status="+cp.Status)
@@ -1211,7 +1254,7 @@ func (d *Dashboard) handleAgentRegister(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid signature"})
 		return
 	}
-	msg := fmt.Sprintf("register|%s|%d", req.AgentID, req.Timestamp)
+	msg := registerCanonicalMsg(req.AgentID, req.Timestamp, req.PQPubKeyText, req.Group, req.EnrollToken)
 	if !ed25519.Verify(ed25519.PublicKey(pubRaw), []byte(msg), sig) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "agent signature verification failed"})
 		return
@@ -1224,10 +1267,12 @@ func (d *Dashboard) handleAgentRegister(w http.ResponseWriter, r *http.Request) 
 
 	clientIP := ResolveClientIP(r, d.cf)
 	now := time.Now().UTC()
+	pubHash := ed25519PubKeyHashHex(pubRaw)
 	d.mu.Lock()
-	if !d.recordAgentSigLocked("reg|"+req.AgentID+"|"+strings.TrimSpace(req.SignatureB64), now.Unix()) {
+	if d.revokedAgents[req.AgentID] || d.revokedAgentKeys[pubHash] {
 		d.mu.Unlock()
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "replayed agent registration request"})
+		d.audit.Record(req.AgentID, clientIP, "agent:register", []string{req.AgentID}, "", "", "deny", "agent or public key is revoked")
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "agent or signing key has been revoked"})
 		return
 	}
 	existing, already := d.agents[req.AgentID]
@@ -1243,7 +1288,14 @@ func (d *Dashboard) handleAgentRegister(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "agent is suspended"})
 		return
 	}
-	assignedGroup := strings.TrimSpace(req.Group)
+	var assignedGroup string
+	if already {
+		// Group is admin-controlled via handleAgentSetGroup; agents cannot
+		// reassign themselves on re-registration.
+		assignedGroup = existing.Group
+	} else {
+		assignedGroup = strings.TrimSpace(req.Group)
+	}
 	if !already && d.requireEnroll {
 		rawTok := strings.TrimSpace(req.EnrollToken)
 		if rawTok == "" {
@@ -1260,12 +1312,15 @@ func (d *Dashboard) handleAgentRegister(w http.ResponseWriter, r *http.Request) 
 			assignedGroup = tokGroup
 		}
 	}
+	// Record replay marker only after auth + enrollment token validation so
+	// unauthenticated requests cannot saturate seenAgentSigs.
+	if !d.recordAgentSigLocked("reg|"+req.AgentID+"|"+strings.TrimSpace(req.SignatureB64), now.Unix()) {
+		d.mu.Unlock()
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "replayed agent registration request"})
+		return
+	}
 	if assignedGroup == "" {
-		if already && existing.Group != "" {
-			assignedGroup = existing.Group
-		} else {
-			assignedGroup = "default"
-		}
+		assignedGroup = "default"
 	}
 	if !already && len(d.agents) >= maxAgents {
 		d.mu.Unlock()
@@ -1276,6 +1331,7 @@ func (d *Dashboard) handleAgentRegister(w http.ResponseWriter, r *http.Request) 
 	if already && existing.Status != "" {
 		status = existing.Status
 	}
+	prevAgent := existing
 	d.agents[req.AgentID] = &RemoteAgent{
 		AgentID:     req.AgentID,
 		Hostname:    req.Hostname,
@@ -1290,7 +1346,16 @@ func (d *Dashboard) handleAgentRegister(w http.ResponseWriter, r *http.Request) 
 		Ed25519Pub:  pubRaw,
 		PQPublicKey: pqPub,
 	}
-	_ = d.saveStateLocked()
+	if serr := d.saveStateLocked(); serr != nil {
+		if already {
+			d.agents[req.AgentID] = prevAgent
+		} else {
+			delete(d.agents, req.AgentID)
+		}
+		d.mu.Unlock()
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persist state failed"})
+		return
+	}
 	d.mu.Unlock()
 
 	d.audit.Record(req.AgentID, clientIP, "agent:register", []string{req.AgentID}, "", "", "allow", "transport="+req.Transport)
@@ -1349,6 +1414,7 @@ func (d *Dashboard) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 	agentPQ := agent.PQPublicKey
 
 	pending := make([]SeriousCommand, 0)
+	pendingPtrs := make([]*SeriousCommand, 0)
 	for _, cmd := range d.commands {
 		if cmd.Status != "queued" && cmd.Status != "dispatched" {
 			continue
@@ -1357,11 +1423,8 @@ func (d *Dashboard) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if agentMatchesTargets(agent, cmd.Targets) {
-			cmd.dispatchedAgents[agent.AgentID] = true
-			if cmd.Status == "queued" {
-				cmd.Status = "dispatched"
-			}
 			pending = append(pending, *cmd)
+			pendingPtrs = append(pendingPtrs, cmd)
 		}
 	}
 	matchedPolicies := make([]FleetPolicyEntry, 0)
@@ -1369,9 +1432,6 @@ func (d *Dashboard) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 		if agentMatchesTargets(agent, pol.Targets) {
 			matchedPolicies = append(matchedPolicies, pol)
 		}
-	}
-	if len(pending) > 0 {
-		_ = d.saveStateLocked()
 	}
 	d.mu.Unlock()
 
@@ -1385,11 +1445,43 @@ func (d *Dashboard) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "pq seal commands"})
 		return
 	}
+	if len(pendingPtrs) > 0 {
+		d.mu.Lock()
+		type prevState struct {
+			cmd    *SeriousCommand
+			status string
+		}
+		var saved []prevState
+		for _, cmd := range pendingPtrs {
+			saved = append(saved, prevState{cmd: cmd, status: cmd.Status})
+			cmd.dispatchedAgents[req.AgentID] = true
+			if cmd.Status == "queued" {
+				cmd.Status = "dispatched"
+			}
+		}
+		if serr := d.saveStateLocked(); serr != nil {
+			for _, ps := range saved {
+				delete(ps.cmd.dispatchedAgents, req.AgentID)
+				ps.cmd.Status = ps.status
+			}
+			d.mu.Unlock()
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persist state failed"})
+			return
+		}
+		d.mu.Unlock()
+	}
+	envB64 := base64.StdEncoding.EncodeToString(sealed)
+	respTS := time.Now().UTC().Unix()
+	pollRespMsg := pollRespCanonicalMsg(req.AgentID, respTS, envB64)
+	serverSig := ed25519.Sign(d.boardSignPriv, []byte(pollRespMsg))
 	writeJSON(w, http.StatusOK, map[string]any{
-		"cipher_suite":    CipherSuite,
-		"count":           len(pending),
-		"pq_envelope_b64": base64.StdEncoding.EncodeToString(sealed),
-		"policies":        matchedPolicies,
+		"cipher_suite":      CipherSuite,
+		"count":             len(pending),
+		"pq_envelope_b64":   envB64,
+		"policies":          matchedPolicies,
+		"server_timestamp":  respTS,
+		"board_ed25519_pub": base64.StdEncoding.EncodeToString(d.boardSignPub),
+		"server_sig_b64":    base64.StdEncoding.EncodeToString(serverSig),
 	})
 }
 
@@ -1424,10 +1516,16 @@ func (d *Dashboard) handleAgentAck(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unknown agent"})
 		return
 	}
-	msg := fmt.Sprintf("ack|%s|%s|%s|%d", req.AgentID, req.CommandID, req.Status, req.Timestamp)
+	msg := ackCanonicalMsg(req.AgentID, req.CommandID, req.Status, req.Detail, req.Timestamp)
 	if !ed25519.Verify(ed25519.PublicKey(agent.Ed25519Pub), []byte(msg), sig) {
 		d.mu.Unlock()
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "agent signature invalid"})
+		return
+	}
+	if agent.Status == "suspended" {
+		d.mu.Unlock()
+		d.audit.Record(req.AgentID, clientIP, "agent:ack", []string{req.AgentID}, req.CommandID, "", "deny", "agent is suspended")
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "agent is suspended"})
 		return
 	}
 	if !d.recordAgentSigLocked("ack|"+req.AgentID+"|"+req.CommandID+"|"+strings.TrimSpace(req.SignatureB64), time.Now().UTC().Unix()) {
@@ -1435,72 +1533,119 @@ func (d *Dashboard) handleAgentAck(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "replayed agent ack request"})
 		return
 	}
+	var targetCmd *SeriousCommand
 	for _, cmd := range d.commands {
 		if cmd.CommandID == req.CommandID {
-			if cmd.AgentReceipts == nil {
-				cmd.AgentReceipts = map[string]string{}
-			}
-			cmd.AgentReceipts[req.AgentID] = req.Status + ": " + req.Detail
-			if cmd.Action == PermCommandIsolate && strings.EqualFold(req.Status, "executed") {
-				if strings.EqualFold(strings.TrimSpace(cmd.Artifact), "unisolate") {
-					agent.Status = "active"
-				} else {
-					agent.Status = "isolated"
-				}
-			}
-			allAcked := true
-			for _, a := range d.agents {
-				if a.Status == "suspended" {
-					continue
-				}
-				if agentMatchesTargets(a, cmd.Targets) {
-					if _, done := cmd.AgentReceipts[a.AgentID]; !done {
-						allAcked = false
-						break
-					}
-				}
-			}
-			if allAcked {
-				anyOK, anyFail := false, false
-				for _, rcpt := range cmd.AgentReceipts {
-					if strings.HasPrefix(strings.ToLower(rcpt), "failed:") || strings.HasPrefix(strings.ToLower(rcpt), "error:") {
-						anyFail = true
-					} else {
-						anyOK = true
-					}
-				}
-				switch {
-				case anyFail && !anyOK:
-					cmd.Status = "failed"
-				case anyFail && anyOK:
-					cmd.Status = "partial"
-				default:
-					cmd.Status = "completed"
-				}
-			}
+			targetCmd = cmd
 			break
 		}
 	}
-	_ = d.saveStateLocked()
+	if targetCmd == nil {
+		d.mu.Unlock()
+		d.audit.Record(req.AgentID, clientIP, "agent:ack", []string{req.AgentID}, req.CommandID, "", "deny", "unknown command id")
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "command not found"})
+		return
+	}
+	if targetCmd.Status != "queued" && targetCmd.Status != "dispatched" {
+		d.mu.Unlock()
+		d.audit.Record(req.AgentID, clientIP, "agent:ack", []string{req.AgentID}, req.CommandID, "", "deny", "command status "+targetCmd.Status+" does not accept acks")
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "command is not active"})
+		return
+	}
+	if !agentMatchesTargets(agent, targetCmd.Targets) && !targetCmd.dispatchedAgents[agent.AgentID] {
+		d.mu.Unlock()
+		d.audit.Record(req.AgentID, clientIP, "agent:ack", []string{req.AgentID}, req.CommandID, "", "deny", "agent not targeted by command")
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "agent is not a target of this command"})
+		return
+	}
+	prevReceipt, hadReceipt := targetCmd.AgentReceipts[req.AgentID]
+	prevCmdStatus := targetCmd.Status
+	prevAgentStatus := agent.Status
+	if targetCmd.AgentReceipts == nil {
+		targetCmd.AgentReceipts = map[string]string{}
+	}
+	targetCmd.AgentReceipts[req.AgentID] = req.Status + ": " + req.Detail
+	if targetCmd.Action == PermCommandIsolate && strings.EqualFold(req.Status, "executed") {
+		if strings.EqualFold(strings.TrimSpace(targetCmd.Artifact), "unisolate") {
+			agent.Status = "active"
+		} else {
+			agent.Status = "isolated"
+		}
+	}
+	allAcked := true
+	for _, a := range d.agents {
+		if a.Status == "suspended" {
+			continue
+		}
+		if agentMatchesTargets(a, targetCmd.Targets) {
+			if _, done := targetCmd.AgentReceipts[a.AgentID]; !done {
+				allAcked = false
+				break
+			}
+		}
+	}
+	if allAcked {
+		anyOK, anyFail := false, false
+		for _, rcpt := range targetCmd.AgentReceipts {
+			if strings.HasPrefix(strings.ToLower(rcpt), "failed:") || strings.HasPrefix(strings.ToLower(rcpt), "error:") {
+				anyFail = true
+			} else {
+				anyOK = true
+			}
+		}
+		switch {
+		case anyFail && !anyOK:
+			targetCmd.Status = "failed"
+		case anyFail && anyOK:
+			targetCmd.Status = "partial"
+		default:
+			targetCmd.Status = "completed"
+		}
+	}
+	if serr := d.saveStateLocked(); serr != nil {
+		if hadReceipt {
+			targetCmd.AgentReceipts[req.AgentID] = prevReceipt
+		} else {
+			delete(targetCmd.AgentReceipts, req.AgentID)
+		}
+		targetCmd.Status = prevCmdStatus
+		agent.Status = prevAgentStatus
+		d.mu.Unlock()
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persist state failed"})
+		return
+	}
 	d.mu.Unlock()
 
 	d.audit.Record(req.AgentID, clientIP, "agent:ack", []string{req.AgentID}, req.CommandID, "", "allow", req.Status+": "+req.Detail)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "recorded"})
 }
 
+const maxSeenAgentSigs = 16384
+
+func totpErrStatus(err error) int {
+	if errors.Is(err, ErrRateLimited) {
+		return http.StatusTooManyRequests
+	}
+	return http.StatusUnauthorized
+}
+
 func (d *Dashboard) recordAgentSigLocked(key string, nowUnix int64) bool {
 	if d.seenAgentSigs == nil {
 		d.seenAgentSigs = map[string]int64{}
 	}
-	if len(d.seenAgentSigs) > 1024 {
+	if ts, exists := d.seenAgentSigs[key]; exists && nowUnix-ts <= 600 {
+		return false
+	}
+	if len(d.seenAgentSigs) >= maxSeenAgentSigs {
 		for k, ts := range d.seenAgentSigs {
 			if nowUnix-ts > 600 {
 				delete(d.seenAgentSigs, k)
 			}
 		}
-	}
-	if ts, exists := d.seenAgentSigs[key]; exists && nowUnix-ts <= 600 {
-		return false
+		// Never evict active replay-window entries: fail closed when saturated.
+		if len(d.seenAgentSigs) >= maxSeenAgentSigs {
+			return false
+		}
 	}
 	d.seenAgentSigs[key] = nowUnix
 	return true
@@ -1546,8 +1691,19 @@ func (d *Dashboard) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 	_, _ = io.WriteString(w, dashboardHTML)
+}
+
+func (d *Dashboard) handleDashboardJS(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = io.WriteString(w, dashboardJS) // audit:ok response headers already committed; client disconnect is unrecoverable
 }
 
 func (d *Dashboard) handlePubKey(w http.ResponseWriter, r *http.Request) {
@@ -1690,7 +1846,9 @@ func (d *Dashboard) handleRelaySend(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid relay request"})
 			return
 		}
-		digest := ComputeActionDigest(PermRelaySend, nil, req.Artifact, req.Reason)
+		payloadSum := sha256.Sum256(bytes.TrimSpace(req.Payload))
+		boundArtifact := req.Artifact + "|sha256:" + hex.EncodeToString(payloadSum[:])
+		digest := ComputeActionDigest(PermRelaySend, nil, boundArtifact, req.Reason)
 		user := d.acl.Lookup(req.Username)
 		if err := d.totp.Verify(req.ChallengeID, req.Username, req.TOTP1, req.TOTP2, PermRelaySend, digest, clientIP, user); err != nil {
 			d.audit.Record(req.Username, clientIP, PermRelaySend, nil, "", req.ChallengeID, "deny", err.Error())
@@ -1928,7 +2086,7 @@ func (d *Dashboard) handleAgentSetGroup(w http.ResponseWriter, r *http.Request) 
 	user := d.acl.Lookup(req.Username)
 	if err := d.totp.Verify(req.ChallengeID, req.Username, req.TOTP1, req.TOTP2, PermACLManage, digest, clientIP, user); err != nil {
 		d.audit.Record(req.Username, clientIP, PermACLManage, []string{req.AgentID}, "", req.ChallengeID, "deny", err.Error())
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+		writeJSON(w, totpErrStatus(err), map[string]string{"error": err.Error()})
 		return
 	}
 	if _, err := d.acl.Authorize(req.Username, PermACLManage, []string{req.AgentID}, clientIP, time.Now().UTC()); err != nil {
@@ -1943,9 +2101,15 @@ func (d *Dashboard) handleAgentSetGroup(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "agent not found"})
 		return
 	}
+	prevGroup := ag.Group
 	ag.Group = strings.TrimSpace(req.Group)
+	if serr := d.saveStateLocked(); serr != nil {
+		ag.Group = prevGroup
+		d.mu.Unlock()
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persist state failed"})
+		return
+	}
 	cp := *ag
-	_ = d.saveStateLocked()
 	d.mu.Unlock()
 	d.audit.Record(user.Username, clientIP, PermACLManage, []string{req.AgentID}, "", req.ChallengeID, "allow", "reassigned agent group -> "+cp.Group)
 	writeJSON(w, http.StatusOK, cp)
@@ -1983,7 +2147,7 @@ func (d *Dashboard) handleAgentRevoke(w http.ResponseWriter, r *http.Request) {
 	user := d.acl.Lookup(req.Username)
 	if err := d.totp.Verify(req.ChallengeID, req.Username, req.TOTP1, req.TOTP2, PermACLManage, digest, clientIP, user); err != nil {
 		d.audit.Record(req.Username, clientIP, PermACLManage, []string{req.AgentID}, "", req.ChallengeID, "deny", err.Error())
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+		writeJSON(w, totpErrStatus(err), map[string]string{"error": err.Error()})
 		return
 	}
 	if _, err := d.acl.Authorize(req.Username, PermACLManage, []string{req.AgentID}, clientIP, time.Now().UTC()); err != nil {
@@ -1992,16 +2156,31 @@ func (d *Dashboard) handleAgentRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.mu.Lock()
-	_, existed := d.agents[req.AgentID]
-	delete(d.agents, req.AgentID)
-	if existed {
-		_ = d.saveStateLocked()
-	}
-	d.mu.Unlock()
+	ag, existed := d.agents[req.AgentID]
 	if !existed {
+		d.mu.Unlock()
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "agent not found"})
 		return
 	}
+	pubHash := ed25519PubKeyHashHex(ag.Ed25519Pub)
+	prevRevAgent := d.revokedAgents[req.AgentID]
+	prevRevKey := d.revokedAgentKeys[pubHash]
+	d.revokedAgents[req.AgentID] = true
+	d.revokedAgentKeys[pubHash] = true
+	delete(d.agents, req.AgentID)
+	if serr := d.saveStateLocked(); serr != nil {
+		d.agents[req.AgentID] = ag
+		if !prevRevAgent {
+			delete(d.revokedAgents, req.AgentID)
+		}
+		if !prevRevKey {
+			delete(d.revokedAgentKeys, pubHash)
+		}
+		d.mu.Unlock()
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persist state failed"})
+		return
+	}
+	d.mu.Unlock()
 	d.audit.Record(user.Username, clientIP, PermACLManage, []string{req.AgentID}, "", req.ChallengeID, "allow", "revoked agent: "+reason)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked", "agent_id": req.AgentID})
 }
@@ -2041,11 +2220,13 @@ func (d *Dashboard) handleACLUsers(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "new_user and role are required"})
 			return
 		}
-		digest := ComputeActionDigest(PermACLManage, req.AllowedAgents, req.NewUser+":"+req.Role, "acl:add-user")
+		sortedCIDRs := append([]string(nil), req.AllowedCIDRs...)
+		slices.Sort(sortedCIDRs)
+		digest := ComputeActionDigest(PermACLManage, req.AllowedAgents, req.NewUser+":"+req.Role, "acl:add-user|cidrs="+strings.Join(sortedCIDRs, ","))
 		admin := d.acl.Lookup(req.Username)
 		if err := d.totp.Verify(req.ChallengeID, req.Username, req.TOTP1, req.TOTP2, PermACLManage, digest, clientIP, admin); err != nil {
 			d.audit.Record(req.Username, clientIP, PermACLManage, []string{req.NewUser}, "", req.ChallengeID, "deny", err.Error())
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			writeJSON(w, totpErrStatus(err), map[string]string{"error": err.Error()})
 			return
 		}
 		if _, err := d.acl.Authorize(req.Username, PermACLManage, nil, clientIP, time.Now().UTC()); err != nil {
@@ -2104,7 +2285,7 @@ func (d *Dashboard) handleACLRevoke(w http.ResponseWriter, r *http.Request) {
 	admin := d.acl.Lookup(req.Username)
 	if err := d.totp.Verify(req.ChallengeID, req.Username, req.TOTP1, req.TOTP2, PermACLManage, digest, clientIP, admin); err != nil {
 		d.audit.Record(req.Username, clientIP, PermACLManage, []string{req.TargetUser}, "", req.ChallengeID, "deny", err.Error())
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+		writeJSON(w, totpErrStatus(err), map[string]string{"error": err.Error()})
 		return
 	}
 	if _, err := d.acl.Authorize(req.Username, PermACLManage, nil, clientIP, time.Now().UTC()); err != nil {

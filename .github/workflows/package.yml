@@ -153,8 +153,14 @@ jobs:
             # re-run after publication) — require its sha256 to match the
             # release SHA256SUMS cau-<version>.tar.gz entry, failing otherwise.
             orig="../cau_${upver}.orig.tar.gz"
-            tar -C "$GITHUB_WORKSPACE" --exclude=./.git --exclude=./debian \
+            tar -C "$GITHUB_WORKSPACE" \
+              --exclude=./.git --exclude=./debian \
               --exclude=./dist --exclude=./eval-out \
+              --exclude=./cau --exclude=./cau-mcp --exclude=./cau-kernel \
+              --exclude=./aptrepo \
+              --exclude='*.deb' --exclude='*.udeb' \
+              --exclude='*.dsc' --exclude='*.debian.tar.*' \
+              --exclude='*.build' --exclude='*.buildinfo' --exclude='*.changes' \
               --transform "s|^\./|cau-${upver}/|" \
               -czf "$orig" .
             verify_dir=$(mktemp -d)
@@ -381,7 +387,7 @@ jobs:
 
   release-layout:
     name: verify the release layout of the built packages
-    needs: [debian, kali, arch]
+    needs: [debian, kali, arch, rpm]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

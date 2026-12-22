@@ -27,15 +27,18 @@
 package model
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"io"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/s-b-repo/cau/internal/release"
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 // SchemaVersion is the registry document format version this package reads
@@ -99,6 +102,10 @@ func Parse(data []byte) (*Registry, error) {
 	if err := dec.Decode(&r); err != nil {
 		return nil, fmt.Errorf("model: parse registry: %w", err)
 	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("model: parse registry: unexpected trailing data")
+	}
 	if r.SchemaVersion != "" && r.SchemaVersion != SchemaVersion {
 		return nil, fmt.Errorf("model: unsupported schema_version %q (this build understands %q)", r.SchemaVersion, SchemaVersion)
 	}
@@ -133,11 +140,20 @@ func (r *Registry) validate() error {
 		if !isSHA256(m.SHA256) {
 			return fmt.Errorf("model: %s has a malformed sha256 %q", m.ID(), m.SHA256)
 		}
+		if m.Size < 0 {
+			return fmt.Errorf("model: %s has a negative size %d", m.ID(), m.Size)
+		}
 		if m.SBOM == "" || m.SBOMSHA256 == "" {
 			return fmt.Errorf("model: %s has no SBOM: an artifact nobody can account for is an artifact nobody can trust", m.ID())
 		}
+		if !isSHA256(m.SBOMSHA256) {
+			return fmt.Errorf("model: %s has a malformed sbom_sha256 %q", m.ID(), m.SBOMSHA256)
+		}
 		if m.Card == "" || m.CardSHA256 == "" {
 			return fmt.Errorf("model: %s has no model card", m.ID())
+		}
+		if !isSHA256(m.CardSHA256) {
+			return fmt.Errorf("model: %s has a malformed card_sha256 %q", m.ID(), m.CardSHA256)
 		}
 		if seen[m.ID()] {
 			return fmt.Errorf("model: %s is listed twice", m.ID())
@@ -156,10 +172,14 @@ func checkRelative(rel string) error {
 	if rel == "" {
 		return errors.New("the path is empty")
 	}
-	if filepath.IsAbs(rel) || strings.HasPrefix(rel, "/") {
+	if filepath.IsAbs(rel) || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, `\`) {
 		return errors.New("the path is absolute")
 	}
-	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+	if len(rel) >= 2 && ((rel[0] >= 'a' && rel[0] <= 'z') || (rel[0] >= 'A' && rel[0] <= 'Z')) && rel[1] == ':' {
+		return errors.New("the path is absolute")
+	}
+	norm := strings.ReplaceAll(rel, `\`, "/")
+	for _, part := range strings.Split(norm, "/") {
 		if part == ".." {
 			return errors.New("the path climbs out of the registry directory")
 		}
@@ -331,21 +351,20 @@ func checkArtifact(m Model, root, kind, rel, wantSHA string, wantSize int64) []P
 	if !within(root, path) {
 		return []Problem{{Model: m.ID(), Kind: kind, Message: fmt.Sprintf("%s names a path outside the registry", rel)}}
 	}
-	info, err := os.Stat(path)
+	f, info, err := safefs.OpenNoFollow(path)
 	if err != nil {
 		return []Problem{{Model: m.ID(), Kind: kind, Message: fmt.Sprintf("cannot read %s: %v", rel, err)}}
 	}
-	if info.IsDir() {
-		return []Problem{{Model: m.ID(), Kind: kind, Message: fmt.Sprintf("%s is a directory", rel)}}
-	}
+	defer f.Close()
 	if wantSize > 0 && info.Size() != wantSize {
 		out = append(out, Problem{Model: m.ID(), Kind: kind,
 			Message: fmt.Sprintf("%s is %d bytes, the registry says %d", rel, info.Size(), wantSize)})
 	}
-	sum, err := release.DigestFile(path)
-	if err != nil {
-		return append(out, Problem{Model: m.ID(), Kind: kind, Message: err.Error()})
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return append(out, Problem{Model: m.ID(), Kind: kind, Message: fmt.Sprintf("read %s: %v", rel, err)})
 	}
+	sum := hex.EncodeToString(h.Sum(nil))
 	if !strings.EqualFold(sum, wantSHA) {
 		out = append(out, Problem{Model: m.ID(), Kind: kind,
 			Message: fmt.Sprintf("%s hashes to %s, the registry says %s", rel, short(sum), short(wantSHA))})

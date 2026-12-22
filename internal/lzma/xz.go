@@ -267,7 +267,10 @@ func (d *decoder) xzStream(in []byte, rep *Report) (int, error) {
 // uncompressed size, the two figures the index must repeat.
 func (d *decoder) xzBlock(in []byte, checkID byte, checkSize int) (n int, unpadded, uncompressed uint64, err error) {
 	headerLen := (int(in[0]) + 1) * 4
-	if headerLen > len(in) {
+	if headerLen < 8 || headerLen > len(in) {
+		if headerLen < 8 {
+			return 0, 0, 0, ErrCorrupt
+		}
 		return 0, 0, 0, ErrTruncated
 	}
 	hdr := in[:headerLen]
@@ -280,17 +283,24 @@ func (d *decoder) xzBlock(in []byte, checkID byte, checkSize int) (n int, unpadd
 	}
 	numFilters := int(bflags&0x03) + 1
 	p := 2
+	hdrEnd := headerLen - 4
 	var compSize, uncompSize uint64
 	hasComp, hasUncomp := bflags&0x40 != 0, bflags&0x80 != 0
 	if hasComp {
-		v, k, ok := varint(hdr[p : headerLen-4])
+		if p >= hdrEnd {
+			return 0, 0, 0, ErrCorrupt
+		}
+		v, k, ok := varint(hdr[p:hdrEnd])
 		if !ok || v == 0 {
 			return 0, 0, 0, ErrCorrupt
 		}
 		compSize, p = v, p+k
 	}
 	if hasUncomp {
-		v, k, ok := varint(hdr[p : headerLen-4])
+		if p >= hdrEnd {
+			return 0, 0, 0, ErrCorrupt
+		}
+		v, k, ok := varint(hdr[p:hdrEnd])
 		if !ok {
 			return 0, 0, 0, ErrCorrupt
 		}
@@ -298,16 +308,25 @@ func (d *decoder) xzBlock(in []byte, checkID byte, checkSize int) (n int, unpadd
 	}
 	var dictSize uint32
 	for i := 0; i < numFilters; i++ {
-		id, k, ok := varint(hdr[p : headerLen-4])
+		if p >= hdrEnd {
+			return 0, 0, 0, ErrCorrupt
+		}
+		id, k, ok := varint(hdr[p:hdrEnd])
 		if !ok {
 			return 0, 0, 0, ErrCorrupt
 		}
 		p += k
-		propLen, k, ok := varint(hdr[p : headerLen-4])
-		if !ok || propLen > uint64(headerLen-4-p) {
+		if p >= hdrEnd {
+			return 0, 0, 0, ErrCorrupt
+		}
+		propLen, k, ok := varint(hdr[p:hdrEnd])
+		if !ok {
 			return 0, 0, 0, ErrCorrupt
 		}
 		p += k
+		if propLen > uint64(hdrEnd-p) {
+			return 0, 0, 0, ErrCorrupt
+		}
 		props := hdr[p : p+int(propLen)]
 		p += int(propLen)
 		if numFilters != 1 || id != xzFilterLZMA2 {

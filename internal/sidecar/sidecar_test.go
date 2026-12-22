@@ -2,6 +2,7 @@ package sidecar
 
 import (
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -151,6 +152,49 @@ func TestAClientThatNeverSpeaksDoesNotStopTheSidecar(t *testing.T) {
 	c := &Client{Socket: sock, Timeout: 5 * time.Second}
 	if _, err := c.Score(Request{Model: "m@1"}); err != nil {
 		t.Fatalf("the sidecar stopped serving: %v", err)
+	}
+}
+
+func TestListenRefusesNonSocketAndRestrictsPerms(t *testing.T) {
+	dir := t.TempDir()
+
+	// Regular file must never be removed.
+	reg := filepath.Join(dir, "victim.txt")
+	if err := os.WriteFile(reg, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Listen(reg); err == nil {
+		t.Fatal("Listen replaced a regular file")
+	}
+	if got, err := os.ReadFile(reg); err != nil || string(got) != "keep" {
+		t.Fatalf("victim file changed: %q err=%v", got, err)
+	}
+
+	// Symlink must never be removed or followed.
+	link := filepath.Join(dir, "link.sock")
+	if err := os.Symlink(reg, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Listen(link); err == nil {
+		t.Fatal("Listen replaced a symlink")
+	}
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatalf("symlink was removed: %v", err)
+	}
+
+	// Newly bound socket must be restricted to 0600.
+	sock := filepath.Join(dir, "ok.sock")
+	l, err := Listen(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	fi, err := os.Lstat(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("socket perm = %04o, want 0600", perm)
 	}
 }
 

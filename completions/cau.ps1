@@ -15,23 +15,23 @@ Register-ArgumentCompleter -Native -CommandName @('cau', 'cau.exe') -ScriptBlock
         'firmware', 'boot-scan', 'hwid', 'ps', 'net',
         'persist', 'defend', 'installed', 'inventory', 'patches',
         'posture', 'notify', 'pq-icmp', 'capabilities', 'feed', 'intake',
-        'update', 'selftest', 'verify-self', 'bundle', 'completion',
+        'update', 'selftest', 'verify-self', 'diag', 'bundle', 'completion',
         'version', 'help'
     )
 
     $subCommands = @{
-        'eval'       = @('validate', 'run', 'gate', 'report', 'temporal', 'help')
-        'heldout'    = @('pull', 'list', 'verify', 'help')
+        'eval'       = @('validate', 'run', 'report', 'diff', 'gate', 'temporal', 'policy', 'help')
+        'heldout'    = @('init', 'pull', 'add', 'remove', 'list', 'manifest', 'help')
         'rules'      = @('lint', 'list')
         'quarantine' = @('add', 'list', 'restore', 'verify', 'delete', 'help')
         'canary'     = @('plant', 'check')
         'evasion'    = @('report', 'bench')
-        'model'      = @('list', 'verify', 'promote', 'rollback')
+        'model'      = @('list', 'verify', 'promote', 'rollback', 'card', 'score')
         'firmware'   = @('scan')
-        'net'        = @('block', 'unblock', 'blocks', 'clear', 'dns')
+        'net'        = @('block', 'unblock', 'blocks', 'clear', 'isolate', 'unisolate', 'dns')
         'feed'       = @('list', 'check', 'update')
-        'pq-icmp'    = @('keygen', 'acl', 'dashboard', 'send', 'fetch', 'command', 'tunnel', 'deploy', 'help')
-        'bundle'     = @('update', 'checksums', 'sbom')
+        'pq-icmp'    = @('keygen', 'acl', 'dashboard', 'agent', 'send', 'fetch', 'command', 'tunnel', 'deploy', 'help')
+        'bundle'     = @('update', 'checksums', 'sbom', 'keygen')
         'completion' = @('bash', 'zsh', 'fish', 'powershell')
     }
 

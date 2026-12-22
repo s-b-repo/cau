@@ -85,6 +85,9 @@ func cmdFirmwareScan(args []string, stdout, stderr io.Writer) int {
 	if *format != "text" && *format != "json" {
 		return fail(stderr, report.ExitUsage, "--format must be text or json")
 	}
+	if *failOn != "none" && *failOn != "heuristic" && *failOn != "malicious" {
+		return fail(stderr, report.ExitUsage, "--fail-on must be none, heuristic or malicious")
+	}
 	if fs.NArg() == 0 {
 		return fail(stderr, report.ExitUsage, "firmware scan takes at least one image file")
 	}
@@ -101,17 +104,22 @@ func cmdFirmwareScan(args []string, stdout, stderr io.Writer) int {
 	defer closer()
 
 	results := make([]firmwareScanResult, 0, fs.NArg())
-	detected := false
+	heuristicHit := false
+	maliciousHit := false
+	runFailed := false
 	for _, path := range fs.Args() {
-		res, hit, err := scanFirmwareImage(e, path, limits)
+		res, hHit, mHit, err := scanFirmwareImage(e, path, limits)
 		if err != nil {
-			fmt.Fprintf(stderr, "[ERROR] %v\n", err)
-			detected = true
+			fmt.Fprintf(stderr, "[ERROR] %s\n", report.TermSafe(err.Error()))
+			runFailed = true
 			continue
 		}
 		results = append(results, *res)
-		if hit {
-			detected = true
+		if hHit {
+			heuristicHit = true
+		}
+		if mHit {
+			maliciousHit = true
 		}
 	}
 
@@ -124,14 +132,18 @@ func cmdFirmwareScan(args []string, stdout, stderr io.Writer) int {
 			writeFirmwareScanText(stdout, r)
 		}
 	}
+	if runFailed {
+		return report.ExitRunFailed
+	}
 	switch *failOn {
-	case "none":
-	case "heuristic", "malicious":
-		if detected {
+	case "heuristic":
+		if heuristicHit || maliciousHit {
 			return report.ExitThreat
 		}
-	default:
-		return fail(stderr, report.ExitUsage, "--fail-on must be none, heuristic or malicious")
+	case "malicious":
+		if maliciousHit {
+			return report.ExitThreat
+		}
 	}
 	return report.ExitOK
 }
@@ -161,10 +173,10 @@ func firmwareScanEngine(dbFlag, rulesFlag string, noStatic bool, stderr io.Write
 }
 
 // scanFirmwareImage looks inside one image and scans what came out.
-func scanFirmwareImage(e *scanner.Engine, path string, limits firmware.Limits) (*firmwareScanResult, bool, error) {
+func scanFirmwareImage(e *scanner.Engine, path string, limits firmware.Limits) (*firmwareScanResult, bool, bool, error) {
 	data, err := readFileCapped(path, maxInputBytes)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	img := firmware.Analyze(data, path, limits)
 	res := &firmwareScanResult{
@@ -175,7 +187,7 @@ func scanFirmwareImage(e *scanner.Engine, path string, limits firmware.Limits) (
 		Truncated:  img.Truncated,
 	}
 	if len(img.Members) == 0 {
-		return res, false, nil
+		return res, false, false, nil
 	}
 
 	// The engine reads from disk, so the members are written to a temporary
@@ -183,15 +195,16 @@ func scanFirmwareImage(e *scanner.Engine, path string, limits firmware.Limits) (
 	// and must never become a file name.
 	dir, err := os.MkdirTemp("", "cau-fw-")
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	defer os.RemoveAll(dir)
 
-	detected := false
+	heuristicHit := false
+	maliciousHit := false
 	for i, m := range img.Members {
 		name := filepath.Join(dir, fmt.Sprintf("member-%04d.bin", i))
 		if err := os.WriteFile(name, m.Data, 0o600); err != nil {
-			return res, detected, err
+			return res, heuristicHit, maliciousHit, err
 		}
 		row := firmwareScanMember{Container: m.Container, Path: m.Path, Size: m.Size}
 		sr, _ := e.ScanFile(name)
@@ -212,17 +225,19 @@ func scanFirmwareImage(e *scanner.Engine, path string, limits firmware.Limits) (
 			row.Error = sr.Error.Error()
 		}
 		sort.Strings(row.RuleHits)
-		if row.Detected || len(row.RuleHits) > 0 || len(row.Anomalies) > 0 {
-			detected = true
+		if strings.EqualFold(row.Verdict, "malicious") {
+			maliciousHit = true
+		} else if row.Detected || len(row.RuleHits) > 0 || len(row.Anomalies) > 0 {
+			heuristicHit = true
 		}
 		res.Members = append(res.Members, row)
 	}
-	return res, detected, nil
+	return res, heuristicHit, maliciousHit, nil
 }
 
 // writeFirmwareScanText renders one image's scan.
 func writeFirmwareScanText(w io.Writer, r firmwareScanResult) {
-	fmt.Fprintf(w, "firmware scan: %s (%d bytes)\n", r.Path, r.Size)
+	fmt.Fprintf(w, "firmware scan: %s (%d bytes)\n", report.TermSafe(r.Path), r.Size)
 	if len(r.Containers) == 0 {
 		fmt.Fprintln(w, "  no container found: the image was scanned as it is")
 		return
@@ -233,9 +248,9 @@ func writeFirmwareScanText(w io.Writer, r firmwareScanResult) {
 		if c.Opened {
 			state = fmt.Sprintf("opened, %d member(s)", c.Members)
 		}
-		fmt.Fprintf(w, "    %-10s at %-10d %s", c.Format, c.Offset, state)
+		fmt.Fprintf(w, "    %-10s at %-10d %s", report.TermSafe(c.Format), c.Offset, state)
 		if c.Note != "" {
-			fmt.Fprintf(w, " (%s)", c.Note)
+			fmt.Fprintf(w, " (%s)", report.TermSafe(c.Note))
 		}
 		fmt.Fprintln(w)
 	}
@@ -246,20 +261,20 @@ func writeFirmwareScanText(w io.Writer, r firmwareScanResult) {
 			if m.Detected || len(m.RuleHits) > 0 || len(m.Anomalies) > 0 {
 				mark = "!"
 			}
-			fmt.Fprintf(w, "    %s %-10s %-34s %8d  %s\n", mark, m.Container, truncatePath(m.Path, 34), m.Size, m.Verdict)
+			fmt.Fprintf(w, "    %s %-10s %-34s %8d  %s\n", mark, report.TermSafe(m.Container), report.TermSafe(truncatePath(m.Path, 34)), m.Size, report.TermSafe(m.Verdict))
 			for _, hit := range m.RuleHits {
-				fmt.Fprintf(w, "        rule: %s\n", hit)
+				fmt.Fprintf(w, "        rule: %s\n", report.TermSafe(hit))
 			}
 			for _, a := range m.Anomalies {
-				fmt.Fprintf(w, "        %s\n", a)
+				fmt.Fprintf(w, "        %s\n", report.TermSafe(a))
 			}
 			if m.Error != "" {
-				fmt.Fprintf(w, "        error: %s\n", m.Error)
+				fmt.Fprintf(w, "        error: %s\n", report.TermSafe(m.Error))
 			}
 		}
 	}
 	for _, n := range r.Notes {
-		fmt.Fprintf(w, "  note: %s\n", n)
+		fmt.Fprintf(w, "  note: %s\n", report.TermSafe(n))
 	}
 }
 

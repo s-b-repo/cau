@@ -139,6 +139,9 @@ func Parse(data []byte) (*Checksums, error) {
 			return nil, fmt.Errorf("release: not a SHA-256 digest: %q", fields[0])
 		}
 		name := strings.TrimPrefix(strings.Join(fields[1:], " "), "*")
+		if _, dup := c.sums[name]; dup {
+			return nil, fmt.Errorf("release: duplicate SHA256SUMS entry for %q", name)
+		}
 		c.sums[name] = sum
 	}
 	if err := sc.Err(); err != nil {

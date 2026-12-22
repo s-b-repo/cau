@@ -385,13 +385,18 @@ jobs:
       - name: Build the release artifacts
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          CAU_UPDATE_PUBKEY_HEX: ${{ vars.CAU_UPDATE_PUBKEY_HEX }}
         run: |
           set -euo pipefail
           version="$VERSION"
-          make build VERSION="$version"
+          if [[ -n "$CAU_UPDATE_PUBKEY_HEX" && ! "$CAU_UPDATE_PUBKEY_HEX" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::CAU_UPDATE_PUBKEY_HEX must be empty or a 64-char hex Ed25519 public key"
+            exit 1
+          fi
+          make build VERSION="$version" PINNED_UPDATE_KEY="$CAU_UPDATE_PUBKEY_HEX"
           # cau-mcp ships with every package (Debian, Arch, make install) and was
           # the only artifact the release job never built.
-          make build-mcp VERSION="$version"
+          make build-mcp VERSION="$version" PINNED_UPDATE_KEY="$CAU_UPDATE_PUBKEY_HEX"
           mkdir -p dist
           for art in cau cau-mcp; do
             cp "$art" "dist/${art}-${version}-linux-amd64"

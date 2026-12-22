@@ -1,0 +1,35 @@
+{
+  "version": "0.10.0",
+  "description": "DRAFT Scoop manifest template — replace hash values from a signed GitHub release before publishing.",
+  "homepage": "https://github.com/s-b-repo/cau",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/s-b-repo/cau/releases/download/v0.10.0/cau-0.10.0-windows-amd64.zip",
+      "hash": "REPLACE_WITH_SHA256_AMD64_ZIP"
+    },
+    "arm64": {
+      "url": "https://github.com/s-b-repo/cau/releases/download/v0.10.0/cau-0.10.0-windows-arm64.zip",
+      "hash": "REPLACE_WITH_SHA256_ARM64_ZIP"
+    }
+  },
+  "bin": [
+    "cau.exe",
+    "cau-mcp.exe"
+  ],
+  "notes": [
+    "Run `cau.exe completion powershell | Out-String | Invoke-Expression` in your PowerShell $PROFILE to enable tab completion.",
+    "For the CauDefend Windows Service, prefer the MSI installer."
+  ],
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/s-b-repo/cau/releases/download/v$version/cau-$version-windows-amd64.zip"
+      },
+      "arm64": {
+        "url": "https://github.com/s-b-repo/cau/releases/download/v$version/cau-$version-windows-arm64.zip"
+      }
+    }
+  }
+}

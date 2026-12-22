@@ -3,6 +3,7 @@ package pqicmp
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -94,9 +95,15 @@ func (d *Dashboard) handleCancelCommand(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "command already " + cp.Status, "command": cp})
 		return
 	}
+	prevStatus := target.Status
 	target.Status = "cancelled"
+	if serr := d.saveStateLocked(); serr != nil {
+		target.Status = prevStatus
+		d.mu.Unlock()
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persist state failed"})
+		return
+	}
 	cp := *target
-	_ = d.saveStateLocked()
 	d.mu.Unlock()
 
 	d.audit.Record(user.Username, clientIP, "command:cancel", cp.Targets, cp.CommandID, req.ChallengeID, "allow", strings.TrimSpace(req.Reason))
@@ -141,7 +148,7 @@ func (d *Dashboard) handleAgentSetStatus(w http.ResponseWriter, r *http.Request)
 	user := d.acl.Lookup(req.Username)
 	if err := d.totp.Verify(req.ChallengeID, req.Username, req.TOTP1, req.TOTP2, PermACLManage, digest, clientIP, user); err != nil {
 		d.audit.Record(req.Username, clientIP, PermACLManage, []string{req.AgentID}, "", req.ChallengeID, "deny", err.Error())
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+		writeJSON(w, totpErrStatus(err), map[string]string{"error": err.Error()})
 		return
 	}
 	if _, err := d.acl.Authorize(req.Username, PermACLManage, []string{req.AgentID}, clientIP, time.Now().UTC()); err != nil {
@@ -156,9 +163,15 @@ func (d *Dashboard) handleAgentSetStatus(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "agent not found"})
 		return
 	}
+	prevStatus := ag.Status
 	ag.Status = newStatus
+	if serr := d.saveStateLocked(); serr != nil {
+		ag.Status = prevStatus
+		d.mu.Unlock()
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persist state failed"})
+		return
+	}
 	cp := *ag
-	_ = d.saveStateLocked()
 	d.mu.Unlock()
 
 	d.audit.Record(user.Username, clientIP, PermACLManage, []string{req.AgentID}, "", req.ChallengeID, "allow", "agent status -> "+newStatus+" ("+reason+")")
@@ -208,7 +221,7 @@ func (d *Dashboard) handlePolicies(w http.ResponseWriter, r *http.Request) {
 		user := d.acl.Lookup(req.Username)
 		if err := d.totp.Verify(req.ChallengeID, req.Username, req.TOTP1, req.TOTP2, perm, digest, clientIP, user); err != nil {
 			d.audit.Record(req.Username, clientIP, perm, req.Targets, "", req.ChallengeID, "deny", err.Error())
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			writeJSON(w, totpErrStatus(err), map[string]string{"error": err.Error()})
 			return
 		}
 		if _, err := d.acl.Authorize(req.Username, perm, req.Targets, clientIP, time.Now().UTC()); err != nil {
@@ -232,7 +245,12 @@ func (d *Dashboard) handlePolicies(w http.ResponseWriter, r *http.Request) {
 		}
 		d.mu.Lock()
 		d.policies = append(d.policies, entry)
-		_ = d.saveStateLocked()
+		if serr := d.saveStateLocked(); serr != nil {
+			d.policies = d.policies[:len(d.policies)-1] // audit:ok rollback of append on line above
+			d.mu.Unlock()
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persist state failed"})
+			return
+		}
 		d.mu.Unlock()
 		d.audit.Record(user.Username, clientIP, perm, req.Targets, entry.ID, req.ChallengeID, "allow", "added fleet policy ("+kind+"): "+entry.Artifact)
 		writeJSON(w, http.StatusCreated, entry)
@@ -268,7 +286,7 @@ func (d *Dashboard) handleDeletePolicy(w http.ResponseWriter, r *http.Request) {
 	user := d.acl.Lookup(req.Username)
 	if err := d.totp.Verify(req.ChallengeID, req.Username, req.TOTP1, req.TOTP2, PermACLManage, digest, clientIP, user); err != nil {
 		d.audit.Record(req.Username, clientIP, PermACLManage, []string{req.PolicyID}, "", req.ChallengeID, "deny", err.Error())
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+		writeJSON(w, totpErrStatus(err), map[string]string{"error": err.Error()})
 		return
 	}
 	if _, err := d.acl.Authorize(req.Username, PermACLManage, nil, clientIP, time.Now().UTC()); err != nil {
@@ -289,8 +307,14 @@ func (d *Dashboard) handleDeletePolicy(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "policy not found"})
 		return
 	}
+	prevPolicies := append([]FleetPolicyEntry(nil), d.policies...)
 	d.policies = append(d.policies[:idx], d.policies[idx+1:]...)
-	_ = d.saveStateLocked()
+	if serr := d.saveStateLocked(); serr != nil {
+		d.policies = prevPolicies
+		d.mu.Unlock()
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persist state failed"})
+		return
+	}
 	d.mu.Unlock()
 	d.audit.Record(user.Username, clientIP, PermACLManage, []string{req.PolicyID}, req.PolicyID, req.ChallengeID, "allow", "deleted fleet policy")
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "policy_id": req.PolicyID})
@@ -344,11 +368,12 @@ func (d *Dashboard) handleEnrollTokens(w http.ResponseWriter, r *http.Request) {
 		if ttlMin > 43200 { // 30 days max
 			ttlMin = 43200
 		}
-		digest := ComputeActionDigest(PermACLManage, []string{grp}, "create-enroll-token", "enroll:create")
+		maxUses := max(0, req.MaxUses)
+		digest := ComputeActionDigest(PermACLManage, []string{grp}, "create-enroll-token", fmt.Sprintf("enroll:create|max_uses=%d|ttl=%d", maxUses, ttlMin))
 		admin := d.acl.Lookup(req.Username)
 		if err := d.totp.Verify(req.ChallengeID, req.Username, req.TOTP1, req.TOTP2, PermACLManage, digest, clientIP, admin); err != nil {
 			d.audit.Record(req.Username, clientIP, PermACLManage, []string{grp}, "", req.ChallengeID, "deny", err.Error())
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			writeJSON(w, totpErrStatus(err), map[string]string{"error": err.Error()})
 			return
 		}
 		if _, err := d.acl.Authorize(req.Username, PermACLManage, nil, clientIP, time.Now().UTC()); err != nil {
@@ -372,15 +397,22 @@ func (d *Dashboard) handleEnrollTokens(w http.ResponseWriter, r *http.Request) {
 			ID:        "enr-" + idRaw,
 			TokenHash: hashSecretHex(fullToken),
 			Group:     grp,
-			MaxUses:   max(0, req.MaxUses),
+			MaxUses:   maxUses,
 			ExpiresAt: now.Add(time.Duration(ttlMin) * time.Minute),
 			CreatedBy: admin.Username,
 			CreatedAt: now,
 		}
 		d.mu.Lock()
+		prevReqEnroll := d.requireEnroll
 		d.requireEnroll = true
 		d.enrollTokens = append(d.enrollTokens, rec)
-		_ = d.saveStateLocked()
+		if serr := d.saveStateLocked(); serr != nil {
+			d.requireEnroll = prevReqEnroll
+			d.enrollTokens = d.enrollTokens[:len(d.enrollTokens)-1] // audit:ok rollback of append on line above
+			d.mu.Unlock()
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persist state failed"})
+			return
+		}
 		d.mu.Unlock()
 		d.audit.Record(admin.Username, clientIP, PermACLManage, []string{grp}, rec.ID, req.ChallengeID, "allow", "created zero-trust agent enrollment token")
 		writeJSON(w, http.StatusCreated, map[string]any{
@@ -422,7 +454,7 @@ func (d *Dashboard) handleRevokeEnrollToken(w http.ResponseWriter, r *http.Reque
 	admin := d.acl.Lookup(req.Username)
 	if err := d.totp.Verify(req.ChallengeID, req.Username, req.TOTP1, req.TOTP2, PermACLManage, digest, clientIP, admin); err != nil {
 		d.audit.Record(req.Username, clientIP, PermACLManage, []string{req.TokenID}, "", req.ChallengeID, "deny", err.Error())
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+		writeJSON(w, totpErrStatus(err), map[string]string{"error": err.Error()})
 		return
 	}
 	if _, err := d.acl.Authorize(req.Username, PermACLManage, nil, clientIP, time.Now().UTC()); err != nil {
@@ -431,22 +463,27 @@ func (d *Dashboard) handleRevokeEnrollToken(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	d.mu.Lock()
-	found := false
+	tokIdx := -1
 	for i := range d.enrollTokens {
 		if d.enrollTokens[i].ID == req.TokenID {
-			d.enrollTokens[i].Revoked = true
-			found = true
+			tokIdx = i
 			break
 		}
 	}
-	if found {
-		_ = d.saveStateLocked()
-	}
-	d.mu.Unlock()
-	if !found {
+	if tokIdx < 0 {
+		d.mu.Unlock()
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "enrollment token not found"})
 		return
 	}
+	prevRev := d.enrollTokens[tokIdx].Revoked
+	d.enrollTokens[tokIdx].Revoked = true
+	if serr := d.saveStateLocked(); serr != nil {
+		d.enrollTokens[tokIdx].Revoked = prevRev
+		d.mu.Unlock()
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persist state failed"})
+		return
+	}
+	d.mu.Unlock()
 	d.audit.Record(admin.Username, clientIP, PermACLManage, []string{req.TokenID}, req.TokenID, req.ChallengeID, "allow", "revoked enrollment token")
 	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked", "token_id": req.TokenID})
 }

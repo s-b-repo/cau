@@ -245,3 +245,57 @@ func TestSignatureUsesTheRegistryDomain(t *testing.T) {
 		t.Errorf("the domain is %q", release.DomainModelRegistry)
 	}
 }
+
+func TestParsePhase4Validation(t *testing.T) {
+	valid := `{"schema_version":"1","models":[{"name":"m","version":"1","path":"m.onnx","sha256":"` + hex64 +
+		`","sbom":"m.cdx.json","sbom_sha256":"` + hex64 + `","card":"m.card.md","card_sha256":"` + hex64 + `"}]}`
+	if _, err := Parse([]byte(valid + ` {"extra":true}`)); err == nil {
+		t.Error("trailing JSON object was accepted")
+	}
+	negSize := strings.Replace(valid, `"sha256"`, `"size":-1,"sha256"`, 1)
+	if _, err := Parse([]byte(negSize)); err == nil {
+		t.Error("negative size was accepted")
+	}
+	badSBOM := strings.Replace(valid, `"sbom_sha256":"`+hex64, `"sbom_sha256":"not-hex`, 1)
+	if _, err := Parse([]byte(badSBOM)); err == nil {
+		t.Error("malformed sbom_sha256 was accepted")
+	}
+	badCard := strings.Replace(valid, `"card_sha256":"`+hex64, `"card_sha256":"not-hex`, 1)
+	if _, err := Parse([]byte(badCard)); err == nil {
+		t.Error("malformed card_sha256 was accepted")
+	}
+	for _, bad := range []string{`C:\evil\m.onnx`, `\\server\share\m.onnx`, `\etc\passwd`, `a\..\b`} {
+		doc := strings.Replace(valid, `"path":"m.onnx"`, `"path":"`+strings.ReplaceAll(bad, `\`, `\\`)+`"`, 1)
+		if _, err := Parse([]byte(doc)); err == nil {
+			t.Errorf("Windows/backslash path %q was accepted", bad)
+		}
+	}
+}
+
+func TestVerifyRefusesSymlinkArtifact(t *testing.T) {
+	dir := t.TempDir()
+	r, pub, priv := writeRegistry(t, dir)
+	outside := filepath.Join(t.TempDir(), "outside.onnx")
+	if err := os.WriteFile(outside, []byte("model bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "embedder.onnx")
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, target); err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := release.SignDetached(canonical, release.SignKey{Ed25519: priv}, release.DomainModelRegistry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := Verify(r, dir, sig, pub)
+	if v.Verified {
+		t.Fatal("symlinked artifact verified")
+	}
+}

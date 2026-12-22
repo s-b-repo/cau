@@ -188,7 +188,9 @@ Desktop release archives statically link `libyara` and its crypto dependency. Si
      sudo launchctl print system/org.cau.defend
      sudo launchctl bootout system/org.cau.defend
      ```
-   - On macOS, `--respond stop` freezes confirmed processes (`task_suspend`/`SIGSTOP`), `--netblock` uses the opt-in CAU PF anchor + launchd firewall broker (see [network.md](network.md#macos-pf)), `cau notify` uses macOS Notification Center, and `cau hwid` reads IORegistry.
+   - On macOS, `--respond stop` freezes confirmed processes (`task_suspend`/`SIGSTOP`), `--respond kill` terminates them (`task_terminate`/verified `SIGKILL` fallback under SIP/Hardened Runtime), `--netblock` uses the opt-in CAU PF anchor + launchd firewall broker (see [network.md](network.md#macos-pf)), `cau notify` uses macOS Notification Center inside the GUI user session (default log `/private/var/log/cau/incidents.jsonl` is root-only `0700`/`0600`), and `cau hwid` reads IORegistry.
+   - Real-time monitoring uses **FSEvents** (async post-event, not inline `EndpointSecurity` blocking; `EndpointSecurity`/`NetworkExtension` require Apple-approved entitlements). Grant **Full Disk Access** (or deploy `packaging/macos/mdm/org.cau.fda-pppc.mobileconfig` via MDM) so cron tabs, user `Downloads`, and TCC databases are not reported as incomplete.
+   - A universal (`arm64` + `x86_64`) payload helper lives at `scripts/build-macos-universal.sh`, and a Homebrew formula template lives at `packaging/macos/homebrew/cau.rb.in`.
 
 ### 2.5 Windows (x64 & ARM64)
 
@@ -709,7 +711,7 @@ make build
      --cau /usr/bin/cau \
      --interval 60s
    ```
-   Every heartbeat is signed with `HMAC-SHA256(secret, "cau-agent/v1\n<agent_id>\n<timestamp>\n<nonce>\n<sha256-hex-of-body>")`, with 10-minute clock-skew enforcement and per-agent nonce replay rejection (`409 Conflict`).
+   Every HTTP request is signed with `cau-agent-req/v1` headers (`X-CAU-Agent-ID`, `X-CAU-Agent-Timestamp`, `X-CAU-Agent-Nonce`, `X-CAU-Agent-Sig` over `HMAC-SHA256(secret, "cau-agent-req/v1\n<METHOD>\n<request_uri>\n<agent_id>\n<timestamp>\n<nonce>\n<sha256-hex-of-body>\n")`, 5-minute clock skew, 10-minute nonce replay cache), and push payloads additionally carry `cau-agent/v1` HMAC-SHA256 signatures.
 
 ### 7.4 Offline Licence Verification & Hash-Chained Audit Log
 

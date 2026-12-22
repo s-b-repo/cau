@@ -81,7 +81,9 @@ func openPacketSocket(name string) (int, string, error) {
 			_ = syscall.Close(fd)
 		}
 	}()
-	if !isL3Tunnel {
+	// Do not attach the Ethernet-offset BPF program to "any" (which mixes
+	// Ethernet and L3 TUN/WireGuard frames) or to L3 point-to-point tunnels.
+	if !isL3Tunnel && name != "any" {
 		if err := syscall.AttachLsf(fd, packetSocketFilter); err != nil {
 			return -1, "", fmt.Errorf("attaching packet socket filter: %w", err)
 		}

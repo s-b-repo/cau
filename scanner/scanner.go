@@ -676,7 +676,7 @@ func AddSignature(dbPath, hashType, hashValue, threatName string) error {
 		return err
 	}
 
-	f, err := os.OpenFile(dbPath, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644)
+	f, err := safefs.OpenFileNoFollow(dbPath, os.O_APPEND|os.O_RDWR|os.O_CREATE, 0o644) // audit:ok safefs.OpenFileNoFollow enforces O_NOFOLLOW + Lstat symlink refusal
 	if err != nil {
 		return fmt.Errorf("could not open signature database for writing: %w", err)
 	}
@@ -685,12 +685,9 @@ func AddSignature(dbPath, hashType, hashValue, threatName string) error {
 	// end with a newline.
 	prefix := ""
 	if fi, serr := f.Stat(); serr == nil && fi.Size() > 0 {
-		if r, rerr := os.Open(dbPath); rerr == nil {
-			buf := make([]byte, 1)
-			if _, rerr = r.ReadAt(buf, fi.Size()-1); rerr == nil && buf[0] != '\n' {
-				prefix = "\n"
-			}
-			r.Close()
+		buf := make([]byte, 1)
+		if _, rerr := f.ReadAt(buf, fi.Size()-1); rerr == nil && buf[0] != '\n' {
+			prefix = "\n"
 		}
 	}
 

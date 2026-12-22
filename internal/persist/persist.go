@@ -635,7 +635,7 @@ func (a *audit) checkHiddenExecutables(accounts []account) {
 				continue
 			}
 			rel := filepath.Join(d, name)
-			why := a.hiddenExecWhy(abs, name)
+			why := a.hiddenExecWhy(abs, name, rel)
 			if why == "" {
 				continue
 			}
@@ -649,11 +649,11 @@ func (a *audit) checkHiddenExecutables(accounts []account) {
 // hiddenExecWhy says how a hidden file proved executable, or "" when it did not:
 // its own exec bit, or the program-image magic at its head. A file that cannot
 // be read is unverified, not clean.
-func (a *audit) hiddenExecWhy(dir, name string) string {
+func (a *audit) hiddenExecWhy(dir, name, rel string) string {
 	f, fi, err := safefs.OpenNoFollow(filepath.Join(dir, name))
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
-			a.noteUnreadable(name)
+			a.noteUnreadable(rel)
 		}
 		return ""
 	}
@@ -667,7 +667,7 @@ func (a *audit) hiddenExecWhy(dir, name string) string {
 	// judged, which is recorded as unverified rather than clean.
 	n, rerr := io.ReadFull(f, head)
 	if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
-		a.noteUnreadable(name)
+		a.noteUnreadable(rel)
 		return ""
 	}
 	head = head[:n]

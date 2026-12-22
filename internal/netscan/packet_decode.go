@@ -33,6 +33,8 @@ type packetMetadata struct {
 
 	// Wire-level NDR metadata extracted from captured headers (never storing payloads):
 	tlsSNI         string
+	tlsJA3         string
+	tlsClientHello bool
 	dnsQuery       string
 	dnsQType       uint16
 	dnsRCode       uint8
@@ -101,15 +103,19 @@ func decodeRawIPPacket(frame []byte, outbound bool, interfaceIndex int) (packetM
 		m.ack = binary.BigEndian.Uint32(ip.body[8:12])
 		m.flags = ip.body[13] & 0x3f // ECN does not change TCP connection state
 		m.dataBytes = ip.bodySize - header
-		if m.dataBytes > 0 && header < len(ip.body) && (m.dst.Port() == 443 || m.dst.Port() == 8443 || m.dst.Port() == 853) {
-			m.tlsSNI = parseTLSClientHelloSNI(ip.body[header:])
+		if m.dataBytes > 0 && header < len(ip.body) {
+			if sni, ja3, _, isCH := ParseTLSClientHello(ip.body[header:]); isCH {
+				m.tlsClientHello = true
+				m.tlsSNI = sni
+				m.tlsJA3 = ja3
+			}
 		}
 	case ip.proto == ipUDP:
 		if len(ip.body) < 8 {
 			return packetMetadata{}, false
 		}
 		udpLen := int(binary.BigEndian.Uint16(ip.body[4:6]))
-		if udpLen < 8 {
+		if udpLen < 8 || udpLen > ip.bodySize {
 			return packetMetadata{}, false
 		}
 		m.src = netip.AddrPortFrom(ip.src, binary.BigEndian.Uint16(ip.body[:2]))
@@ -280,9 +286,15 @@ func parseDNSPacket(buf []byte) (qname string, qtype uint16, rcode uint8, isResp
 			pos++
 			break
 		}
-		if l&0xc0 != 0 { // compression pointer in question
+		if l&0xc0 == 0xc0 { // compression pointer in question
+			if pos+2 > len(buf) {
+				return "", 0, 0, false, false
+			}
 			pos += 2
 			break
+		}
+		if l > 63 { // RFC 1035 max label length; rejects reserved 0x40/0x80 types
+			return "", 0, 0, false, false
 		}
 		pos++
 		if pos+l > len(buf) {

@@ -2,6 +2,7 @@ package static
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -259,7 +260,7 @@ func AnalyzeFile(path string, opts Options) *Result {
 	}
 	if fi.Size() > max {
 		r.Skipped = fmt.Sprintf("file is %d bytes, over the %d byte static-analysis size limit", fi.Size(), max)
-		r.Size = int(min64(fi.Size(), 1<<62))
+		r.Size = int(min64(fi.Size(), math.MaxInt))
 		return r
 	}
 	data, err := safefs.ReadFile(path, max)

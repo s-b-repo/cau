@@ -1,0 +1,93 @@
+# AppArmor profile template for CAU EDR (/usr/bin/cau).
+# STATUS: TEMPLATE — validate in complain mode (`aa-complain /usr/bin/cau`)
+# against your distro and unit configuration before switching to enforce.
+#
+# Install:
+#   sudo install -m 0644 usr.bin.cau /etc/apparmor.d/usr.bin.cau
+#   sudo apparmor_parser -r -W /etc/apparmor.d/usr.bin.cau
+#   sudo aa-complain /usr/bin/cau   # observe logs, then aa-enforce /usr/bin/cau
+
+abi <abi/3.0>,
+include <tunables/global>
+
+profile cau /usr/bin/cau flags=(complain) {
+  include <abstractions/base>
+  include <abstractions/nameservice>
+
+  capability dac_read_search,
+  capability dac_override,
+  capability fowner,
+  capability kill,
+  capability net_admin,
+  capability net_raw,
+  capability sys_ptrace,
+  capability bpf,
+  capability sys_admin,
+
+  # Binary and bundled detection content (read-only by default).
+  /usr/bin/cau mr,
+  /usr/bin/cau-kernel ix,
+  /usr/share/cau/** r,
+  /usr/share/cau-kernel/** r,
+  /etc/cau/** r,
+
+  # Optional network/firewall tools used by cau net / cau defend --netblock/--sever.
+  /{usr/,}sbin/nft ix,
+  /{usr/,}sbin/iptables* ix,
+  /{usr/,}sbin/ip6tables* ix,
+  /{usr/,}bin/ss ix,
+  /{usr/,}sbin/ss ix,
+
+  # State, quarantine vault, logs, and kernel guard event stream.
+  /var/lib/cau/ rw,
+  /var/lib/cau/** rwk,
+  /var/log/cau/ rw,
+  /var/log/cau/** w,
+  /run/cau/ r,
+  /run/cau/** r,
+  /run/systemd/notify rw,
+
+  # Read-only whole-host inspection for scanning, /proc, /sys, and BPF pins.
+  / r,
+  /** r,
+  @{PROC}/** r,
+  /sys/kernel/** r,
+  /sys/fs/bpf/** rw,
+  /sys/block/** r,
+  /sys/class/block/** r,
+  /sys/module/** r,
+
+  # Writable watch/quarantine staging roots matching cau-defend.service.
+  /tmp/** rw,
+  /var/tmp/** rw,
+  /dev/shm/** rw,
+  /var/www/** rw,
+  /srv/** rw,
+  /media/** rw,
+  /run/media/** rw,
+  /mnt/** rw,
+
+  # Block raw write access to system binaries and shadow files.
+  deny /etc/shadow w,
+  deny /etc/gshadow w,
+  deny /usr/bin/** w,
+  deny /usr/sbin/** w,
+  deny /usr/lib/** w,
+  deny /boot/** w,
+
+  network unix dgram,
+  network unix stream,
+  network netlink raw,
+  network packet raw,
+  # Uncomment when SIEM forwarding or cau update is enabled on this host:
+  # network inet stream,
+  # network inet dgram,
+  # network inet6 stream,
+  # network inet6 dgram,
+
+  signal (send) set=(stop, kill),
+  ptrace (read),
+
+  # Local site overrides (e.g., extra watched dirs or updater permissions).
+  include if exists <local/usr.bin.cau>
+}

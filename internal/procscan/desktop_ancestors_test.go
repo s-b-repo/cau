@@ -134,6 +134,8 @@ func TestDesktopImageFindings(t *testing.T) {
 		{"macos-ps", "/Users/bob/Library/launchd", []string{"procscan.masquerade.name-location"}},
 		{"macos-ps", "/tmp/.x/payload", []string{classStagingImage}},
 		{"macos-ps", "/private/var/folders/ab/T/AppTranslocation/1/d/App.app/Contents/MacOS/App", nil},
+		{"macos-ps", "/System/Volumes/Data/private/tmp/payload", []string{classStagingImage}},
+		{"macos-ps", "/System/Volumes/Data/Users/Shared/drop", []string{classStagingImage}},
 		{"macos-ps", "/opt/homebrew/bin/python3", nil},
 	}
 	for _, c := range cases {
@@ -168,7 +170,12 @@ func TestProtectedImages(t *testing.T) {
 	}
 	for p, protected := range map[string]bool{
 		"/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow": true,
-		"/usr/libexec/trustd":     true,
+		"/system/library/coreservices/loginwindow.app/Contents/MacOS/loginwindow": true,
+		"/System/Volumes/Data/private/tmp/evil":                                   false,
+		"/System/Volumes/Data/Applications/App.app/x":                             false,
+		"/System/Volumes/Data/Users/bob/Downloads/evil":                           false,
+		"/System/Volumes/Data/Library/Apple/System/Library/x":                     true,
+		"/usr/libexec/trustd":                                                     true,
 		"/usr/sbin/sshd":          true,
 		"/bin/bash":               false,
 		"/usr/bin/python3":        false,

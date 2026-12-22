@@ -27,7 +27,7 @@ alone.
 | Detection | all fifteen detectors plus the fusion lattice, shipped as content with measured false-positive rates |
 | Prevention | the full on-host response set: quarantine vault, restore, block, kill, canary tamper checks |
 | Output | text (control-char / bidi escaped), JSON schema 1.13.0, SARIF 2.1.0, OCSF 1.3.0 Detection Findings, CI exit codes |
-| SIEM forwarders | the agent speaks SIEMs directly, so SIEM delivery is free. `cau scan --wazuh-url <manager>` posts the scan's OCSF findings to the Wazuh Manager REST API (`/security/user/authenticate` + `/events`) with JWT auth and a configurable CA bundle. syslog, Splunk HEC, Elastic/OpenSearch `_bulk` and OCSF-Lake sinks follow the same rule and ship free when added. The resident agent forwards too, not just one-off scans: `cau defend --wazuh-url <manager>` posts every correlated incident as it is raised, asynchronously and with a bounded local queue, so continuous delivery to your own SIEM needs no control plane |
+| SIEM forwarders | the agent speaks SIEMs directly, so SIEM delivery is free. `cau scan --wazuh-url <manager>` and `cau defend --wazuh-url <manager>` post OCSF findings to the Wazuh Manager REST API with JWT auth and configurable CA bundles. Generic collectors (`--sink-url` with `--sink-format`: syslog, CEF, LEEF, GELF, ECS/OpenSearch `_bulk`, OTLP) are already shipped and free (`0.8.0`+) |
 | Tooling | `cau-mcp` (the Model Context Protocol server), the evaluation harness, the rule linter, the coverage matrix |
 | Updates | the signed update channel, including the air-gapped bundle path — verified fail-closed before install |
 
@@ -62,9 +62,8 @@ these are the places the paid/free line gets fuzzy in practice):
   fusion — all free.
 - Every on-host response. Quarantine, restore, block, kill, canary
   checks — all free.
-- Every SIEM sink the agent speaks to directly. The agent-to-Wazuh forward
-  (`cau scan --wazuh-url …`) is shipped and free. syslog, Splunk HEC,
-  Elastic / OpenSearch `_bulk`, and the OCSF Lake sink follow the same rule.
+- Every SIEM sink the agent speaks to directly (`--wazuh-url` and `--sink-url`
+  for syslog, CEF, LEEF, GELF, ECS/OpenSearch `_bulk`, and OTLP — free in `0.8.0`+).
 - `cau-mcp` and the Model Context Protocol tools.
 - The evaluation harness, coverage matrix, rule linter and content-update
   channel (including the air-gapped bundle path).
@@ -77,6 +76,14 @@ mechanics](../PLAN.md): the paid surface is always something a single host
 cannot host alone.
 
 ## Tiers
+
+> **Implementation note:** `cau-console` v0.4.0 licenses enforce the three
+> signed plan keys `trial`, `basic`, and `enterprise` (including `mdr.operations`
+> on `trial` and `enterprise`, and `incidents.cross_host` on all three; see
+> [docs/licensing.md](licensing.md)). The Starter/Growth/Scale volume-band labels
+> below — and unshipped roadmap items such as Threat Graph, evasion-distance
+> telemetry, and fleet prevalence — are draft commercial packaging pending owner
+> finalization, not currently enforced SKU names.
 
 The tier is set by the fleet's managed-agent count; the per-agent price comes
 from the volume bands below.

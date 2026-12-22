@@ -37,6 +37,22 @@ static int cau_rename_noreplace(int src, const char *name, int dst, const char *
 	return -1;
 #endif
 }
+
+static int cau_rename(int src, const char *name, int dst, const char *slot) {
+	return renameat(src, name, dst, slot);
+}
+
+static int cau_openat_create(int fd, const char *name, int mode) {
+	return openat(fd, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, (mode_t)mode);
+}
+
+static int cau_is_symlink_at(int fd, const char *name) {
+	struct stat st;
+	if (fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+		return 0;
+	}
+	return S_ISLNK(st.st_mode) ? 1 : 0;
+}
 */
 import "C"
 
@@ -46,6 +62,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -279,4 +296,134 @@ func unlinkStaged(stage *os.File, slot string) error {
 		return err
 	}
 	return nil
+}
+
+// resolveRestoreOSSymlinkPrefix resolves a single OS-level symlink prefix
+// (such as /var/run -> /run on Linux or /tmp -> /private/tmp on macOS) so the
+// subsequent component-by-component O_NOFOLLOW walk does not fail on stock OS
+// layout links while still rejecting attacker-planted symlinks everywhere else.
+func resolveRestoreOSSymlinkPrefix(cleanDir string) (string, error) {
+	prefixes := []string{"/var/run", "/var", "/tmp", "/etc", "/bin", "/sbin", "/lib", "/lib64"}
+	for _, pre := range prefixes {
+		if cleanDir != pre && !strings.HasPrefix(cleanDir, pre+"/") {
+			continue
+		}
+		fi, err := os.Lstat(pre)
+		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(pre)
+		if err != nil {
+			return "", err
+		}
+		rest := strings.TrimPrefix(cleanDir, pre)
+		joined := filepath.Clean(resolved + rest)
+		if isProtectedQuarantinePathForOS(joined, runtime.GOOS) {
+			return "", fmt.Errorf("restore destination resolves into protected system path %s", joined)
+		}
+		return joined, nil
+	}
+	return cleanDir, nil
+}
+
+// platformRestoreFile creates missing destination directories and publishes
+// the restored file via directory descriptors opened with O_NOFOLLOW, closing
+// the TOCTOU window between checkRestoreDestination and writing the file.
+func platformRestoreFile(abs string, data []byte, mode os.FileMode, overwrite bool) (bool, error) {
+	cleanDir, err := resolveRestoreOSSymlinkPrefix(filepath.Clean(filepath.Dir(abs)))
+	if err != nil {
+		return true, err
+	}
+	if isProtectedQuarantinePathForOS(cleanDir, runtime.GOOS) {
+		return true, fmt.Errorf("restore destination resolves into protected system path %s", cleanDir)
+	}
+	parent, err := os.OpenFile("/", syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return true, err
+	}
+	defer func() {
+		if parent != nil {
+			parent.Close()
+		}
+	}()
+	for component := range strings.SplitSeq(strings.Trim(cleanDir, "/"), "/") {
+		if component == "" || component == "." {
+			continue
+		}
+		next, err := openRelative(parent, component, syscall.O_RDONLY|syscall.O_DIRECTORY)
+		if errors.Is(err, syscall.ENOENT) {
+			leaf := C.CString(component)
+			rc, merr := C.mkdirat(C.int(parent.Fd()), leaf, 0o755)
+			C.free(unsafe.Pointer(leaf)) // audit:ok frees the allocation returned by C.CString
+			if rc != 0 && !errors.Is(merr, syscall.EEXIST) {
+				return true, merr
+			}
+			next, err = openRelative(parent, component, syscall.O_RDONLY|syscall.O_DIRECTORY)
+		}
+		parent.Close()
+		parent = nil
+		if err != nil {
+			return true, err
+		}
+		parent = next
+	}
+
+	base := filepath.Base(abs)
+	baseC := C.CString(base)
+	defer C.free(unsafe.Pointer(baseC)) // audit:ok frees the allocation returned by C.CString
+	if C.cau_is_symlink_at(C.int(parent.Fd()), baseC) != 0 {
+		return true, fmt.Errorf("restore destination %s is a symbolic link", abs)
+	}
+
+	suffix, err := randomHex(12)
+	if err != nil {
+		return true, err
+	}
+	tmpName := ".tmp-" + suffix
+	tmpC := C.CString(tmpName)
+	defer C.free(unsafe.Pointer(tmpC)) // audit:ok frees the allocation returned by C.CString
+	fd, err := C.cau_openat_create(C.int(parent.Fd()), tmpC, C.int(mode.Perm()))
+	if fd < 0 {
+		return true, err
+	}
+	tmp := os.NewFile(uintptr(fd), tmpName)
+	cleaned := false
+	defer func() {
+		if !cleaned {
+			C.unlinkat(C.int(parent.Fd()), tmpC, 0) // audit:ok best-effort cleanup of unpublished temp file
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return true, err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return true, err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return true, err
+	}
+	if err := tmp.Close(); err != nil {
+		return true, err
+	}
+	if C.cau_is_symlink_at(C.int(parent.Fd()), baseC) != 0 {
+		return true, fmt.Errorf("restore destination %s is a symbolic link", abs)
+	}
+	if overwrite {
+		if rc, rerr := C.cau_rename(C.int(parent.Fd()), tmpC, C.int(parent.Fd()), baseC); rc != 0 {
+			return true, rerr
+		}
+	} else {
+		if err := renameNoReplace(parent, tmpName, parent, base); err != nil {
+			if errors.Is(err, syscall.EEXIST) || errors.Is(err, os.ErrExist) {
+				return true, ErrExists
+			}
+			return true, err
+		}
+	}
+	cleaned = true
+	_ = parent.Sync() // audit:ok best-effort directory fsync after rename; matches quarantine.go durability contract
+	return true, nil
 }

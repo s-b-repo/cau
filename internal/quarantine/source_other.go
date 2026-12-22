@@ -29,3 +29,7 @@ func IsStagingFile(string) bool { return false }
 func (*quarantineSource) remove(os.FileInfo, int64, [sha256.Size]byte) error {
 	return ErrSafeRemovalUnavailable
 }
+
+func platformRestoreFile(string, []byte, os.FileMode, bool) (bool, error) {
+	return false, nil
+}

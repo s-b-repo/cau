@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/s-b-repo/cau/internal/safefs"
 )
 
 const (
@@ -267,8 +269,8 @@ func IsVerifiedVMDiskBlob(path string, size int64) bool {
 	if !ShouldSkipInDefend(path, size) {
 		return false
 	}
-	f, err := os.Open(path)
-	if err != nil { // audit:ok fail-safe: unreadable candidate is never skipped as a VM disk
+	f, _, err := safefs.OpenNoFollow(path)
+	if err != nil { // audit:ok fail-safe: unreadable, symlink, or non-regular candidate is never skipped as a VM disk
 		return false
 	}
 	defer f.Close()

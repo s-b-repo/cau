@@ -106,6 +106,24 @@ func Parse(data []byte) (*Snapshot, error) {
 			return nil, err
 		}
 	}
+	if len(s.TPM.ExtendedPCRs) > len(extendedPCRIndices) {
+		return nil, fmt.Errorf("hwanchor: snapshot lists more than %d extended PCRs", len(extendedPCRIndices))
+	}
+	for _, p := range s.TPM.ExtendedPCRs {
+		allowed := false
+		for _, idx := range extendedPCRIndices {
+			if p.Index == idx {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return nil, fmt.Errorf("hwanchor: extended PCR index %d is not allowed", p.Index)
+		}
+		if err := check(fmt.Sprintf("tpm.pcr.%d", p.Index), p.Field, false); err != nil {
+			return nil, err
+		}
+	}
 	switch s.RNG.State {
 	case StateOK, StateAbsent, StateUnreadable:
 	default:

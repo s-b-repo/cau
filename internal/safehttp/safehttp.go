@@ -7,11 +7,13 @@
 package safehttp
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -39,11 +41,78 @@ func (o Options) maxRedirects() int {
 	return DefaultMaxRedirects
 }
 
-// Client returns an http.Client enforcing the redirect policy.
+// Non-routable IPv4 special ranges blocked alongside standard library checks:
+// RFC 1122 "this network" (0.0.0.0/8), RFC 6598 CGNAT (100.64.0.0/10), and
+// RFC 1112 reserved (240.0.0.0/4).
+var (
+	_, thisNetPrefix, _  = net.ParseCIDR("0.0.0.0/8")
+	_, cgnatPrefix, _    = net.ParseCIDR("100.64.0.0/10")
+	_, reservedPrefix, _ = net.ParseCIDR("240.0.0.0/4")
+)
+
+func isBlockedIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		ip = ip4
+		if thisNetPrefix.Contains(ip) || cgnatPrefix.Contains(ip) || reservedPrefix.Contains(ip) {
+			return true
+		}
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
+}
+
+// safeDialControl blocks connections to non-public IPs right before connect(),
+// closing DNS-rebinding and hostname-based SSRF gaps left by URL-only checks.
+func safeDialControl(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("safehttp: invalid dial address %q: %w", address, err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return fmt.Errorf("safehttp: refusing unparsed dial host %q", host)
+	}
+	if isBlockedIP(ip) {
+		return fmt.Errorf("safehttp: refusing connection to non-public IP %s (pass an explicit allow-private flag to override)", ip)
+	}
+	return nil
+}
+
+func safeTransport(base http.RoundTripper, allowPrivate bool) http.RoundTripper {
+	if allowPrivate {
+		return base
+	}
+	var tr *http.Transport
+	if base == nil {
+		if def, ok := http.DefaultTransport.(*http.Transport); ok {
+			tr = def.Clone()
+		} else {
+			tr = &http.Transport{ForceAttemptHTTP2: true}
+		}
+	} else if t, ok := base.(*http.Transport); ok {
+		tr = t.Clone()
+	} else {
+		return base
+	}
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control:   safeDialControl,
+	}
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return dialer.DialContext(ctx, network, addr)
+	}
+	return tr
+}
+
+// Client returns an http.Client enforcing the redirect policy and, unless
+// AllowPrivate is set, dial-time IP validation against non-public targets.
 func Client(o Options) *http.Client {
 	c := &http.Client{
 		Timeout:       o.Timeout,
-		Transport:     o.Transport,
+		Transport:     safeTransport(o.Transport, o.AllowPrivate),
 		CheckRedirect: o.checkRedirect,
 	}
 	return c
@@ -83,7 +152,7 @@ func ValidateURL(u *url.URL, allowPrivate bool) error {
 	if ip == nil {
 		return nil // a DNS name: resolution-time checks are the resolver's business, and a name is how operators name feeds
 	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+	if isBlockedIP(ip) {
 		return fmt.Errorf("safehttp: refusing non-public IP host %s (pass an explicit allow-private flag to override)", host)
 	}
 	return nil

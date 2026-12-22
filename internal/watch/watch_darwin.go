@@ -53,15 +53,27 @@ import "C"
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"runtime"
 	"runtime/cgo"
+	"strings"
+	"sync"
+	"time"
 	"unsafe"
+)
+
+const (
+	maxMacSymlinkHops       = 8
+	maxMacSymlinksPerMinute = 256
 )
 
 type Watcher struct {
 	*nativeWatch
-	finished chan struct{}
+	finished       chan struct{}
+	symlinkMu      sync.Mutex
+	symlinkWinAt   time.Time
+	symlinkWinSeen int
 }
 
 func New(roots []string, maxDirs int) (*Watcher, error) {
@@ -138,6 +150,20 @@ func cauFileEvent(context C.uintptr_t, path *C.char, flags C.uint32_t) {
 		return
 	}
 	if flags&C.kFSEventStreamEventFlagItemIsSymlink != 0 {
+		name := filepath.Clean(C.GoString(path))
+		for _, root := range w.roots {
+			relative, err := filepath.Rel(root, name)
+			if err == nil && filepath.IsLocal(relative) {
+				if target, ok := w.resolveMacSymlink(name); ok {
+					kind := KindAppeared
+					if flags&C.kFSEventStreamEventFlagItemRenamed != 0 {
+						kind = KindRenamed
+					}
+					w.publish(Event{Path: target, Kind: kind})
+				}
+				return
+			}
+		}
 		return
 	}
 	directoryChange := flags&C.kFSEventStreamEventFlagItemIsDir != 0 &&
@@ -157,6 +183,83 @@ func cauFileEvent(context C.uintptr_t, path *C.char, flags C.uint32_t) {
 			return
 		}
 	}
+}
+
+func (w *Watcher) allowMacSymlinkEvent(now time.Time) bool {
+	w.symlinkMu.Lock()
+	defer w.symlinkMu.Unlock()
+	if w.symlinkWinAt.IsZero() || now.Sub(w.symlinkWinAt) >= time.Minute {
+		w.symlinkWinAt = now
+		w.symlinkWinSeen = 0
+	}
+	if w.symlinkWinSeen >= maxMacSymlinksPerMinute {
+		return false
+	}
+	w.symlinkWinSeen++
+	return true
+}
+
+func macSkipSymlinkTarget(p string) bool {
+	clean := filepath.Clean(p)
+	lower := strings.ToLower(clean)
+	if rest, ok := strings.CutPrefix(lower, "/system/volumes/data/"); ok {
+		lower = "/" + rest
+	}
+	// Skip pseudo-devices, sealed OS trees, runtime sockets, and autofs/network
+	// mount roots (/net, /Volumes) so a symlink aimed at an unresponsive mount
+	// cannot stall the FSEvents CFRunLoop callback. Local removable volumes
+	// under /Volumes are watched directly by external_darwin.go instead.
+	for _, skip := range []string{"/dev/", "/system/", "/usr/lib/", "/library/apple/", "/private/var/vm/", "/private/var/run/", "/var/run/", "/net/", "/volumes/"} {
+		if lower+"/" == skip || strings.HasPrefix(lower+"/", skip) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveMacSymlink follows a macOS symlink with strict hop, cycle, rate, and
+// OS/device-prefix bounds, returning only a regular file target.
+func (w *Watcher) resolveMacSymlink(linkPath string) (string, bool) {
+	if !w.allowMacSymlinkEvent(time.Now()) {
+		w.publish(Event{Overflow: true})
+		return "", false
+	}
+	cur := filepath.Clean(linkPath)
+	seen := make(map[string]bool, maxMacSymlinkHops+1)
+	for hop := 0; hop < maxMacSymlinkHops; hop++ {
+		key := strings.ToLower(cur)
+		if seen[key] {
+			return "", false
+		}
+		seen[key] = true
+		info, err := os.Lstat(cur)
+		if err != nil {
+			return "", false
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			if !info.Mode().IsRegular() || macSkipSymlinkTarget(cur) {
+				return "", false
+			}
+			return cur, true
+		}
+		target, err := os.Readlink(cur)
+		if err != nil || target == "" {
+			return "", false
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(cur), target)
+		}
+		cur = filepath.Clean(target)
+		if macSkipSymlinkTarget(cur) {
+			return "", false
+		}
+	}
+	// Check the final destination after maxMacSymlinkHops without following further.
+	info, err := os.Lstat(cur)
+	if err != nil || !info.Mode().IsRegular() || macSkipSymlinkTarget(cur) {
+		return "", false
+	}
+	return cur, true
 }
 
 func (w *Watcher) Close() error {

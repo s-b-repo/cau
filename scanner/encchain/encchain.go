@@ -14,6 +14,7 @@ package encchain
 import (
 	"encoding/base64"
 	"encoding/hex"
+	"math"
 	"os"
 
 	"github.com/s-b-repo/cau/internal/safefs"
@@ -372,7 +373,7 @@ func ScanFile(path string, opts Options) *Result {
 		return &Result{FilePath: path, Threshold: opts.threshold(), Skipped: "stat: " + err.Error()}
 	}
 	if fi > DefaultMaxSize {
-		return &Result{FilePath: path, Size: int(min64(fi, 1<<62)), Threshold: opts.threshold(),
+		return &Result{FilePath: path, Size: int(min64(fi, math.MaxInt)), Threshold: opts.threshold(),
 			Skipped: "file over the in-memory size limit"}
 	}
 	data, err := safefs.ReadFile(path, DefaultMaxSize)

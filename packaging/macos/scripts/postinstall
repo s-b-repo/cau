@@ -2,6 +2,20 @@
 set -eu
 [ "${3:-/}" = / ] || exit 0
 
+app='/Library/Application Support/CAU'
+if [ -L "$app/cau.conf" ]; then
+    echo "CAU config path must not be a symlink: $app/cau.conf" >&2
+    exit 1
+fi
+if [ ! -e "$app/cau.conf" ] && [ ! -L "$app/cau.conf" ] && [ -f "$app/cau.conf.default" ] && [ ! -L "$app/cau.conf.default" ]; then
+    /usr/bin/install -o root -g wheel -m 0644 "$app/cau.conf.default" "$app/cau.conf"
+fi
+if [ -L "$app/quarantine" ]; then
+    echo "CAU quarantine path must not be a symlink: $app/quarantine" >&2
+    exit 1
+fi
+/usr/bin/install -d -o root -g wheel -m 0700 "$app/quarantine"
+
 /bin/launchctl bootstrap system /Library/LaunchDaemons/org.cau.defend.plist
 firewall=/Library/LaunchDaemons/org.cau.peer-blocks.plist
 if [ -f "$firewall" ] && [ ! -L "$firewall" ] && [ "$(/usr/bin/stat -f %u "$firewall")" = 0 ]; then

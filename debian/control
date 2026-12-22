@@ -19,6 +19,11 @@ Depends:
  ${shlibs:Depends},
  ${misc:Depends},
  adduser,
+Recommends:
+ nftables,
+ iproute2,
+Suggests:
+ logrotate,
 Description: transparent open-source malware detection engine
  CAU is a malware detection and triage engine written in Go. Fifteen
  detectors read every file once; every finding is explained with a labeled

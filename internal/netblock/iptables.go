@@ -269,6 +269,20 @@ func (b *Blocker) iptIsolate(allow4, allow6 []string) error {
 		if _, err := b.run(tool, []string{"-w", "-A", isoOut, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"}, ""); err != nil {
 			return err
 		}
+		if tool == "ip6tables" {
+			// Match nftIsolate: allow IPv6 Neighbor Discovery so link-local
+			// resolution to allowed console/management peers keeps working.
+			for _, t := range []string{"router-advertisement", "neighbor-solicitation", "neighbor-advertisement"} {
+				if _, err := b.run(tool, []string{"-w", "-A", isoIn, "-p", "ipv6-icmp", "--icmpv6-type", t, "-j", "ACCEPT"}, ""); err != nil {
+					return err
+				}
+			}
+			for _, t := range []string{"router-solicitation", "neighbor-solicitation", "neighbor-advertisement"} {
+				if _, err := b.run(tool, []string{"-w", "-A", isoOut, "-p", "ipv6-icmp", "--icmpv6-type", t, "-j", "ACCEPT"}, ""); err != nil {
+					return err
+				}
+			}
+		}
 		for _, a := range allows {
 			if _, err := b.run(tool, []string{"-w", "-A", isoIn, "-s", a, "-j", "ACCEPT"}, ""); err != nil {
 				return err

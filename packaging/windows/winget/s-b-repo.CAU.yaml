@@ -1,0 +1,42 @@
+# DRAFT template — NOT submitted to microsoft/winget-pkgs.
+# Populate Version, InstallerUrl, and InstallerSha256 from a signed GitHub release
+# before submitting with `wingetvalidate` / PR.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+PackageIdentifier: s-b-repo.CAU
+PackageVersion: 0.10.0
+PackageLocale: en-US
+Publisher: CAU
+PublisherUrl: https://github.com/s-b-repo/cau
+PublisherSupportUrl: https://github.com/s-b-repo/cau/issues
+PackageName: CAU EDR
+PackageUrl: https://github.com/s-b-repo/cau
+License: MIT
+LicenseUrl: https://github.com/s-b-repo/cau/blob/main/LICENSE
+ShortDescription: Open-source endpoint detection and response CLI and daemon with static analysis, YARA rules, and real-time file monitoring.
+Tags:
+  - edr
+  - security
+  - malware
+  - yara
+  - incident-response
+Installers:
+  - Architecture: x64
+    InstallerType: wix
+    Scope: machine
+    InstallerUrl: https://github.com/s-b-repo/cau/releases/download/v0.10.0/cau-0.10.0-windows-amd64.msi
+    InstallerSha256: REPLACE_WITH_SHA256_AMD64_MSI
+    ProductCode: REPLACE_WITH_MSI_PRODUCT_CODE_AMD64
+    InstallerSwitches:
+      Silent: /qn /norestart
+      SilentWithProgress: /qb /norestart
+  - Architecture: arm64
+    InstallerType: wix
+    Scope: machine
+    InstallerUrl: https://github.com/s-b-repo/cau/releases/download/v0.10.0/cau-0.10.0-windows-arm64.msi
+    InstallerSha256: REPLACE_WITH_SHA256_ARM64_MSI
+    ProductCode: REPLACE_WITH_MSI_PRODUCT_CODE_ARM64
+    InstallerSwitches:
+      Silent: /qn /norestart
+      SilentWithProgress: /qb /norestart
+ManifestType: singleton
+ManifestVersion: 1.6.0

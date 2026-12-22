@@ -2,12 +2,15 @@ package pqicmp
 
 import (
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -16,8 +19,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -74,27 +75,49 @@ type persistedCommand struct {
 }
 
 type boardStateSnapshot struct {
-	Version      int                `json:"version"`
-	SavedAt      time.Time          `json:"saved_at"`
-	Agents       []persistedAgent   `json:"agents"`
-	Commands     []persistedCommand `json:"commands"`
-	Policies     []FleetPolicyEntry `json:"policies"`
-	EnrollTokens []EnrollToken      `json:"enroll_tokens"`
+	Version          int                `json:"version"`
+	SavedAt          time.Time          `json:"saved_at"`
+	Agents           []persistedAgent   `json:"agents"`
+	RevokedAgents    map[string]bool    `json:"revoked_agents,omitempty"`
+	RevokedAgentKeys map[string]bool    `json:"revoked_agent_keys,omitempty"`
+	Commands         []persistedCommand `json:"commands"`
+	Policies         []FleetPolicyEntry `json:"policies"`
+	EnrollTokens     []EnrollToken      `json:"enroll_tokens"`
 }
 
-// saveStateLocked atomically writes agents, commands, policies, and enrollment
-// tokens to d.statePath (mode 0600, temp-file + rename). Caller must hold d.mu.
+func ed25519PubKeyHashHex(pub []byte) string {
+	sum := sha256.Sum256(pub)
+	return hex.EncodeToString(sum[:])
+}
+
+// saveStateLocked atomically writes agents, revocation tombstones, commands,
+// policies, and enrollment tokens to d.statePath (mode 0600, temp-file + rename).
+// Caller must hold d.mu.
 func (d *Dashboard) saveStateLocked() error {
 	if d.statePath == "" {
 		return nil
 	}
+	revAgents := make(map[string]bool, len(d.revokedAgents))
+	for k, v := range d.revokedAgents {
+		if v {
+			revAgents[k] = true
+		}
+	}
+	revKeys := make(map[string]bool, len(d.revokedAgentKeys))
+	for k, v := range d.revokedAgentKeys {
+		if v {
+			revKeys[k] = true
+		}
+	}
 	snap := boardStateSnapshot{
-		Version:      1,
-		SavedAt:      time.Now().UTC(),
-		Agents:       make([]persistedAgent, 0, len(d.agents)),
-		Commands:     make([]persistedCommand, 0, len(d.commands)),
-		Policies:     append([]FleetPolicyEntry(nil), d.policies...),
-		EnrollTokens: append([]EnrollToken(nil), d.enrollTokens...),
+		Version:          1,
+		SavedAt:          time.Now().UTC(),
+		Agents:           make([]persistedAgent, 0, len(d.agents)),
+		RevokedAgents:    revAgents,
+		RevokedAgentKeys: revKeys,
+		Commands:         make([]persistedCommand, 0, len(d.commands)),
+		Policies:         append([]FleetPolicyEntry(nil), d.policies...),
+		EnrollTokens:     append([]EnrollToken(nil), d.enrollTokens...),
 	}
 	for _, a := range d.agents {
 		pqText := ""
@@ -131,29 +154,7 @@ func (d *Dashboard) saveStateLocked() error {
 		return err
 	}
 	data = append(data, '\n')
-	dir := filepath.Dir(d.statePath)
-	tmp, err := os.CreateTemp(dir, ".state-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, d.statePath)
+	return safefs.WriteFileAtomic(d.statePath, data, 0o600)
 }
 
 func (d *Dashboard) loadExistingState() {
@@ -170,7 +171,10 @@ func (d *Dashboard) loadExistingState() {
 	}
 	for _, pa := range snap.Agents {
 		pqPub, err := ParsePublicKey([]byte(pa.PQPubKeyText))
-		if err != nil || len(pa.Ed25519Pub) == 0 {
+		if err != nil || len(pa.Ed25519Pub) != ed25519.PublicKeySize {
+			continue
+		}
+		if snap.RevokedAgents[pa.AgentID] || snap.RevokedAgentKeys[ed25519PubKeyHashHex(pa.Ed25519Pub)] {
 			continue
 		}
 		status := pa.Status
@@ -205,6 +209,16 @@ func (d *Dashboard) loadExistingState() {
 	}
 	d.policies = append(d.policies, snap.Policies...)
 	d.enrollTokens = append(d.enrollTokens, snap.EnrollTokens...)
+	for k, v := range snap.RevokedAgents {
+		if v {
+			d.revokedAgents[k] = true
+		}
+	}
+	for k, v := range snap.RevokedAgentKeys {
+		if v {
+			d.revokedAgentKeys[k] = true
+		}
+	}
 }
 
 // ── Security Hardening: TLS 1.3, Origin CSRF Guard, Per-IP Rate Limiter ─────
@@ -255,10 +269,10 @@ func GenerateSelfSignedTLS(certPath, keyPath, hostOrIP string) error {
 	}
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
-	if err := os.WriteFile(certPath, certPEM, 0o644); err != nil {
+	if err := safefs.WriteFileAtomic(certPath, certPEM, 0o644); err != nil {
 		return err
 	}
-	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
+	if err := safefs.WriteFileAtomic(keyPath, keyPEM, 0o600); err != nil {
 		return err
 	}
 	return nil
@@ -287,16 +301,20 @@ func checkSameOrigin(r *http.Request, cf CloudflareConfig) error {
 		return nil
 	}
 	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return errors.New("pqicmp: invalid Origin header")
 	}
-	if strings.EqualFold(u.Host, r.Host) {
+	reqScheme := "http"
+	if r.TLS != nil || (cf.Enabled && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")) {
+		reqScheme = "https"
+	}
+	if strings.EqualFold(u.Host, r.Host) && strings.EqualFold(u.Scheme, reqScheme) {
 		return nil
 	}
-	if cf.Enabled && cf.Hostname != "" && strings.EqualFold(u.Hostname(), cf.Hostname) {
+	if cf.Enabled && cf.Hostname != "" && strings.EqualFold(u.Hostname(), cf.Hostname) && strings.EqualFold(u.Scheme, "https") {
 		return nil
 	}
-	return fmt.Errorf("pqicmp: cross-origin request rejected (origin=%q host=%q)", u.Host, r.Host)
+	return fmt.Errorf("pqicmp: cross-origin request rejected (origin=%q host=%q)", origin, r.Host)
 }
 
 // ipRateLimiter bounds per-IP request volume on the HTTP control plane.

@@ -13,6 +13,9 @@ const (
 	semNoGPFaultErrorBox      = 0x0002
 	mitigationStrictHandle    = 4
 	mitigationExtensionPoints = 6
+	mitigationImageLoad       = 10
+	imageLoadNoRemote         = 0x01
+	imageLoadNoLowMandatory   = 0x02
 )
 
 var (
@@ -40,7 +43,8 @@ func ProtectMemory() (applied bool, err error) {
 }
 
 // LockPrivileges disables Windows extension-point DLL loading (AppInit_DLLs
-// and global SetWindowsHookEx injections) for this process.
+// and global SetWindowsHookEx injections) and blocks remote/low-integrity image
+// loads for this process.
 func LockPrivileges() (applied bool, err error) {
 	flags := uint32(1)                                                                                                                    // DisableExtensionPoints
 	ok, _, callErr := setMitigationPolicy.Call(uintptr(mitigationExtensionPoints), uintptr(unsafe.Pointer(&flags)), unsafe.Sizeof(flags)) // audit:ok synchronous Win32 mitigation policy call with fixed 4-byte flags struct
@@ -50,6 +54,10 @@ func LockPrivileges() (applied bool, err error) {
 		}
 		return false, callErr
 	}
+	// Best-effort hardening: block DLL/EXE image loads from SMB/WebDAV shares
+	// or low-integrity directories (supported on Windows 10+).
+	imgFlags := uint32(imageLoadNoRemote | imageLoadNoLowMandatory)
+	setMitigationPolicy.Call(uintptr(mitigationImageLoad), uintptr(unsafe.Pointer(&imgFlags)), unsafe.Sizeof(imgFlags)) // audit:ok synchronous Win32 mitigation policy call with fixed 4-byte flags struct
 	return true, nil
 }
 

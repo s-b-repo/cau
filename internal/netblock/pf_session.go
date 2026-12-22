@@ -17,13 +17,23 @@ import (
 )
 
 const (
-	pfAnchor       = "org.cau.peer-blocks"
-	pfSocket       = "/var/run/org.cau.peer-blocks.sock"
-	pfMaxBlocks    = 512
-	pfMaxReason    = 512
-	pfMaxMessage   = 1 << 20
-	pfMaxLifetime  = 24 * time.Hour
-	pfOperationTTL = 20 * time.Second
+	pfAnchor           = "org.cau.peer-blocks"
+	pfSocket           = "/private/var/run/org.cau.peer-blocks.sock"
+	pfMaxBlocks        = 512
+	pfMaxReason        = 512
+	pfMaxMessage       = 1 << 20
+	pfMaxRequestBytes  = 16384
+	pfMaxLifetime      = 24 * time.Hour
+	pfOperationTTL     = 20 * time.Second
+	defaultPFIdleTTL   = 5 * time.Minute
+	defaultPFKeepalive = 1 * time.Minute
+)
+
+// Package variables allow unit tests to verify idle-timeout and keepalive
+// behavior without waiting minutes.
+var (
+	pfSessionIdleTTL    = defaultPFIdleTTL
+	pfKeepaliveInterval = defaultPFKeepalive
 )
 
 type peerLeases interface {
@@ -50,21 +60,54 @@ type pfReply struct {
 }
 
 type pfClient struct {
-	mu     sync.Mutex
-	conn   net.Conn
-	reader *bufio.Scanner
-	fault  error
+	mu        sync.Mutex
+	conn      net.Conn
+	reader    *bufio.Scanner
+	fault     error
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 func openPFClient(conn net.Conn) (*pfClient, []string, error) {
-	client := &pfClient{conn: conn, reader: bufio.NewScanner(conn)} // audit:ok exchange checks Scanner.Err after Scan
+	client := &pfClient{
+		conn:   conn,
+		reader: bufio.NewScanner(conn), // audit:ok exchange checks Scanner.Err after Scan
+		done:   make(chan struct{}),
+	}
 	client.reader.Buffer(nil, pfMaxMessage)
 	reply, err := client.query(pfRequest{Action: "open"})
 	if err != nil {
 		_ = client.close()
 		return nil, nil, err
 	}
+	go client.keepalive(pfKeepaliveInterval)
 	return client, reply.Protected, nil
+}
+
+func (c *pfClient) stopKeepalive() {
+	c.closeOnce.Do(func() {
+		if c.done != nil {
+			close(c.done)
+		}
+	})
+}
+
+func (c *pfClient) keepalive(interval time.Duration) {
+	if interval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-ticker.C:
+			if err := c.expiryError(); err != nil {
+				return
+			}
+		}
+	}
 }
 
 func (c *pfClient) query(request pfRequest) (pfReply, error) {
@@ -81,6 +124,7 @@ func (c *pfClient) query(request pfRequest) (pfReply, error) {
 		c.fault = err
 		_ = c.conn.Close()
 		c.conn = nil
+		c.stopKeepalive()
 		return pfReply{}, err
 	}
 	if reply.Error != "" {
@@ -89,6 +133,7 @@ func (c *pfClient) query(request pfRequest) (pfReply, error) {
 			c.fault = err
 			_ = c.conn.Close()
 			c.conn = nil
+			c.stopKeepalive()
 		}
 		return pfReply{}, err
 	}
@@ -137,6 +182,7 @@ func (c *pfClient) expiryError() error {
 }
 
 func (c *pfClient) close() error {
+	c.stopKeepalive()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.conn == nil {
@@ -204,7 +250,7 @@ func servePFConnection(ctx context.Context, conn net.Conn, driver pfDriver) (err
 			reply, closed := handlePFRequest(call, driver, active, &opened, request)
 			cancelCall()
 			if opened {
-				if err := conn.SetReadDeadline(time.Time{}); err != nil {
+				if err := conn.SetReadDeadline(time.Now().Add(pfSessionIdleTTL)); err != nil {
 					return err
 				}
 			}
@@ -223,7 +269,7 @@ func servePFConnection(ctx context.Context, conn net.Conn, driver pfDriver) (err
 
 func readPFRequests(ctx context.Context, conn net.Conn, requests chan<- pfRequest) error {
 	scanner := bufio.NewScanner(conn)
-	scanner.Buffer(nil, 4096)
+	scanner.Buffer(nil, pfMaxRequestBytes)
 	for scanner.Scan() {
 		var request pfRequest
 		if err := json.Unmarshal(scanner.Bytes(), &request); err != nil {

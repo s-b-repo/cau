@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -599,7 +600,7 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 			} else {
 				res.Static = &static.Result{
 					FilePath:  path,
-					Size:      int(min64(fi.Size(), 1<<62)),
+					Size:      int(min64(fi.Size(), math.MaxInt)),
 					Threshold: e.staticThreshold(),
 					Skipped: fmt.Sprintf("file is %d bytes, over the %d byte in-memory limit",
 						fi.Size(), e.maxInMemory()),
@@ -617,7 +618,7 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 			} else {
 				res.Stego = &stego.Result{
 					FilePath:  path,
-					Size:      int(min64(fi.Size(), 1<<62)),
+					Size:      int(min64(fi.Size(), math.MaxInt)),
 					Threshold: e.stegoThreshold(),
 					Skipped: fmt.Sprintf("file is %d bytes, over the %d byte in-memory limit",
 						fi.Size(), e.maxInMemory()),
@@ -635,7 +636,7 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 			} else {
 				res.EncChain = &encchain.Result{
 					FilePath:  path,
-					Size:      int(min64(fi.Size(), 1<<62)),
+					Size:      int(min64(fi.Size(), math.MaxInt)),
 					Threshold: e.encChainThreshold(),
 					Skipped: fmt.Sprintf("file is %d bytes, over the %d byte in-memory limit",
 						fi.Size(), e.maxInMemory()),
@@ -653,7 +654,7 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 			} else {
 				res.LNK = &lnk.Result{
 					FilePath:  path,
-					Size:      int(min64(fi.Size(), 1<<62)),
+					Size:      int(min64(fi.Size(), math.MaxInt)),
 					Threshold: e.lnkThreshold(),
 					Skipped: fmt.Sprintf("file is %d bytes, over the %d byte in-memory limit",
 						fi.Size(), e.maxInMemory()),
@@ -671,7 +672,7 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 			} else {
 				res.OLE = &ole.Result{
 					FilePath:  path,
-					Size:      int(min64(fi.Size(), 1<<62)),
+					Size:      int(min64(fi.Size(), math.MaxInt)),
 					Threshold: e.oleThreshold(),
 					Skipped: fmt.Sprintf("file is %d bytes, over the %d byte in-memory limit",
 						fi.Size(), e.maxInMemory()),
@@ -689,7 +690,7 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 			} else {
 				res.PDF = &pdf.Result{
 					FilePath:  path,
-					Size:      int(min64(fi.Size(), 1<<62)),
+					Size:      int(min64(fi.Size(), math.MaxInt)),
 					Threshold: e.pdfThreshold(),
 					Skipped: fmt.Sprintf("file is %d bytes, over the %d byte in-memory limit",
 						fi.Size(), e.maxInMemory()),
@@ -707,7 +708,7 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 			} else {
 				res.ISO = &iso.Result{
 					FilePath:  path,
-					Size:      int(min64(fi.Size(), 1<<62)),
+					Size:      int(min64(fi.Size(), math.MaxInt)),
 					Threshold: e.isoThreshold(),
 					Skipped: fmt.Sprintf("file is %d bytes, over the %d byte in-memory limit",
 						fi.Size(), e.maxInMemory()),
@@ -730,7 +731,7 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 			} else {
 				res.LinuxPkg = &linuxpkg.Result{
 					FilePath:  path,
-					Size:      int(min64(fi.Size(), 1<<62)),
+					Size:      int(min64(fi.Size(), math.MaxInt)),
 					Threshold: e.linuxPkgThreshold(),
 					Skipped: fmt.Sprintf("file is %d bytes, over the %d byte in-memory limit",
 						fi.Size(), e.maxInMemory()),
@@ -757,7 +758,7 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 			} else {
 				res.Peel = &peeler.Result{
 					FilePath:  path,
-					Size:      int(min64(fi.Size(), 1<<62)),
+					Size:      int(min64(fi.Size(), math.MaxInt)),
 					Threshold: e.peelThreshold(),
 					Skipped: fmt.Sprintf("file is %d bytes, over the %d byte in-memory limit",
 						fi.Size(), e.maxInMemory()),
@@ -775,7 +776,7 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 			} else {
 				res.Archive = &archive.Result{
 					FilePath:  path,
-					Size:      int(min64(fi.Size(), 1<<62)),
+					Size:      int(min64(fi.Size(), math.MaxInt)),
 					Threshold: e.archiveThreshold(),
 					Skipped: fmt.Sprintf("file is %d bytes, over the %d byte in-memory limit",
 						fi.Size(), e.maxInMemory()),
@@ -793,7 +794,7 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 			} else {
 				res.CHM = &chm.Result{
 					FilePath:  path,
-					Size:      int(min64(fi.Size(), 1<<62)),
+					Size:      int(min64(fi.Size(), math.MaxInt)),
 					Threshold: e.chmThreshold(),
 					Skipped: fmt.Sprintf("file is %d bytes, over the %d byte in-memory limit",
 						fi.Size(), e.maxInMemory()),
@@ -811,7 +812,7 @@ func (e *Engine) ScanFile(path string) (res ScanResult, h *HeuristicResult) {
 			} else {
 				res.Tradecraft = &tradecraft.Result{
 					FilePath:  path,
-					Size:      int(min64(fi.Size(), 1<<62)),
+					Size:      int(min64(fi.Size(), math.MaxInt)),
 					Threshold: e.tradecraftThreshold(),
 					Skipped: fmt.Sprintf("file is %d bytes, over the %d byte in-memory limit",
 						fi.Size(), e.maxInMemory()),

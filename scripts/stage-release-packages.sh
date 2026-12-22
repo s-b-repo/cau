@@ -56,5 +56,18 @@ for pair in amd64:x86_64 arm64:aarch64; do
     done
 done
 
+# Stage optional Fedora RPM package(s) when the rpm CI leg artifact is present.
+if [ -d "$artifacts/cau-fedora-rpm" ]; then
+    rpm_count=0
+    for rpm_pkg in "$artifacts/cau-fedora-rpm"/cau-[0-9]*.x86_64.rpm; do
+        [ -f "$rpm_pkg" ] || continue
+        rpm_count=$((rpm_count + 1))
+        stage_package "$rpm_pkg" "$(basename "$rpm_pkg")"
+    done
+    [ "$rpm_count" -eq 1 ] || {
+        echo "expected exactly one Fedora x86_64 binary RPM in cau-fedora-rpm (got $rpm_count)" >&2; exit 1;
+    }
+fi
+
 mkdir -p "$dist"
 cp -- "$stage/"* "$dist/"

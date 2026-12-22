@@ -367,10 +367,11 @@ An unconfirmed incident permits nothing at all.
 ## Running it
 
 `cau net dns` reads the host's resolver configuration and compares it with an
-expected policy; it sends no DNS traffic. The manual `block` / `unblock` /
-`blocks` / `clear` surface is Linux-only: on Windows and macOS the desktop
-filters belong to a running session, so a block made outside one is refused
-rather than left behind after the process exits.
+expected policy; it sends no DNS traffic. The manual `block` / `unblock` / `blocks` / `clear` surface and full host
+isolation (`isolate` / `unisolate`) are Linux-only: on Windows and macOS the
+desktop filters belong to a running session (per-peer blocking only), so a
+standalone block or host-isolation request is refused rather than left behind
+after the process exits.
 
 ```sh
 sudo cau net --format json                      # one-shot packet and socket checks

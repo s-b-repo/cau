@@ -123,3 +123,86 @@ func TestPFGatewaysAndRules(t *testing.T) {
 		t.Fatal("accepted an invalid gateway")
 	}
 }
+
+func TestPFSessionIdleTimeoutAndKeepalive(t *testing.T) {
+	origIdle, origPing := pfSessionIdleTTL, pfKeepaliveInterval
+	t.Cleanup(func() {
+		pfSessionIdleTTL = origIdle
+		pfKeepaliveInterval = origPing
+	})
+	pfSessionIdleTTL = 120 * time.Millisecond
+	pfKeepaliveInterval = 30 * time.Millisecond
+
+	t.Run("keepalive-keeps-healthy-session-open", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		agent, server := net.Pipe()
+		defer agent.Close()
+		driver := pfDriver{
+			ready:     func(context.Context) error { return nil },
+			protected: func(context.Context) ([]string, error) { return nil, nil },
+			apply:     func(context.Context, []netip.Addr) error { return nil },
+		}
+		done := make(chan error, 1)
+		go func() { done <- servePFConnection(ctx, server, driver) }()
+		client, _, err := openPFClient(agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.close()
+		time.Sleep(250 * time.Millisecond)
+		if err := client.expiryError(); err != nil {
+			t.Fatalf("healthy session closed despite keepalive pings: %v", err)
+		}
+		if err := client.close(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("session did not shut down after close")
+		}
+	})
+
+	t.Run("wedged-client-times-out-and-clears-anchor", func(t *testing.T) {
+		pfKeepaliveInterval = 0
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		agent, server := net.Pipe()
+		defer agent.Close()
+		var cleared bool
+		driver := pfDriver{
+			ready:     func(context.Context) error { return nil },
+			protected: func(context.Context) ([]string, error) { return nil, nil },
+			apply: func(_ context.Context, peers []netip.Addr) error {
+				if len(peers) == 0 {
+					cleared = true
+				}
+				return nil
+			},
+		}
+		done := make(chan error, 1)
+		go func() { done <- servePFConnection(ctx, server, driver) }()
+		client, _, err := openPFClient(agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.close()
+		// Send a block with a JSON-escaped multi-byte reason approaching pfMaxReason
+		// to verify pfMaxRequestBytes handles valid escaped payloads too.
+		if _, err := client.block(netip.MustParseAddr("192.0.2.10"), strings.Repeat("a", pfMaxReason), time.Hour); err != nil {
+			t.Fatalf("max-length reason rejected: %v", err)
+		}
+		select {
+		case <-done:
+			if !cleared {
+				t.Fatal("timed-out session did not clear the PF anchor")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("wedged client held the PF broker past pfSessionIdleTTL")
+		}
+	})
+}

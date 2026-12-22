@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  TEMPLATE ONLY — NOT READY TO DEPLOY AS-IS.
+  Replace REPLACE_WITH_CODESIGN_REQUIREMENT, REPLACE_WITH_PAYLOAD_UUID, and
+  REPLACE_WITH_PROFILE_UUID before deploying via Jamf Pro, Kandji, Mosyle, or
+  Microsoft Intune. Obtain the exact CodeRequirement string on a signed macOS
+  build with:
+    codesign -dr - "/Library/Application Support/CAU/cau"
+  Note: EndpointSecurity and NetworkExtension require separate Apple-approved
+  entitlements and System Extensions; this profile covers Full Disk Access only.
+-->
+<plist version="1.0">
+<dict>
+    <key>PayloadContent</key>
+    <array>
+        <dict>
+            <key>PayloadDescription</key>
+            <string>Grants Full Disk Access (SystemPolicyAllFiles) to the CAU agent binary so launchd scans can inspect cron tabs, user Downloads, and TCC databases.</string>
+            <key>PayloadDisplayName</key>
+            <string>CAU Privacy Preferences Policy Control (FDA)</string>
+            <key>PayloadIdentifier</key>
+            <string>org.cau.edr.pppc</string>
+            <key>PayloadType</key>
+            <string>com.apple.TCC.configuration-profile-policy</string>
+            <key>PayloadUUID</key>
+            <string>REPLACE_WITH_PAYLOAD_UUID</string>
+            <key>PayloadVersion</key>
+            <integer>1</integer>
+            <key>Services</key>
+            <dict>
+                <key>SystemPolicyAllFiles</key>
+                <array>
+                    <dict>
+                        <key>Allowed</key>
+                        <true/>
+                        <key>CodeRequirement</key>
+                        <string>REPLACE_WITH_CODESIGN_REQUIREMENT</string>
+                        <key>Comment</key>
+                        <string>CAU EDR Agent Full Disk Access</string>
+                        <key>Identifier</key>
+                        <string>/Library/Application Support/CAU/cau</string>
+                        <key>IdentifierType</key>
+                        <string>path</string>
+                        <key>StaticCode</key>
+                        <false/>
+                    </dict>
+                </array>
+            </dict>
+        </dict>
+    </array>
+    <key>PayloadDescription</key>
+    <string>CAU EDR Agent MDM Full Disk Access template profile.</string>
+    <key>PayloadDisplayName</key>
+    <string>CAU EDR Agent — Full Disk Access (TEMPLATE)</string>
+    <key>PayloadIdentifier</key>
+    <string>org.cau.edr.mdm.fda</string>
+    <key>PayloadOrganization</key>
+    <string>CAU</string>
+    <key>PayloadScope</key>
+    <string>System</string>
+    <key>PayloadType</key>
+    <string>Configuration</string>
+    <key>PayloadUUID</key>
+    <string>REPLACE_WITH_PROFILE_UUID</string>
+    <key>PayloadVersion</key>
+    <integer>1</integer>
+</dict>
+</plist>

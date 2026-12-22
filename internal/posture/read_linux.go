@@ -26,11 +26,28 @@ func read(ctx context.Context) Report {
 		}
 	}
 	// If nftables was unavailable or incomplete because legacy x_tables is in
-	// use, inspect iptables directly, then firewalld/ufw as fallback.
+	// use, inspect iptables (and ip6tables when ip6_tables filter is loaded),
+	// then firewalld/ufw as fallback.
 	if result.Firewall.Status != observed {
 		if iptBin, err := nativecmd.ResolveTrusted("iptables"); err == nil {
 			if out, warned, rerr := nativecmd.Unix(ctx, iptBin, "-S", "INPUT"); rerr == nil && !warned {
 				readIPTablesFirewall(&result.Firewall, out)
+			}
+		}
+		if legacy6FilterLoaded() {
+			if ip6Bin, err := nativecmd.ResolveTrusted("ip6tables"); err == nil {
+				if out6, warned6, rerr6 := nativecmd.Unix(ctx, ip6Bin, "-S", "INPUT"); rerr6 == nil && !warned6 {
+					var fw6 Firewall
+					readIPTablesFirewall(&fw6, out6)
+					if fw6.Status == observed && len(fw6.Profiles) > 0 {
+						fw6.Profiles[0].Name = "input6"
+						if result.Firewall.Status != observed {
+							result.Firewall.Source = "ip6tables-filter"
+							result.Firewall.Status = observed
+						}
+						result.Firewall.Profiles = append(result.Firewall.Profiles, fw6.Profiles[0])
+					}
+				}
 			}
 		}
 	}
@@ -88,6 +105,11 @@ func legacyFilterLoaded() bool {
 		}
 	}
 	return false
+}
+
+func legacy6FilterLoaded() bool {
+	names, err := readSmall("/proc/net/ip6_tables_names")
+	return err == nil && strings.Contains(names, "filter")
 }
 
 func deviceNumber(rdev uint64) string {

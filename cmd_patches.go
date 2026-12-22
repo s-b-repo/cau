@@ -86,20 +86,20 @@ func writePatchAssessment(stdout, stderr io.Writer, format string, result patche
 		}
 		for _, update := range result.Updates {
 			if update.Revision > 0 {
-				fmt.Fprintf(&text, "  %s revision %d\n", update.ID, update.Revision)
+				fmt.Fprintf(&text, "  %s revision %d\n", report.TermSafe(update.ID), update.Revision)
 			} else if update.InstalledVersion == "" && update.Architecture == "" {
-				fmt.Fprintf(&text, "  %s %s", report.TermSafe(update.ID), update.CandidateVersion)
+				fmt.Fprintf(&text, "  %s %s", report.TermSafe(update.ID), report.TermSafe(update.CandidateVersion))
 				if update.RequiresRestart {
 					fmt.Fprint(&text, " (requires restart after installation)")
 				}
 				fmt.Fprintln(&text)
 			} else {
-				fmt.Fprintf(&text, "  %s [%s] %s -> %s\n", update.ID, update.Architecture, update.InstalledVersion, update.CandidateVersion)
+				fmt.Fprintf(&text, "  %s [%s] %s -> %s\n", report.TermSafe(update.ID), report.TermSafe(update.Architecture), report.TermSafe(update.InstalledVersion), report.TermSafe(update.CandidateVersion))
 			}
 		}
-		fmt.Fprintf(&text, "Restart %s (%s)\n", result.Restart.State, result.Restart.Reason)
+		fmt.Fprintf(&text, "Restart %s (%s)\n", report.TermSafe(string(result.Restart.State)), report.TermSafe(result.Restart.Reason))
 		for _, warning := range result.Warnings {
-			fmt.Fprintf(&text, "  [note] %s\n", warning)
+			fmt.Fprintf(&text, "  [note] %s\n", report.TermSafe(warning))
 		}
 		_, err = io.WriteString(stdout, text.String())
 	}

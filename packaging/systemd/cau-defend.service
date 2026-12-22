@@ -114,7 +114,9 @@ MemoryHigh=256M
 MemoryMax=512M
 # Reports tampering before the start. Keep the leading "-": without it a planted
 # file would stop the daemon, which is the off switch this unit exists to avoid.
-ExecStartPre=-/usr/bin/cau selftest
+# Redirect stdout to stderr (journal) so plain-text selftest status lines never
+# corrupt the JSONL incident stream in /var/log/cau/defend.jsonl.
+ExecStartPre=-/bin/sh -c '/usr/bin/cau selftest >&2'
 # --kernel-events is safe without the guard: a missing log only means no events.
 # --quarantine-store pins the vault under /var/lib/cau (writable inside the sandbox).
 ExecStart=/usr/bin/cau defend --kernel-events /run/cau/kernel-events.jsonl --quarantine-store /var/lib/cau/quarantine --format json
@@ -140,9 +142,12 @@ StandardError=journal
 # worse: signal 31 kills the guard CLI with nothing to log. The rest of the
 # sandbox is unchanged, so this widens which kernel interface may be reached,
 # not what the process may do.
+# /var/lib/cau and /var/log/cau are created and kept cau:cau by
+# /usr/lib/tmpfiles.d/cau.conf (and postinst). Do NOT set StateDirectory=cau /
+# LogsDirectory=cau on this root-run unit: systemd would reset ownership to
+# root:root, breaking cau-daemon.service and cau-scan.service (User=cau).
+# Tune MemoryMax/CPUQuota upward on busy hosts scanning large archives.
 CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_KILL CAP_DAC_OVERRIDE CAP_FOWNER CAP_NET_ADMIN CAP_NET_RAW CAP_BPF CAP_SYS_ADMIN
-StateDirectory=cau
-LogsDirectory=cau
 UMask=0077
 
 ProtectSystem=strict

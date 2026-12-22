@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitionResources xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                           revision="1.0" schemaVersion="1.0"
+                           xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <displayName>CAU EDR Policy Templates</displayName>
+  <description>Template administrative settings under HKLM\SOFTWARE\Policies\CAU for deployment automation.</description>
+  <resources>
+    <stringTable>
+      <string id="CAU_Category">CAU EDR</string>
+      <string id="CAU_Category_Explain">Template Group Policy settings under HKLM\SOFTWARE\Policies\CAU. Note: cau.exe v0.10.0 and cau-agent v0.5.0 read cau.conf, CLI flags, and MSI properties rather than this registry key directly; consume these values from GPO/Intune deployment scripts.</string>
+      <string id="CAU_ReportOnly">Report-only mode (template)</string>
+      <string id="CAU_ReportOnly_Explain">Sets HKLM\SOFTWARE\Policies\CAU\ReportOnly (1 = alert only, 0 = active response). For the CAU MSI, pass REPORTONLY=1 or REPORTONLY=0, or configure report-only in C:\Program Files\CAU\cau.conf.</string>
+      <string id="CAU_QuarantineStore">Quarantine vault directory (template)</string>
+      <string id="CAU_QuarantineStore_Explain">Sets HKLM\SOFTWARE\Policies\CAU\QuarantineStore. Use an ACL-protected directory owned by SYSTEM or Administrators (e.g. C:\ProgramData\CAU\quarantine). Corresponds to quarantine-store in cau.conf.</string>
+      <string id="CAU_LogLevel">Log level (template)</string>
+      <string id="CAU_LogLevel_Explain">Sets HKLM\SOFTWARE\Policies\CAU\LogLevel (info, warn, error, debug) for deployment scripts and cau-console/cau-agent verbose configuration.</string>
+      <string id="CAU_LogLevel_Info">Info</string>
+      <string id="CAU_LogLevel_Warn">Warn</string>
+      <string id="CAU_LogLevel_Error">Error</string>
+      <string id="CAU_LogLevel_Debug">Debug</string>
+      <string id="CAU_ConsoleURL">Commercial console URL (template)</string>
+      <string id="CAU_ConsoleURL_Explain">Sets HKLM\SOFTWARE\Policies\CAU\ConsoleURL (must be an https:// URL for remote hosts) for cau-agent enrollment/deployment scripts. Never store enrollment secrets in Group Policy.</string>
+    </stringTable>
+    <presentationTable>
+      <presentation id="CAU_QuarantineStore">
+        <textBox refId="CAU_QuarantineStore_Text">
+          <label>Quarantine vault path:</label>
+          <defaultValue>C:\ProgramData\CAU\quarantine</defaultValue>
+        </textBox>
+      </presentation>
+      <presentation id="CAU_LogLevel">
+        <dropdownList refId="CAU_LogLevel_Enum" defaultItem="0">Log level:</dropdownList>
+      </presentation>
+      <presentation id="CAU_ConsoleURL">
+        <textBox refId="CAU_ConsoleURL_Text">
+          <label>Console HTTPS base URL:</label>
+          <defaultValue>https://console.example.internal:8443</defaultValue>
+        </textBox>
+      </presentation>
+    </presentationTable>
+  </resources>
+</policyDefinitionResources>

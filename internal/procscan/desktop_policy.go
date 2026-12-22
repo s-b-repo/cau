@@ -177,11 +177,28 @@ var macSystemDirs = []string{"/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/"
 
 var macStagingDirs = []string{"/tmp/", "/private/tmp/", "/var/tmp/", "/private/var/tmp/", "/Users/Shared/"}
 
-// macProtectedImage reports whether an image belongs to the operating system.
-func macProtectedImage(p string) bool {
+// macNormalizePath collapses macOS APFS firmlink prefixes (/System/Volumes/Data)
+// and cleans the path so user-writable locations under the Data volume are never
+// confused with the sealed /System volume.
+func macNormalizePath(p string) string {
 	p = path.Clean(p)
+	lower := strings.ToLower(p)
+	const dataPrefix = "/system/volumes/data"
+	if lower == dataPrefix {
+		return "/"
+	}
+	if strings.HasPrefix(lower, dataPrefix+"/") {
+		return p[len(dataPrefix):]
+	}
+	return p
+}
+
+// macProtectedImage reports whether an image belongs to the operating system.
+// Comparison is case-insensitive because APFS is case-insensitive by default.
+func macProtectedImage(p string) bool {
+	lower := strings.ToLower(macNormalizePath(p)) + "/"
 	for _, d := range macSystemDirs {
-		if strings.HasPrefix(p+"/", d) {
+		if strings.HasPrefix(lower, strings.ToLower(d)) {
 			return true
 		}
 	}
@@ -189,15 +206,15 @@ func macProtectedImage(p string) bool {
 }
 
 func macStaging(p string) bool {
-	p = path.Clean(p)
+	lower := strings.ToLower(macNormalizePath(p)) + "/"
 	for _, d := range macStagingDirs {
-		if strings.HasPrefix(p, d) {
+		if strings.HasPrefix(lower, strings.ToLower(d)) {
 			return true
 		}
 	}
 	// Per-user temporary folders, except App Translocation, where macOS runs
 	// every quarantined app from until it is moved.
-	return strings.HasPrefix(p, "/private/var/folders/") && !strings.Contains(p, "/AppTranslocation/")
+	return strings.HasPrefix(lower, "/private/var/folders/") && !strings.Contains(lower, "/apptranslocation/")
 }
 
 // ── image findings ─────────────────────────────────────────────────────────

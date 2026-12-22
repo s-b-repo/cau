@@ -1,9 +1,11 @@
 package static
 
 import (
+	"bytes"
 	"crypto/md5"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/xml"
 	"fmt"
 	"sort"
 	"strings"
@@ -48,6 +50,7 @@ const (
 	lcCodeSignature    = 0x1d
 	lcEncryptionInfo   = 0x21
 	lcDyldInfo         = 0x22
+	lcDyldEnvironment  = 0x27
 	lcDyldInfoOnly     = 0x80000022
 	lcLoadWeakDylib    = 0x80000018
 	lcRpath            = 0x8000001c
@@ -55,6 +58,17 @@ const (
 	lcLoadUpwardDylib  = 0x80000023
 	lcMain             = 0x80000028
 	lcEncryptionInfo64 = 0x2c
+
+	// Apple Code Signing SuperBlob / CodeDirectory constants (big-endian).
+	csMagicEmbeddedSignature    = 0xfade0cc0
+	csMagicCodeDirectory        = 0xfade0c02
+	csMagicEmbeddedEntitlements = 0xfade7171
+	csSlotCodeDirectory         = 0
+	csSlotEntitlements          = 5
+	csFlagAdhoc                 = 0x00000002
+	csFlagRuntime               = 0x00010000
+	maxCSBlobs                  = 64
+	maxCSEntitlementBytes       = 256 << 10
 )
 
 // File types.
@@ -153,6 +167,7 @@ type MachOImage struct {
 	Segments []MachOSegment `json:"segments,omitempty"`
 	Dylibs   []MachODylib   `json:"dylibs,omitempty"`
 	RPaths   []string       `json:"rpaths,omitempty"`
+	DyldEnv  []string       `json:"dyld_env,omitempty"`
 
 	// Imports are the undefined external symbols; Exports the defined ones.
 	// ImportHash is MD5 over the sorted, lower-cased dylib basenames: a CAU
@@ -171,10 +186,17 @@ type MachOImage struct {
 	EntrySegment    int    `json:"entry_segment"`
 	EntryExecutable bool   `json:"entry_executable"`
 
-	// Signed is set when LC_CODE_SIGNATURE is present; nothing is verified (a
-	// file scanner cannot reach the trust store, and the report says so).
-	Signed        bool `json:"signed"`
-	SignatureSize int  `json:"signature_size,omitempty"`
+	// Signed is set only when LC_CODE_SIGNATURE points inside this slice to a
+	// valid CSMAGIC_EMBEDDED_SIGNATURE SuperBlob; cryptographic trust is not
+	// verified (a file scanner cannot reach Apple's trust store).
+	Signed             bool     `json:"signed"`
+	InvalidSignature   bool     `json:"invalid_signature,omitempty"`
+	SignatureOffset    uint64   `json:"signature_offset,omitempty"`
+	SignatureSize      int      `json:"signature_size,omitempty"`
+	CodeSignFlags      uint32   `json:"codesign_flags,omitempty"`
+	AdhocSigned        bool     `json:"adhoc_signed,omitempty"`
+	HardenedRuntime    bool     `json:"hardened_runtime,omitempty"`
+	RelaxedEntitle     []string `json:"relaxed_entitlements,omitempty"`
 	// Encrypted is set when an LC_ENCRYPTION_INFO command has a non-zero
 	// cryptid (FairPlay on App Store binaries, or a protector elsewhere).
 	Encrypted bool   `json:"encrypted,omitempty"`
@@ -360,6 +382,7 @@ func (img *MachOImage) parseLoadCommands(data []byte, base, size, hdrLen uint64)
 	}
 	p := base + hdrLen
 	seenImp := map[string]bool{}
+	sigSeen := false
 	for i := 0; i < ncmds; i++ {
 		if p+8 > end {
 			return
@@ -385,6 +408,10 @@ func (img *MachOImage) parseLoadCommands(data []byte, base, size, hdrLen uint64)
 			if path := lcString(r, b, 8); path != "" && len(img.RPaths) < maxMachORPaths {
 				img.RPaths = append(img.RPaths, path)
 			}
+		case lcDyldEnvironment:
+			if env := lcString(r, b, 8); env != "" && len(img.DyldEnv) < maxMachORPaths {
+				img.DyldEnv = append(img.DyldEnv, env)
+			}
 		case lcMain:
 			if len(b) >= 16 {
 				img.HasMain = true
@@ -394,12 +421,20 @@ func (img *MachOImage) parseLoadCommands(data []byte, base, size, hdrLen uint64)
 			img.HasUnixThread = true
 			img.Entry = img.threadEntry(b)
 		case lcCodeSignature:
+			if sigSeen {
+				img.InvalidSignature = true
+				img.Signed = false
+				img.SignatureOffset = 0
+				img.SignatureSize = 0
+				continue
+			}
+			sigSeen = true
 			if len(b) >= 16 {
-				img.Signed = true
+				sigOff := uint64(r.Uint32(b[8:]))
 				sigSz := uint64(r.Uint32(b[12:]))
-				if sigSz <= uint64(len(data)) {
-					img.SignatureSize = int(sigSz)
-				}
+				img.parseCodeSignature(data, base, size, sigOff, sigSz)
+			} else {
+				img.InvalidSignature = true
 			}
 		case lcEncryptionInfo, lcEncryptionInfo64:
 			if len(b) >= 20 {
@@ -611,9 +646,132 @@ func (img *MachOImage) locateEntry() {
 	}
 }
 
+// parseCodeSignature validates that LC_CODE_SIGNATURE refers to an in-bounds
+// Apple CS_SuperBlob and inspects its CodeDirectory flags and embedded
+// entitlements without claiming cryptographic trust-store verification.
+func (img *MachOImage) parseCodeSignature(data []byte, base, sliceSize, sigOff, sigSz uint64) {
+	if sigSz < 12 || sigOff >= sliceSize || sigSz > sliceSize-sigOff || base > uint64(len(data)) || sigOff > uint64(len(data))-base || sigSz > uint64(len(data))-(base+sigOff) {
+		img.InvalidSignature = true
+		return
+	}
+	blob := data[base+sigOff : base+sigOff+sigSz]
+	if be32(blob[0:4]) != csMagicEmbeddedSignature {
+		img.InvalidSignature = true
+		return
+	}
+	totalLen := uint64(be32(blob[4:8]))
+	count := uint64(be32(blob[8:12]))
+	if totalLen < 12 || totalLen > sigSz || count > maxCSBlobs || count > (totalLen-12)/8 {
+		img.InvalidSignature = true
+		return
+	}
+	img.Signed = true
+	img.SignatureOffset = sigOff
+	img.SignatureSize = int(sigSz)
+	var entChecked bool
+	for i := uint64(0); i < count; i++ {
+		idxOff := 12 + i*8
+		slotType := be32(blob[idxOff : idxOff+4])
+		relOff := uint64(be32(blob[idxOff+4 : idxOff+8]))
+		if relOff >= totalLen || totalLen-relOff < 8 {
+			continue
+		}
+		sub := blob[relOff:totalLen]
+		magic := be32(sub[0:4])
+		subLen := uint64(be32(sub[4:8]))
+		if subLen < 8 || subLen > uint64(len(sub)) {
+			continue
+		}
+		sub = sub[:subLen]
+		switch {
+		case slotType == csSlotCodeDirectory && magic == csMagicCodeDirectory && len(sub) >= 16:
+			flags := be32(sub[12:16])
+			img.CodeSignFlags = flags
+			img.AdhocSigned = flags&csFlagAdhoc != 0
+			img.HardenedRuntime = flags&csFlagRuntime != 0
+		case !entChecked && slotType == csSlotEntitlements && magic == csMagicEmbeddedEntitlements && len(sub) > 8 && len(sub)-8 <= maxCSEntitlementBytes:
+			entChecked = true
+			img.RelaxedEntitle = relaxedEntitlements(bytes.TrimRight(sub[8:], "\x00"))
+		}
+	}
+}
+
+const maxCSEntitlementTokens = 4096
+
+var relaxedEntitlementKeys = []string{
+	"com.apple.security.cs.disable-library-validation",
+	"com.apple.security.cs.allow-dyld-environment-variables",
+	"com.apple.security.cs.allow-unsigned-executable-memory",
+	"com.apple.security.cs.allow-jit",
+	"com.apple.security.get-task-allow",
+}
+
+// relaxedEntitlements parses embedded Apple entitlement plist XML with
+// encoding/xml so XML comments, whitespace, and duplicate keys (<false/> before
+// <true/>) cannot mask a relaxed security entitlement.
+func relaxedEntitlements(xmlData []byte) []string {
+	want := make(map[string]bool, len(relaxedEntitlementKeys))
+	for _, k := range relaxedEntitlementKeys {
+		want[k] = true
+	}
+	found := make(map[string]bool)
+	dec := xml.NewDecoder(bytes.NewReader(xmlData))
+	dictDepth := 0
+	var currentKey string
+	expectValue := false
+	for tokens := 0; tokens < maxCSEntitlementTokens; tokens++ {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "dict":
+				dictDepth++
+				if dictDepth > 1 {
+					expectValue = false
+				}
+			case "key":
+				if dictDepth == 1 {
+					var k string
+					if err := dec.DecodeElement(&k, &t); err == nil {
+						currentKey = strings.TrimSpace(k)
+						expectValue = true
+					}
+				}
+			case "true":
+				if dictDepth == 1 && expectValue && want[currentKey] {
+					found[currentKey] = true
+				}
+				if dictDepth == 1 {
+					expectValue = false
+					currentKey = ""
+				}
+			default:
+				if dictDepth == 1 && expectValue {
+					expectValue = false
+					currentKey = ""
+				}
+			}
+		case xml.EndElement:
+			if t.Name.Local == "dict" && dictDepth > 0 {
+				dictDepth--
+			}
+		}
+	}
+	var out []string
+	for _, k := range relaxedEntitlementKeys {
+		if found[k] {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
 // computeOverlay reports bytes trailing a thin image after the last segment and
-// the code signature. Universal binaries are skipped: their slices are laid out
-// with alignment padding that is not an overlay.
+// any validated code signature. A forged or overlapping LC_CODE_SIGNATURE can
+// never subtract from an appended payload.
 func (m *MachO) computeOverlay(data []byte) {
 	if m.Fat || len(m.Arches) != 1 {
 		return
@@ -630,19 +788,35 @@ func (m *MachO) computeOverlay(data []byte) {
 			}
 		}
 	}
-	// The code signature is the legitimate trailer; fold it in like a PE's
-	// certificate table so it is not reported as an appended payload.
-	sigBytes := uint64(0)
-	if img.Signed {
-		sigBytes = uint64(img.SignatureSize)
-	}
-	if end == 0 || end >= uint64(len(data)) {
+	if end == 0 {
 		return
 	}
-	ov := Overlay{Offset: int64(end), Size: int64(uint64(len(data)) - end)}
-	if sigBytes > 0 && uint64(ov.Size) >= sigBytes {
-		ov.CertificateBytes = int64(sigBytes)
-		ov.Size -= int64(sigBytes)
+	var certBytes int64
+	if img.Signed && img.SignatureSize > 0 {
+		sigEnd := img.SignatureOffset + uint64(img.SignatureSize)
+		if sigEnd >= img.SignatureOffset && sigEnd <= uint64(len(data)) {
+			// Treat only the portion extending past the segments (normally when
+			// __LINKEDIT does not cover the signature blob) as legitimate trailer
+			// bytes; never subtract an in-segment signature from trailing data.
+			if img.SignatureOffset >= end {
+				certBytes = int64(img.SignatureSize)
+				end = sigEnd
+			} else if sigEnd > end {
+				certBytes = int64(sigEnd - end)
+				end = sigEnd
+			}
+		}
+	}
+	if end >= uint64(len(data)) {
+		if certBytes > 0 {
+			m.Overlay = Overlay{Offset: int64(end) - certBytes, CertificateBytes: certBytes}
+		}
+		return
+	}
+	ov := Overlay{
+		Offset:           int64(end),
+		Size:             int64(uint64(len(data)) - end),
+		CertificateBytes: certBytes,
 	}
 	if ov.Size > 0 {
 		ov.Entropy = Entropy(data[ov.Offset : ov.Offset+ov.Size])

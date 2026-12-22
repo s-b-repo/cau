@@ -18,11 +18,13 @@ const (
 )
 
 type nativeStartup struct {
-	Path       string `json:"path"`
-	Technique  string `json:"technique"`
-	Command    string `json:"command"`
-	Executable string `json:"executable"`
-	DyldInsert string `json:"dyld_insert,omitempty"`
+	Path        string `json:"path"`
+	Technique   string `json:"technique"`
+	Command     string `json:"command"`
+	Executable  string `json:"executable"`
+	DyldInsert  string `json:"dyld_insert,omitempty"`
+	InjectEnv   string `json:"inject_env,omitempty"`
+	Triggers    string `json:"triggers,omitempty"`
 }
 
 type startupSnapshot struct {
@@ -91,6 +93,17 @@ func startupFinding(row nativeStartup) (Finding, bool) {
 			Evidence:   trunc("DYLD_INSERT_LIBRARIES="+row.DyldInsert, 240),
 		}, true
 	}
+	if row.InjectEnv != "" {
+		return Finding{
+			Path:       row.Path,
+			Technique:  "T1574.006",
+			Class:      "persist.native.dyld-env",
+			Score:      7,
+			Executable: cleanAbsPath(row.Executable),
+			Detail:     "a launch job overrides dynamic loader search paths or preload variables",
+			Evidence:   trunc(row.InjectEnv, 240),
+		}, true
+	}
 	if row.Command == "" {
 		return Finding{}, false
 	}
@@ -124,12 +137,19 @@ func isNativeTempExecutable(exe string) bool {
 	if exe == "" {
 		return false
 	}
-	for _, temp := range []string{"/tmp/", "/var/tmp/", "/private/tmp/", "/private/var/tmp/"} {
-		if strings.HasPrefix(exe, temp) {
+	lower := strings.ToLower(strings.ReplaceAll(exe, `\`, "/"))
+	const macDataPrefix = "/system/volumes/data"
+	if strings.HasPrefix(lower, macDataPrefix+"/") {
+		lower = lower[len(macDataPrefix):]
+	}
+	for _, temp := range []string{"/tmp/", "/var/tmp/", "/private/tmp/", "/private/var/tmp/", "/users/shared/"} {
+		if strings.HasPrefix(lower, temp) {
 			return true
 		}
 	}
-	lower := strings.ToLower(strings.ReplaceAll(exe, `\`, "/"))
+	if strings.HasPrefix(lower, "/private/var/folders/") && !strings.Contains(lower, "/apptranslocation/") {
+		return true
+	}
 	for _, marker := range []string{"/appdata/local/temp/", "/windows/temp/", "/users/public/"} {
 		if strings.Contains(lower, marker) {
 			return true
@@ -143,6 +163,11 @@ func parseLaunchJob(data []byte) (nativeStartup, error) {
 		Program              string
 		ProgramArguments     []string
 		EnvironmentVariables map[string]string
+		RunAtLoad            bool
+		KeepAlive            json.RawMessage
+		StartInterval        int64
+		WatchPaths           []string
+		QueueDirectories     []string
 	}
 	if err := json.Unmarshal(data, &job); err != nil {
 		return nativeStartup{}, err
@@ -155,10 +180,34 @@ func parseLaunchJob(data []byte) (nativeStartup, error) {
 	if job.Program != "" {
 		command = strings.TrimSpace(job.Program + " " + command)
 	}
+	var inject []string
+	for _, key := range []string{"DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "LD_PRELOAD"} {
+		if val := strings.TrimSpace(job.EnvironmentVariables[key]); val != "" {
+			inject = append(inject, key+"="+val)
+		}
+	}
+	var triggers []string
+	if job.RunAtLoad {
+		triggers = append(triggers, "RunAtLoad")
+	}
+	if len(job.KeepAlive) > 0 && strings.TrimSpace(string(job.KeepAlive)) != "false" && strings.TrimSpace(string(job.KeepAlive)) != "null" {
+		triggers = append(triggers, "KeepAlive")
+	}
+	if job.StartInterval > 0 {
+		triggers = append(triggers, "StartInterval")
+	}
+	if len(job.WatchPaths) > 0 {
+		triggers = append(triggers, "WatchPaths")
+	}
+	if len(job.QueueDirectories) > 0 {
+		triggers = append(triggers, "QueueDirectories")
+	}
 	return nativeStartup{
 		Technique:  "T1543.001",
 		Executable: exe,
 		Command:    command,
 		DyldInsert: strings.TrimSpace(job.EnvironmentVariables["DYLD_INSERT_LIBRARIES"]),
+		InjectEnv:  strings.Join(inject, "; "),
+		Triggers:   strings.Join(triggers, ","),
 	}, nil
 }

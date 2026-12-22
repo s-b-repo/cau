@@ -40,7 +40,6 @@ endorsement or sponsorship is implied.
 
 ## Reporting
 
-If you believe you have found a security problem in this software, see the
-repository's security policy (if one is published) or open an issue describing
-it responsibly. Please do not use this software to test systems you do not own
-while doing so.
+If you believe you have found a security problem in this software, report it
+privately following [SECURITY.md](SECURITY.md) — do not open a public issue.
+Please do not use this software to test systems you do not own while doing so.

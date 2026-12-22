@@ -14,7 +14,7 @@ _cau() {
     local -a top
     top=(
         scan hash cluster add-hash add-fuzzy eval heldout rules coverage honesty
-        quarantine canary peel evasion model firmware boot-scan hwid ps net persist defend installed inventory patches posture notify pq-icmp capabilities feed intake update
+        quarantine canary peel evasion model firmware boot-scan hwid ps net persist defend installed inventory patches posture notify pq-icmp capabilities diag feed intake update
         selftest verify-self bundle version help
     )
 
@@ -28,10 +28,10 @@ _cau() {
             local -a sub
             case ${words[2]} in
                 eval)
-                    sub=(validate run report diff gate policy help)
+                    sub=(validate run report diff gate policy temporal help)
                     ;;
                 heldout)
-                    sub=(init add pull sync remove rm list manifest help)
+                    sub=(init add pull sync remove rm list ls manifest help)
                     ;;
                 rules)
                     sub=(lint list help)
@@ -45,13 +45,22 @@ _cau() {
                 feed)
                     sub=(list check update help)
                     ;;
+                evasion)
+                    sub=(report bench help)
+                    ;;
+                firmware)
+                    sub=(scan)
+                    ;;
+                model)
+                    sub=(list verify promote rollback card score help)
+                    ;;
                 net)
+                    sub=(block unblock blocks clear isolate unisolate dns)
                     if [[ ${words[CURRENT]} == -* || ${words[CURRENT-1]} == --packet-* ]]; then
                         _arguments '--packet-interface[Linux Ethernet interface for passive capture]:interface:(any off)' \
                             '--packet-window[capture duration for a one-shot scan]:duration:'
                         return
                     fi
-                    sub=(block unblock blocks clear isolate unisolate dns)
                     ;;
                 defend)
                     _arguments '--packet-interface[Linux Ethernet interface for passive capture]:interface:(any off)' \
@@ -76,8 +85,15 @@ _cau() {
                     _arguments '--format[output format]:format:(text json)' '--kernel-report[saved Linux kernel drift report]:file:_files'
                     return
                     ;;
+                diag)
+                    _arguments '--format[output format]:format:(json tar.gz)' '--output[output file path]:file:_files' \
+                        '--config[agent config path]:file:_files' '--log[defend JSONL log to tail]:file:_files' \
+                        '--tail[maximum log lines to include]:count:' '--db[signature database path]:file:_files' \
+                        '--rules[YARA rules path]:file:_files' '--fuzzy-db[fuzzy signature database path]:file:_files'
+                    return
+                    ;;
                 bundle)
-                    sub=(update checksums sbom keygen)
+                    sub=(update checksums sbom keygen help)
                     ;;
                 pq-icmp)
                     sub=(keygen acl dashboard agent send fetch command tunnel deploy help)

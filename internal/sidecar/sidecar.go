@@ -198,11 +198,12 @@ func Serve(l net.Listener, handle func(Request) Response) error {
 
 // Listen opens the socket a sidecar listens on.
 func Listen(path string) (net.Listener, error) {
-	// A socket left behind by a sidecar that died would make the next one
-	// fail to bind, so it is removed first. A socket that cannot be removed
-	// is a real problem, not a detail: the sidecar would not be able to
-	// listen at all.
-	if _, err := os.Stat(path); err == nil {
+	// Refuse to remove anything other than a stale socket (never unlink a
+	// regular file or follow a symlink planted at the socket path).
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSocket == 0 {
+			return nil, fmt.Errorf("sidecar: refusing to replace non-socket at %s", path)
+		}
 		if err := os.Remove(path); err != nil {
 			return nil, fmt.Errorf("sidecar: the socket left at %s cannot be removed: %w", path, err)
 		}
@@ -210,6 +211,11 @@ func Listen(path string) (net.Listener, error) {
 	l, err := net.Listen("unix", path)
 	if err != nil {
 		return nil, fmt.Errorf("sidecar: listen on %s: %w", path, err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		_ = l.Close()
+		_ = os.Remove(path) // audit:ok best-effort cleanup of newly bound socket after chmod failure
+		return nil, fmt.Errorf("sidecar: restrict socket permissions on %s: %w", path, err)
 	}
 	return l, nil
 }

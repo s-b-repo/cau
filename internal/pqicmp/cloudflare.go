@@ -18,10 +18,13 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/s-b-repo/cau/internal/safehttp"
 )
 
 // CloudflareConfig configures Cloudflare Tunnel (cloudflared) and Cloudflare
@@ -99,6 +102,9 @@ func ValidateCloudflareAccess(r *http.Request, cf CloudflareConfig, now time.Tim
 	if jwksURL == "" {
 		return errors.New("pqicmp: RequireCFAccess is enabled but neither AccessTeamDomain nor AccessJWKSURL is configured (fail-closed)")
 	}
+	if strings.TrimSpace(cf.AccessAudience) == "" {
+		return errors.New("pqicmp: RequireCFAccess is enabled but AccessAudience is empty (fail-closed)")
+	}
 	jwtStr := strings.TrimSpace(r.Header.Get("Cf-Access-Jwt-Assertion"))
 	if jwtStr == "" {
 		return errors.New("pqicmp: missing Cf-Access-Jwt-Assertion header")
@@ -171,6 +177,13 @@ func ValidateCloudflareAccess(r *http.Request, cf CloudflareConfig, now time.Tim
 
 func cfJWKSURL(cf CloudflareConfig) string {
 	if u := strings.TrimSpace(cf.AccessJWKSURL); u != "" {
+		parsed, err := url.Parse(u)
+		if err != nil { // audit:ok invalid JWKS URL fails closed by returning empty string
+			return ""
+		}
+		if parsed.Scheme != "https" && !(parsed.Scheme == "http" && isLoopbackHost(parsed.Hostname())) {
+			return ""
+		}
 		return u
 	}
 	dom := strings.TrimSpace(cf.AccessTeamDomain)
@@ -178,7 +191,12 @@ func cfJWKSURL(cf CloudflareConfig) string {
 		return ""
 	}
 	dom = strings.TrimSuffix(dom, "/")
-	if !strings.HasPrefix(dom, "https://") && !strings.HasPrefix(dom, "http://") {
+	if strings.HasPrefix(dom, "http://") {
+		parsed, err := url.Parse(dom)
+		if err != nil || !isLoopbackHost(parsed.Hostname()) {
+			return ""
+		}
+	} else if !strings.HasPrefix(dom, "https://") {
 		dom = "https://" + dom
 	}
 	if strings.HasSuffix(dom, "/cdn-cgi/access/certs") {
@@ -187,11 +205,22 @@ func cfJWKSURL(cf CloudflareConfig) string {
 	return dom + "/cdn-cgi/access/certs"
 }
 
-type jwksCacheEntry struct {
-	fetchedAt time.Time
-	keys      map[string]crypto.PublicKey
-	anyKey    crypto.PublicKey
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
+
+type jwksCacheEntry struct {
+	fetchedAt     time.Time
+	lastMissFetch time.Time
+	keys          map[string]crypto.PublicKey
+	anyKey        crypto.PublicKey
+}
+
+const cfJWKSMissCooldown = 30 * time.Second
 
 var (
 	cfJWKSMu    sync.Mutex
@@ -208,6 +237,13 @@ func fetchCFJWK(ctx context.Context, jwksURL, kid string, now time.Time) (crypto
 				cfJWKSMu.Unlock()
 				return k, nil
 			}
+			// Cooldown prevents unknown-kid spam from hammering the JWKS endpoint.
+			if now.Sub(ent.lastMissFetch) < cfJWKSMissCooldown {
+				cfJWKSMu.Unlock()
+				return nil, fmt.Errorf("JWKS key id %q not found (refresh on cooldown)", kid)
+			}
+			ent.lastMissFetch = now
+			cfJWKSCache[jwksURL] = ent
 		} else if ent.anyKey != nil {
 			cfJWKSMu.Unlock()
 			return ent.anyKey, nil
@@ -215,11 +251,22 @@ func fetchCFJWK(ctx context.Context, jwksURL, kid string, now time.Time) (crypto
 	}
 	cfJWKSMu.Unlock()
 
+	parsedJWKS, err := url.Parse(jwksURL)
+	if err != nil {
+		return nil, err
+	}
+	if parsedJWKS.Scheme != "https" && !(parsedJWKS.Scheme == "http" && isLoopbackHost(parsedJWKS.Hostname())) {
+		return nil, errors.New("JWKS endpoint must use https")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, jwksURL, nil)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := cfJWKSHTTP.Do(req)
+	client := safehttp.Client(safehttp.Options{
+		AllowPrivate: isLoopbackHost(parsedJWKS.Hostname()),
+		Timeout:      8 * time.Second,
+	})
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -253,7 +300,7 @@ func fetchCFJWK(ctx context.Context, jwksURL, kid string, now time.Time) (crypto
 		case "RSA":
 			nb, err1 := base64.RawURLEncoding.DecodeString(k.N)
 			eb, err2 := base64.RawURLEncoding.DecodeString(k.E)
-			if err1 != nil || err2 != nil || len(nb) < 128 || len(eb) == 0 || len(eb) > 8 {
+			if err1 != nil || err2 != nil || len(nb) < 256 || len(eb) == 0 || len(eb) > 8 {
 				continue
 			}
 			var eVal int
@@ -270,13 +317,19 @@ func fetchCFJWK(ctx context.Context, jwksURL, kid string, now time.Time) (crypto
 			}
 			xb, err1 := base64.RawURLEncoding.DecodeString(k.X)
 			yb, err2 := base64.RawURLEncoding.DecodeString(k.Y)
-			if err1 != nil || err2 != nil {
+			if err1 != nil || err2 != nil || len(xb) == 0 || len(yb) == 0 {
+				continue
+			}
+			x := new(big.Int).SetBytes(xb)
+			y := new(big.Int).SetBytes(yb)
+			curve := elliptic.P256()
+			if !curve.IsOnCurve(x, y) {
 				continue
 			}
 			pub = &ecdsa.PublicKey{
-				Curve: elliptic.P256(),
-				X:     new(big.Int).SetBytes(xb),
-				Y:     new(big.Int).SetBytes(yb),
+				Curve: curve,
+				X:     x,
+				Y:     y,
 			}
 		default:
 			continue

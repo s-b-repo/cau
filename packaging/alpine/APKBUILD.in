@@ -1,0 +1,42 @@
+# Maintainer: Stephan Botes <stephanbotes0@gmail.com>
+# TEMPLATE: Alpine Linux / musl APKBUILD for CAU EDR.
+# Status: NOT YET CI-BUILT or tested on live Alpine Linux. Replace pkgver and
+# sha512sums with the verified release source tarball before running `abuild`.
+# Note: CAU requires cgo + libyara (no pure-Go static build). On OpenRC hosts,
+# configure periodic scanning via crond or a custom OpenRC init script instead
+# of the systemd units in /usr/lib/systemd/system.
+
+pkgname=cau
+pkgver=0.10.0
+pkgrel=0
+pkgdesc="Transparent open-source malware detection engine (musl/libyara build)"
+url="https://github.com/s-b-repo/cau"
+arch="x86_64 aarch64"
+license="MIT"
+depends="musl yara"
+makedepends="go pkgconf yara-dev gcc musl-dev make"
+options="!check" # Upstream smoke suite requires corpus + fixtures; run package-smoke.sh post-install.
+source="https://github.com/s-b-repo/cau/releases/download/v${pkgver}/${pkgname}-${pkgver}.tar.gz"
+subpackages="$pkgname-doc $pkgname-bash-completion $pkgname-zsh-completion $pkgname-fish-completion"
+install=""
+
+build() {
+	export CGO_ENABLED=1
+	export GOPROXY=off
+	export GOTOOLCHAIN=local
+	make build build-mcp GOFLAGS="-mod=vendor" VERSION="${pkgver}"
+}
+
+package() {
+	export CGO_ENABLED=1
+	export GOPROXY=off
+	export GOTOOLCHAIN=local
+	make install install-config install-logrotate \
+		PREFIX=/usr DESTDIR="${pkgdir}" VERSION="${pkgver}" GOFLAGS="-mod=vendor"
+	# Do not install systemd unit files on standard OpenRC Alpine unless opted in.
+	install -d -m 0750 "${pkgdir}/var/lib/cau" "${pkgdir}/var/log/cau"
+}
+
+# Replace with the real release archive checksum before building:
+#   abuild checksum
+sha512sums="REPLACE_WITH_SHA512_OF_cau-0.10.0.tar.gz  cau-0.10.0.tar.gz"

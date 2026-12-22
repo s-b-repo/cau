@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -29,6 +30,8 @@ var (
 	reRuleHead = regexp.MustCompile(`(?m)^\s*(?:private\s+|global\s+)*rule\s+([A-Za-z_][A-Za-z0-9_]*)`)
 	// reRuleString finds a text string definition and its modifiers.
 	reRuleString = regexp.MustCompile(`(?m)^\s*(\$[A-Za-z0-9_]*)\s*=\s*"((?:[^"\\]|\\.)*)"([^\n]*)$`)
+	// reExactKOfThem matches a standalone "k of them" condition.
+	reExactKOfThem = regexp.MustCompile(`(?i)^\s*(\d+)\s+of\s+them\s*$`)
 )
 
 // ruleFixture is one bundled rule, as far as the contract needs it.
@@ -36,11 +39,29 @@ type ruleFixture struct {
 	name string
 	// literals are the rule's text strings, unescaped.
 	literals []string
-	// nocase and wide say whether the rule declares the modifier.
+	// nocaseCount and wideCount count text strings carrying each modifier.
+	nocaseCount int
+	wideCount   int
+	// nocase and wide say whether enough text strings declare the modifier
+	// to satisfy the rule's condition under upper/lower or UTF-16LE folding.
 	nocase bool
 	wide   bool
 	// condition is the rule's condition text, for the report.
 	condition string
+}
+
+func (r *ruleFixture) finalizeModifiers() {
+	if r == nil || len(r.literals) == 0 {
+		return
+	}
+	required := len(r.literals)
+	if m := reExactKOfThem.FindStringSubmatch(r.condition); m != nil {
+		if k, err := strconv.Atoi(m[1]); err == nil && k > 0 && k < required {
+			required = k
+		}
+	}
+	r.nocase = r.nocaseCount >= required
+	r.wide = r.wideCount >= required
 }
 
 // bundledRules reads the rules the repository ships.
@@ -83,6 +104,7 @@ func parseRuleFixtures(text string) []ruleFixture {
 			continue
 		}
 		if m := reRuleHead.FindStringSubmatch(line); m != nil {
+			cur.finalizeModifiers()
 			out = append(out, ruleFixture{name: m[1]})
 			cur = &out[len(out)-1]
 			section = ""
@@ -103,6 +125,7 @@ func parseRuleFixtures(text string) []ruleFixture {
 			}
 			continue
 		case line == "}":
+			cur.finalizeModifiers()
 			cur = nil
 			section = ""
 			continue
@@ -119,16 +142,24 @@ func parseRuleFixtures(text string) []ruleFixture {
 			}
 			cur.literals = append(cur.literals, unescapeYaraLiteral(m[2]))
 			mods := strings.Fields(m[3])
+			seenNoCase, seenWide := false, false
 			for _, mod := range mods {
 				switch mod {
 				case "nocase":
-					cur.nocase = true
+					seenNoCase = true
 				case "wide":
-					cur.wide = true
+					seenWide = true
 				}
+			}
+			if seenNoCase {
+				cur.nocaseCount++
+			}
+			if seenWide {
+				cur.wideCount++
 			}
 		}
 	}
+	cur.finalizeModifiers()
 	return out
 }
 

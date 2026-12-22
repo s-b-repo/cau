@@ -1,0 +1,73 @@
+policy_module(cau, 0.10.0)
+
+########################################
+# SELinux policy module TEMPLATE for CAU EDR (RHEL / Rocky / AlmaLinux / Fedora).
+# STATUS: DRAFT TEMPLATE — compile and test in permissive mode first
+# (`semanage permissive -a cau_t`), inspect AVC denials with `ausearch -m avc`,
+# and tailor local rules before switching to enforcing mode.
+########################################
+
+require {
+    type unconfined_t;
+    type init_t;
+    type var_lib_t;
+    type var_log_t;
+    type var_run_t;
+    type etc_t;
+    type usr_t;
+    type tmp_t;
+    type proc_t;
+    type sysfs_t;
+    type bpf_t;
+    class capability { dac_read_search dac_override fowner kill net_admin net_raw sys_ptrace bpf };
+    class capability2 { bpf mac_admin };
+    class file { read open getattr write create append unlink rename lock map execute execute_no_trans };
+    class dir { read open getattr search write add_name remove_name };
+    class sock_file { write create unlink };
+    class unix_dgram_socket { create connect sendto write };
+    class netlink_socket { create bind read write getattr setopt };
+    class packet_socket { create bind read write getattr setsockopt getsockopt };
+    class process { signal sigstop sigkill ptrace getsched setsched };
+}
+
+type cau_t;
+type cau_exec_t;
+init_daemon_domain(cau_t, cau_exec_t)
+
+type cau_var_lib_t;
+files_type(cau_var_lib_t)
+
+type cau_log_t;
+logging_log_file(cau_log_t)
+
+type cau_etc_t;
+files_config_file(cau_etc_t)
+
+# Allow daemon to start in permissive mode until locally validated on target distro.
+permissive cau_t;
+
+allow cau_t self:capability { dac_read_search dac_override fowner kill net_admin net_raw sys_ptrace bpf };
+allow cau_t self:capability2 { bpf mac_admin };
+allow cau_t self:unix_dgram_socket { create connect sendto write };
+allow cau_t self:netlink_socket { create bind read write getattr setopt };
+allow cau_t self:packet_socket { create bind read write getattr setsockopt getsockopt };
+allow cau_t self:process { signal sigstop sigkill ptrace getsched setsched };
+
+# Config, content, state, quarantine vault, and logs.
+read_files_pattern(cau_t, cau_etc_t, cau_etc_t)
+read_files_pattern(cau_t, usr_t, usr_t)
+manage_dirs_pattern(cau_t, cau_var_lib_t, cau_var_lib_t)
+manage_files_pattern(cau_t, cau_var_lib_t, cau_var_lib_t)
+manage_dirs_pattern(cau_t, cau_log_t, cau_log_t)
+manage_files_pattern(cau_t, cau_log_t, cau_log_t)
+append_files_pattern(cau_t, cau_log_t, cau_log_t)
+
+# Runtime notify socket and kernel guard event log.
+read_files_pattern(cau_t, var_run_t, var_run_t)
+allow cau_t init_t:unix_dgram_socket sendto;
+
+# Whole-host inspection and bpffs read/pin access.
+files_read_all_files(cau_t)
+kernel_read_system_state(cau_t)
+allow cau_t bpf_t:dir { read open getattr search };
+allow cau_t bpf_t:file { read open getattr write };

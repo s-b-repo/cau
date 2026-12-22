@@ -61,13 +61,14 @@ func TestCheckKernelGuardReadyAndRemediation(t *testing.T) {
 	}
 
 	noBPF := CheckKernelGuard(KernelGuardRoots{
-		BTFPath:       btf,
-		LSMPath:       lsm,
-		BPFFSRoot:     bpffs,
-		BPFFSPinDir:   pinDir,
-		EventsLogPath: events,
-		BinaryPaths:   []string{binPath},
-		ObjectDirs:    []string{objDir},
+		BTFPath:         btf,
+		LSMPath:         lsm,
+		BPFFSRoot:       bpffs,
+		BPFFSPinDir:     pinDir,
+		EventsLogPath:   events,
+		BinaryPaths:     []string{binPath},
+		ObjectDirs:      []string{objDir},
+		BPFFSMountCheck: func(string) bool { return true },
 	})
 	if noBPF.Ready || noBPF.BPFLSMEnabled {
 		t.Fatalf("expected BPFLSMEnabled=false without bpf in lsm: %+v", noBPF)
@@ -77,11 +78,11 @@ func TestCheckKernelGuardReadyAndRemediation(t *testing.T) {
 		t.Fatalf("expected exact GRUB lsm remediation, got %q", joined)
 	}
 
-	// Enable bpf in LSM -> fully ready.
+	// Enable bpf in LSM -> still not ready if bpffs is just a plain directory.
 	if err := os.WriteFile(lsm, []byte("lockdown,capability,yama,apparmor,bpf\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ready := CheckKernelGuard(KernelGuardRoots{
+	unmounted := CheckKernelGuard(KernelGuardRoots{
 		BTFPath:       btf,
 		LSMPath:       lsm,
 		BPFFSRoot:     bpffs,
@@ -89,6 +90,19 @@ func TestCheckKernelGuardReadyAndRemediation(t *testing.T) {
 		EventsLogPath: events,
 		BinaryPaths:   []string{binPath},
 		ObjectDirs:    []string{objDir},
+	})
+	if unmounted.Ready || unmounted.BPFFSMounted {
+		t.Fatalf("expected plain directory not to count as mounted bpffs: %+v", unmounted)
+	}
+	ready := CheckKernelGuard(KernelGuardRoots{
+		BTFPath:         btf,
+		LSMPath:         lsm,
+		BPFFSRoot:       bpffs,
+		BPFFSPinDir:     pinDir,
+		EventsLogPath:   events,
+		BinaryPaths:     []string{binPath},
+		ObjectDirs:      []string{objDir},
+		BPFFSMountCheck: func(string) bool { return true },
 	})
 	if !ready.Ready || !ready.GuardPinned || !ready.EventsLogPresent || len(ready.BPFObjects) != 1 {
 		t.Fatalf("expected Ready=true, got %+v", ready)

@@ -1,0 +1,50 @@
+# Homebrew Formula TEMPLATE for CAU (source build with libyara).
+# Replace @VERSION@ and @SHA256@ with the verified release tarball values
+# before publishing to a tap (not yet submitted to homebrew/core).
+class Cau < Formula
+  desc "Open-source EDR engine and endpoint defense agent (MIT)"
+  homepage "https://github.com/s-b-repo/cau"
+  url "https://github.com/s-b-repo/cau/archive/refs/tags/v@VERSION@.tar.gz"
+  sha256 "@SHA256@"
+  license "MIT"
+
+  depends_on "go" => :build
+  depends_on "pkgconf" => :build
+  depends_on "yara"
+
+  def install
+    ldflags = %W[
+      -s -w
+      -X main.version=#{version}
+    ]
+    system "go", "build", *std_go_args(ldflags: ldflags), "."
+    system "go", "build", *std_go_args(ldflags: ldflags, output: bin/"cau-mcp"), "./cmd/cau-mcp"
+    pkgshare.install "rules", "signatures"
+    (etc/"cau").install "packaging/macos/cau.conf" => "cau.conf.default"
+    bash_completion.install "completions/cau.bash" => "cau"
+    zsh_completion.install "completions/cau.zsh" => "_cau"
+    fish_completion.install "completions/cau.fish"
+  end
+
+  service do
+    run [opt_bin/"cau", "defend", "--rules", opt_pkgshare/"rules", "--db", opt_pkgshare/"signatures/hashes.txt", "--report-only", "--format=json"]
+    keep_alive true
+    working_dir var
+    log_path var/"log/cau/incidents.jsonl"
+    error_log_path var/"log/cau/defend.log"
+  end
+
+  def caveats
+    <<~EOS
+      Full Disk Access is required for complete cron, TCC, and user LaunchAgent auditing.
+      Real-time monitoring uses FSEvents (async post-event, not inline EndpointSecurity blocking).
+      Network peer blocking on macOS requires an opt-in PF anchor (`org.cau.peer-blocks`).
+      Copy #{etc}/cau/cau.conf.default to #{etc}/cau/cau.conf to customize settings.
+    EOS
+  end
+
+  test do
+    assert_match "cau", shell_output("#{bin}/cau version")
+    assert_match "darwin", shell_output("#{bin}/cau capabilities --format json")
+  end
+end

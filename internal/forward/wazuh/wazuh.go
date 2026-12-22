@@ -34,6 +34,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/s-b-repo/cau/internal/safefs"
 )
@@ -330,7 +331,11 @@ func trimSnippet(b []byte) string {
 	}, string(b))
 	s = strings.TrimSpace(s)
 	if len(s) > 200 {
-		s = s[:200] + "…"
+		cut := 200
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut] + "…"
 	}
 	return s
 }

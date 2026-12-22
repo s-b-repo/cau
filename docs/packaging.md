@@ -1,9 +1,10 @@
 # Packaging and distribution
 
-CAU ships as source and as distro packages for Debian, Kali Linux and Arch
-Linux. Every package is built and *tested* by CI: a package that installs but
-cannot detect a known sample fails the pipeline. This document is the maintainer
-guide; the user-facing instructions live in [installation.md](installation.md).
+CAU ships as source and as distro packages for Debian, Kali Linux, Arch Linux,
+and Fedora (RPM CI leg). Every package is built and *tested* by CI: a package
+that installs but cannot detect a known sample fails the pipeline. This document
+is the maintainer guide; the user-facing instructions live in
+[installation.md](installation.md).
 
 ## What CI does
 
@@ -66,8 +67,9 @@ buys the package for:
 
 - the malicious smoke sample is caught **with zero flags** (exit 1), the benign
   one stays clean (exit 0), and the JSON verdict names itself malicious;
-- the man pages, both shell completions, the license, the YARA rules, the
-  signature database and the scheduled-scan unit are installed;
+- the man pages, all three shell completions (bash, zsh, fish), the license,
+  the YARA rules, the signature database and the scheduled-scan unit are
+  installed;
 - the version stamped into the binary is the release version, not `dev`;
 - `cau selftest` still fails closed (exit 3) rather than trusting unrecorded
   content;
@@ -322,10 +324,31 @@ keep its `.p8` file private.
 [Developer ID certificates](https://developer.apple.com/help/account/certificates/create-developer-id-certificates)
 [App Store Connect team keys](https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-api/)
 
-Windows signing can use an existing Authenticode PFX with its private key
-and a valid code-signing trust chain. If the signing key is held by a
-hardware token or managed signing service, use that provider's CI
-integration. [Windows code signing options](https://learn.microsoft.com/windows/apps/package-and-deploy/code-signing-options)
+Windows signing supports either an Authenticode PFX (default) or opt-in
+**Azure Trusted Signing** (`CAU_WINDOWS_SIGNING_MODE=azure-trusted-signing` in
+`scripts/sign-windows-installer.ps1`, enforcing `*.codesigning.azure.net` and
+Microsoft-signed `Azure.CodeSigning.Dlib.dll`). Enterprise GPO ADMX/ADML
+templates live under `packaging/windows/gpo/` (script/template-consumed keys,
+not read directly by `cau.exe` v0.10.0), and `packaging/windows/cau.manifest` +
+`versioninfo.json` provide `asInvoker` / `longPathAware` PE metadata templates.
+See `packaging/windows/README.md` for details.
+[Windows code signing options](https://learn.microsoft.com/windows/apps/package-and-deploy/code-signing-options)
+
+For the optional commercial fleet relay (`cau-console`), macOS package and MDM
+templates live in `cau-console/packaging/macos/` (`build-agent-pkg.sh`,
+`uninstall-agent.sh`, `org.cau.agent.plist`, and the combined FDA + macOS 13+
+Background Items template `org.cau.agent.mobileconfig`), and Windows MSI /
+Intune templates live in `cau-console/packaging/windows/` (`CauAgent.wxs` and
+`install-cau-agent.ps1`, using native Windows SCM `<ServiceInstall>` with
+`--windows-service --windows-service-name CauAgent`; live Windows SCM
+lifecycle verification remains external).
+
+Release builds can optionally pin a single-line hex Ed25519 update public key
+at link time via `PINNED_UPDATE_KEY` (or `CAU_UPDATE_PUBKEY_HEX`) in `Makefile`
+(`-X main.pinnedUpdateKey=...`). When unset (the default), `cau update` stays
+fail-closed and requires `--pubkey` or `$CAU_UPDATE_PUBKEY`.
+`scripts/generate-vex.py` produces an honest OpenVEX v0.2.0 template from a
+CycloneDX SBOM without fabricating clean statements.
 
 Keep the certificate containers, key and passwords in release environment
 secrets. Set the identity names, key ID, issuer and timestamp URL as release
@@ -359,14 +382,20 @@ signing and signature verification without creating a GitHub release.
 - **Kali Linux repository.** Kali packages are built from Kali's own
   repositories. The `.deb` installs on Kali unchanged; landing it in Kali's repos
   is a submission to Kali's packaging queue, not a change to this code.
-- **RPM is a spec, not a pipeline.** `packaging/rpm/cau.spec` builds offline
-  from the release tarball and `vendor/` with the same Makefile install targets
-  as the Debian and Arch packages, and its `%check` runs the packaged binary.
-  It has been built with `rpmbuild --nodeps` on a Debian-family host only: no
-  CI job builds it and it has not been installed on Fedora, RHEL or openSUSE,
-  where the build dependencies (`golang`, `yara-devel`) and the systemd
-  scriptlet macros resolve for real. Build it with
-  `rpmbuild -ba packaging/rpm/cau.spec --define "cau_version <version>" --define "_sourcedir <dir holding cau-<version>.tar.gz>"`.
+- **RPM CI coverage.** `.github/workflows/package.yml` builds, installs, and
+  smoke-tests the x86_64 Fedora 43 RPM (`cau-fedora-rpm`), and
+  `release-layout` now gates on it alongside Debian, Kali, and Arch. Still
+  remaining: an arm64 RPM CI leg, live RHEL/Rocky/AlmaLinux/openSUSE testing
+  (on openSUSE substitute `libyara-devel`, `pkg-config`, and `shadow`), and
+  RPM GPG signing.
+- **Linux MAC, container & Alpine/musl templates.** Draft templates live in
+  `packaging/apparmor/usr.bin.cau`, `packaging/selinux/`,
+  `packaging/container/` (Dockerfile + read-only DaemonSet + Flatcar /
+  Bottlerocket / Fedora Silverblue notes), and
+  `packaging/alpine/APKBUILD.in` (template for musl/`libyara`, not yet
+  CI-built). None are built or enforced by CI yet; validate AppArmor in
+  complain mode and SELinux in permissive mode on the target distro before
+  enforcing. AppImage remains future work.
 - **arm64 user-space libraries.** The arm64 package is built on an arm64 runner
   against that image's libyara, so it links only what the image provides. A
   distro that ships an older libyara than the base image would need a rebuild

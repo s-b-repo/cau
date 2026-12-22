@@ -337,10 +337,11 @@ func (w *Watcher) Run(fn func(Event)) error {
 		}
 		for off := 0; off+syscall.SizeofInotifyEvent <= n; {
 			ev := (*syscall.InotifyEvent)(unsafe.Pointer(&buf[off]))
-			end := off + syscall.SizeofInotifyEvent + int(ev.Len)
-			if end > n {
+			rem := n - off - syscall.SizeofInotifyEvent
+			if uint64(ev.Len) > uint64(rem) {
 				break
 			}
+			end := off + syscall.SizeofInotifyEvent + int(ev.Len) // audit:ok bounded to [0, n-off-SizeofInotifyEvent] above
 			name := strings.TrimRight(string(buf[off+syscall.SizeofInotifyEvent:end]), "\x00")
 			w.handle(ev, name, fn)
 			off = end

@@ -1,0 +1,5 @@
+/usr/bin/cau                -- gen_context(system_u:object_r:cau_exec_t,s0)
+/usr/local/bin/cau          -- gen_context(system_u:object_r:cau_exec_t,s0)
+/etc/cau(/.*)?                 gen_context(system_u:object_r:cau_etc_t,s0)
+/var/lib/cau(/.*)?             gen_context(system_u:object_r:cau_var_lib_t,s0)
+/var/log/cau(/.*)?             gen_context(system_u:object_r:cau_log_t,s0)

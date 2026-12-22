@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"sort"
@@ -236,7 +237,7 @@ func ScanFile(path string, opts Options) *Result {
 		return &Result{FilePath: path, Threshold: opts.threshold(), Skipped: "stat: " + err.Error()}
 	}
 	if fi.Size() > max {
-		return &Result{FilePath: path, Threshold: opts.threshold(), Size: int(fi.Size()),
+		return &Result{FilePath: path, Threshold: opts.threshold(), Size: clampIntSize(fi.Size()),
 			Skipped: fmt.Sprintf("file is %d bytes, over the %d byte in-memory limit", fi.Size(), max)}
 	}
 	data, err := safefs.ReadFile(path, max)
@@ -397,8 +398,8 @@ func (c *collector) addNotInspected(why string) {
 
 func (c *collector) note(name string, uncompressed, compressed int64, encrypted bool) {
 	c.members++
-	c.uncompressed += uncompressed
-	c.compressed += compressed
+	c.uncompressed = addSat64(c.uncompressed, uncompressed)
+	c.compressed = addSat64(c.compressed, compressed)
 	if encrypted {
 		c.encrypted++
 	}
@@ -655,7 +656,7 @@ func countZipMembers(data []byte) (int, bool) {
 	// only preallocates from the declaration when the file is large enough to
 	// hold that many records; what it builds per entry follows the real
 	// records, and those are what is counted below.
-	if size > uint64(end) || offset > uint64(1<<63-1) {
+	if size > uint64(end) || offset > uint64(len(data)) {
 		return 0, false
 	}
 	start := end - int(size)
@@ -667,6 +668,9 @@ func countZipMembers(data []byte) (int, bool) {
 }
 
 func countZipRecords(data []byte, offset int) int {
+	if offset < 0 || offset > len(data) {
+		return 0
+	}
 	n := 0
 	for p := offset; p <= len(data)-zipCDHeaderLen; {
 		if le32(data, p) != zipCDSignature {
@@ -707,6 +711,28 @@ func clampSize64(v uint64) int64 {
 		return maxSafe
 	}
 	return int64(v)
+}
+
+// addSat64 adds non-negative sizes with saturation so hostile members cannot
+// wrap cumulative totals negative and evade decompression-bomb thresholds.
+func addSat64(a, b int64) int64 {
+	if b <= 0 {
+		return a
+	}
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
+}
+
+func clampIntSize(v int64) int {
+	if v > math.MaxInt {
+		return math.MaxInt
+	}
+	if v < 0 {
+		return 0
+	}
+	return int(v)
 }
 
 // lieTolerance is how far actual may exceed declared before it is a lie

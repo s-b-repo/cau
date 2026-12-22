@@ -464,6 +464,8 @@ func sourceProfile(name string) (pyramid, tier string) {
 		return PyramidTTPs, TierSuspicious
 	case SourceCHM:
 		return PyramidTTPs, TierSuspicious
+	case SourceTradecraft:
+		return PyramidTTPs, TierSuspicious
 	case SourceUEFI:
 		return PyramidTTPs, TierSuspicious
 	}
@@ -505,6 +507,9 @@ func atoi(s string) (int, bool) {
 	}
 	for _, c := range s {
 		if c < '0' || c > '9' {
+			return 0, false
+		}
+		if n > 1<<20 {
 			return 0, false
 		}
 		n = n*10 + int(c-'0')

@@ -80,8 +80,9 @@ var (
 )
 
 const (
-	mcpAuthFailLimit  = 60
-	mcpAuthFailWindow = time.Minute
+	mcpAuthFailLimit    = 60
+	mcpAuthFailWindow   = time.Minute
+	maxMCPAuthFailHosts = 4096
 )
 
 func checkMCPAuthRateLimit(remoteAddr string, now time.Time) bool {
@@ -105,23 +106,36 @@ func recordMCPAuthFailure(remoteAddr string, now time.Time) {
 	}
 	mcpAuthFailMu.Lock()
 	defer mcpAuthFailMu.Unlock()
-	if len(mcpAuthFails) > 4096 {
+	if w, ok := mcpAuthFails[host]; ok {
+		if now.Sub(w.since) > mcpAuthFailWindow {
+			w.count = 1
+			w.since = now
+		} else {
+			w.count++
+		}
+		return
+	}
+	if len(mcpAuthFails) >= maxMCPAuthFailHosts {
+		var oldestKey string
+		var oldestTime time.Time
 		for k, w := range mcpAuthFails {
 			if now.Sub(w.since) > mcpAuthFailWindow {
 				delete(mcpAuthFails, k)
+				continue
+			}
+			if oldestKey == "" || w.since.Before(oldestTime) {
+				oldestKey, oldestTime = k, w.since
 			}
 		}
+		if len(mcpAuthFails) >= maxMCPAuthFailHosts && oldestKey != "" {
+			delete(mcpAuthFails, oldestKey)
+		}
 	}
-	w := mcpAuthFails[host]
-	if w == nil || now.Sub(w.since) > mcpAuthFailWindow {
-		mcpAuthFails[host] = &authFailWindow{count: 1, since: now}
-		return
-	}
-	w.count++
+	mcpAuthFails[host] = &authFailWindow{count: 1, since: now}
 }
 
 func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
-	if !allowedOrigin(r.Header.Get("Origin")) {
+	if !allowedOrigin(r.Header.Get("Origin"), r.Host, r.TLS != nil) {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
 	}
@@ -164,7 +178,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 // Origin. A browser attaches one to every cross-site POST, including one DNS
 // rebinding has aimed at 127.0.0.1, and without this check any page an analyst
 // opens could call add_signature. Agents and SDKs send no Origin at all.
-func allowedOrigin(origin string) bool {
+func allowedOrigin(origin, reqHost string, isTLS bool) bool {
 	if origin == "" {
 		return true
 	}
@@ -172,7 +186,29 @@ func allowedOrigin(origin string) bool {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
-	return IsLoopbackHost(u.Hostname())
+	if !IsLoopbackHost(u.Hostname()) {
+		return false
+	}
+	// Require same authority (host + port) as the request Host header so an
+	// unrelated web app on another localhost port cannot drive /mcp cross-origin.
+	// Default the server port from r.TLS (not the attacker-controlled Origin scheme).
+	originPort := u.Port()
+	if originPort == "" {
+		if u.Scheme == "https" {
+			originPort = "443"
+		} else {
+			originPort = "80"
+		}
+	}
+	_, reqPort, splitErr := net.SplitHostPort(reqHost)
+	if splitErr != nil {
+		if isTLS {
+			reqPort = "443"
+		} else {
+			reqPort = "80"
+		}
+	}
+	return originPort == reqPort
 }
 
 // IsLoopbackHost reports whether host names this machine's loopback interface.

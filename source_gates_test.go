@@ -209,6 +209,10 @@ var writeCalls = map[string]bool{
 	"Chown": true, "Chtimes": true, "Symlink": true, "Link": true,
 }
 
+var safefsWriteCalls = map[string]bool{
+	"OpenFileNoFollow": true, "WriteFileAtomic": true,
+}
+
 func TestScanningNeverExecutesOrWritesSamples(t *testing.T) {
 	checked := 0
 	used := map[string]bool{}
@@ -228,14 +232,14 @@ func TestScanningNeverExecutesOrWritesSamples(t *testing.T) {
 				t.Errorf("%s: %s.%s starts a process from sample-handling code", pos, pkg, name)
 			case pkg == "os" && name == "StartProcess":
 				t.Errorf("%s: os.StartProcess starts a process from sample-handling code", pos)
-			case pkg == "os" && writeCalls[name]:
+			case (pkg == "os" && writeCalls[name]) || (pkg == "safefs" && safefsWriteCalls[name]):
 				key := src.path + ":" + inFunc
 				if _, ok := sampleWriteAllowlist[key]; ok {
 					used[key] = true
 					return
 				}
-				t.Errorf("%s: os.%s in %s can modify the filesystem from sample-handling code. Scanning is read-only; if this write is to an operator-named database, add %q to sampleWriteAllowlist with the reason.",
-					pos, name, inFunc, key)
+				t.Errorf("%s: %s.%s in %s can modify the filesystem from sample-handling code. Scanning is read-only; if this write is to an operator-named database, add %q to sampleWriteAllowlist with the reason.",
+					pos, pkg, name, inFunc, key)
 			}
 		})
 	}

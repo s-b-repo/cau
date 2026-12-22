@@ -74,7 +74,11 @@ Flags:
   --dry-run              print the notifications instead of sending them
 
 On Linux, reading the default log needs membership of the cau-alerts group,
-which `+"`make install-kde`"+` sets up. Exit codes: 0 stopped cleanly, 2 the
+which `+"`make install-kde`"+` sets up. On macOS, /var/log/cau/incidents.jsonl
+is root-only (0700/0600) by default; run `+"`cau notify`"+` in the logged-in
+desktop session against a readable copy or operator-granted --log path
+(osascript notifications must run inside the GUI user session, not as root).
+Exit codes: 0 stopped cleanly, 2 the
 log or notification service could not be used, 3 output error, 4 usage.
 `)
 	}

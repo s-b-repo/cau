@@ -48,7 +48,25 @@ func FixedEnv() []string {
 
 func isExecutableRegular(path string) bool {
 	fi, err := os.Stat(path)
-	return err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".exe", ".com", ".bat", ".cmd":
+			return true
+		default:
+			return false
+		}
+	}
+	return fi.Mode().Perm()&0o111 != 0
+}
+
+func hasPathSeparator(name string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.ContainsAny(name, `/\`)
+	}
+	return strings.ContainsRune(name, filepath.Separator)
 }
 
 // ResolveInDirs resolves name to an absolute executable path searching only
@@ -57,12 +75,7 @@ func isExecutableRegular(path string) bool {
 // required to be an executable regular file. Resolution fails visibly —
 // there is no PATH fallback.
 func ResolveInDirs(name string, dirs []string) (string, error) {
-	if runtime.GOOS == "windows" && !strings.ContainsRune(name, filepath.Separator) {
-		// The trusted-dirs model is Unix-shaped; on Windows fall back to
-		// LookPath and document that callers there get PATH semantics.
-		return exec.LookPath(name)
-	}
-	if strings.ContainsRune(name, filepath.Separator) {
+	if hasPathSeparator(name) {
 		abs, err := filepath.Abs(name)
 		if err != nil {
 			return "", err
@@ -74,7 +87,7 @@ func ResolveInDirs(name string, dirs []string) (string, error) {
 	}
 	for _, dir := range dirs {
 		candidate := filepath.Join(dir, name)
-		if runtime.GOOS == "windows" {
+		if runtime.GOOS == "windows" && filepath.Ext(candidate) == "" {
 			if _, err := os.Stat(candidate + ".exe"); err == nil {
 				candidate += ".exe"
 			}

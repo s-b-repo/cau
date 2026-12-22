@@ -80,3 +80,14 @@ func TestFirmwareParseStillWorks(t *testing.T) {
 		t.Fatalf("the plain form became a usage error: %s", errOut)
 	}
 }
+
+func TestFirmwareScanValidationAndErrorExit(t *testing.T) {
+	path := firmwareFixture(t, "payload bytes")
+	if code, _, _ := runCLI(t, "firmware", "scan", "--fail-on", "bogus", path); code != report.ExitUsage {
+		t.Errorf("bad --fail-on exit = %d, want %d", code, report.ExitUsage)
+	}
+	missing := filepath.Join(t.TempDir(), "does-not-exist.bin")
+	if code, _, _ := runCLI(t, "firmware", "scan", "--fail-on", "malicious", missing); code != report.ExitRunFailed {
+		t.Errorf("missing image with --fail-on malicious exit = %d, want %d", code, report.ExitRunFailed)
+	}
+}

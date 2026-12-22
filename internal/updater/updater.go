@@ -336,8 +336,8 @@ func parseVersion(v string) ([]int, bool) {
 	var out []int
 	for _, part := range strings.Split(v, ".") {
 		n, err := strconv.Atoi(part)
-		if err != nil {
-			return out, len(out) > 0
+		if err != nil || n < 0 {
+			return nil, false
 		}
 		out = append(out, n)
 	}

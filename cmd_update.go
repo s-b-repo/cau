@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -226,15 +227,22 @@ func readKeyFile(path string, max int64, wait time.Duration) ([]byte, error) {
 	return data, err
 }
 
-func loadUpdateBundle(from, url string, stderr io.Writer) (updater.Bundle, error) {
+func loadUpdateBundle(from, rawURL string, stderr io.Writer) (updater.Bundle, error) {
 	if from != "" {
 		return updater.LoadBundleDir(from)
 	}
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return updater.Bundle{}, fmt.Errorf("invalid --url %q", rawURL)
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		return updater.Bundle{}, errors.New("--url must not contain a query string or fragment")
+	}
+	parsed.Path = strings.TrimRight(parsed.Path, "/")
+	base := parsed.String()
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	base := strings.TrimRight(url, "/")
 	var b updater.Bundle
-	var err error
 	if b.Payload, err = intake.Fetch(ctx, base+"/"+updater.PayloadName); err != nil {
 		return updater.Bundle{}, err
 	}

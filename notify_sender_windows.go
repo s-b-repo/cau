@@ -48,7 +48,12 @@ $texts = $xml.GetElementsByTagName('text')
 $texts.Item(0).AppendChild($xml.CreateTextNode($title)) | Out-Null
 $texts.Item(1).AppendChild($xml.CreateTextNode($body)) | Out-Null
 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
-$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('CAU EDR')
+$notifier = $null
+if (Test-Path -LiteralPath 'HKCU:\Software\Classes\AppUserModelId\CAU EDR') {
+    $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('CAU EDR')
+} else {
+    $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe')
+}
 $notifier.Show($toast)
 `, t, b)
 }

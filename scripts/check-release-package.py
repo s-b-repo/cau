@@ -20,6 +20,7 @@ PUBLIC_PAYLOAD = BASE_BINARIES | {
     "usr/share/bash-completion/completions/cau", "usr/share/fish/vendor_completions.d/cau.fish",
     "usr/share/zsh/site-functions/_cau", "usr/share/licenses/cau/LICENSE",
     "usr/share/lintian/overrides/cau", "usr/share/cau/rules/rule_list.yar",
+    "usr/share/cau/rules/linux_threats.yar",
     "usr/share/cau/signatures/fuzzy.txt", "usr/share/cau/signatures/hashes.txt",
 } | {
     f"{prefix}lib/systemd/system/{unit}" for prefix in ("", "usr/") for unit in SYSTEMD_UNITS
@@ -104,6 +105,22 @@ def check(path):
             inspect_command([decoder, "-dc", "--", path], ARCH_DEBUG, {".PKGINFO"}, debug=True)
         else:
             inspect_command([decoder, "-dc", "--", path], PUBLIC_PAYLOAD | ARCH_METADATA, BASE_BINARIES | {".PKGINFO"})
+    elif path.name.endswith(".rpm") and not path.name.endswith(".src.rpm"):
+        # Inspect RPM member list via rpm -qlp without extracting to disk.
+        res = subprocess.run(["rpm", "-qlp", str(path)], capture_output=True, text=True, check=False)
+        if res.returncode != 0:
+            raise ValueError(f"rpm could not read {path.name}: {res.stderr.strip()}")
+        members = {line.strip().lstrip("/") for line in res.stdout.splitlines() if line.strip()}
+        if not BASE_BINARIES <= members:
+            raise ValueError(f"missing required RPM binaries {sorted(BASE_BINARIES - members)}")
+        # RPM packages declare parent directories and optional .build-id links.
+        allowed_rpm_re = re.compile(r"(usr/lib/\.build-id/[a-f0-9]{2}(/[a-f0-9]+)?|usr/share/cau/rules/[A-Za-z0-9_.-]+\.yar)\Z")
+        for m in members:
+            if m in PUBLIC_PAYLOAD or allowed_rpm_re.fullmatch(m):
+                continue
+            if any(p.startswith(m + "/") for p in PUBLIC_PAYLOAD):
+                continue
+            raise ValueError(f"unexpected RPM member {m!r}")
     else:
         raise ValueError("unrecognized release package format")
 

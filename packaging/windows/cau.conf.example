@@ -1,0 +1,26 @@
+# CAU EDR Windows configuration template (place at C:\Program Files\CAU\cau.conf).
+# Permissions MUST restrict write/delete/ACL-modify rights to SYSTEM and
+# BUILTIN\Administrators only (no Everyone / Users / Authenticated Users write).
+#
+# Precedence: built-in default < this file < service/CLI flags.
+# Note: Putting --report-only on the CauDefend service command line (default MSI
+# REPORTONLY=1) guarantees report-only mode even if cau.conf is damaged.
+
+report-only = true
+respond = stop
+quarantine = true
+netblock = false
+quarantine-store = C:\ProgramData\CAU\quarantine
+
+# Optional SIEM forwarding (Wazuh manager API, syslog, Splunk HEC, Elastic):
+# siem = https://siem.example.internal:55000
+# siem-user = cau-agent
+# siem-password-env = CAU_SIEM_PASSWORD
+# siem-ca = C:\Program Files\CAU\siem-ca.pem
+
+# Optional threat-intel feed override:
+# feed = C:\ProgramData\CAU\feed.txt
+
+# Optional exclusions (config-only, never a CLI flag).
+# Drive roots (C:\) and Windows system/persistence trees are refused.
+# exclude = C:\Build\Cache

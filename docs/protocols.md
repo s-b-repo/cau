@@ -41,7 +41,7 @@ transports that have not yet shipped are separated explicitly in
 | **PQ-ICMP Envelope** | `PQIC` v1 | ICMPv4/v6, UDP, HTTPS | ML-KEM-1024 + X25519 + HKDF-SHA256 + AES-256-GCM (+ opt. Ed25519) | Free (MIT, `cau`) |
 | **QUIC-FEC Framing** | `CAUQ` v1 | ICMPv4/v6, UDP, HTTPS | 3+1 XOR FEC + CRC-32C Castagnoli | Free (MIT, `cau`) |
 | **PQ-ICMP Zero-Trust Control API** | HTTP/1.1 + TLS 1.3 / CF Tunnel | HTTPS / HTTP | Double 8-Digit TOTP (Fail-Anywhere-Restart) + Ed25519 agents + PQ-sealed cmds | Free (MIT, `cau`) |
-| **Console ↔ Agent Relay** | `cau-agent/v1` | HTTPS (pull-only) | `X-CAU-Agent` + HMAC-SHA256 + monotonic `seq` + `reported_at` | Commercial (`cau-console`) |
+| **Console ↔ Agent Relay** | `cau-agent-req/v1` | HTTPS (pull-only) | `X-CAU-Agent-{ID,Timestamp,Nonce,Sig}` + HMAC-SHA256 + monotonic `seq` + `reported_at` | Commercial (`cau-console`) |
 | **Console Operator API** | `/api/v1/*` | HTTPS (TLS 1.2+/1.3) | `Authorization: Bearer` (sessions / API keys) + RBAC + Licence Gate | Commercial (`cau-console`) |
 | **Wazuh Forwarder** | Wazuh REST API | HTTPS (TLS 1.2+ + SPKI pin) | HTTP Basic → JWT Bearer → `POST /events` (OCSF) | Free (MIT, `cau`) |
 | **SIEM Sink Collector** | RFC 5425/6587, GELF, `_bulk`, OTLP | `udp://`, `tcp://`, `tls://`, `https://` | TLS 1.2+, optional `Authorization` header | Free (MIT, `cau`) |
@@ -267,9 +267,24 @@ Implemented in `cau-console/internal/fleet/`, `cau-console/internal/api/`, and `
 3. **Request size cap:** All HTTP bodies are capped at `MaxBodyBytes = 8 MiB`.
 4. **TLS enforcement:** Non-loopback bind addresses without TLS are refused at startup (`config.Validate`).
 
-### 3.2 Canonical HMAC-SHA256 Signing (`cau-agent/v1`)
+### 3.2 Canonical HMAC-SHA256 Signing (`cau-agent-req/v1` & payload `cau-agent/v1`)
 
-Agents present their enrollment secret in the `X-CAU-Agent` HTTP header (never in query parameters or the JSON body) and sign requests with HMAC-SHA256:
+Agents sign every outbound HTTP request using `cau-agent-req/v1` headers (`X-CAU-Agent-ID`, `X-CAU-Agent-Timestamp`, `X-CAU-Agent-Nonce`, `X-CAU-Agent-Sig`; raw `X-CAU-Agent` is explicitly deleted by `fleet.SignHTTPRequest`):
+
+```text
+canonical =
+  "cau-agent-req/v1\n"
+  + UPPER(method) + "\n"
+  + request_uri + "\n"
+  + agent_id + "\n"
+  + timestamp_rfc3339nano_utc + "\n"
+  + nonce_hex_128bit + "\n"
+  + lowercase_hex(SHA-256(body_bytes)) + "\n"
+
+X-CAU-Agent-Sig = lowercase_hex(HMAC-SHA256(key = agent_secret, msg = canonical))
+```
+
+Request-header signatures enforce `5m` clock skew (`ReqSignSkew`) and `10m` per-agent nonce replay rejection (`ReqNonceTTL`). In addition, JSON push envelopes carry payload-level HMAC-SHA256 (`cau-agent/v1`) over:
 
 ```text
 canonical =
@@ -280,7 +295,7 @@ canonical =
   [ "nonce="  + nonce + "\n" ]          # omitted when nonce is empty
   + payload_bytes + "\n"
 
-signature = lowercase_hex(HMAC-SHA256(key = UTF8(secret_from_X-CAU-Agent), msg = canonical))
+signature = lowercase_hex(HMAC-SHA256(key = agent_secret, msg = canonical))
 ```
 
 - For **`POST /api/v1/agent/heartbeat`**, `payload_bytes` is the canonical JSON encoding of `heartbeat.evidence` (`fleet.Sign`).

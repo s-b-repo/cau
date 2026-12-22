@@ -161,6 +161,9 @@ func TestEngineAtLeast(t *testing.T) {
 		{"0.4.0-dev", "0.4.0", true},
 		{"0.4.0", "", true},
 		{"garbage", "0.4.0", false}, // unparseable running → fail closed (S2-09; was compat=true)
+		{"1.0", "1.2abc", false},    // non-numeric trailing segment must fail closed
+		{"1.2abc", "1.0", false},
+		{"1.0", "1.-2", false},
 	}
 	for _, c := range cases {
 		if got := engineAtLeast(c.running, c.min); got != c.want {

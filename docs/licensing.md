@@ -155,13 +155,19 @@ Verification proceeds in exact order:
 `licence.Gate` is the single enforcement point queried by the console's API
 middleware (`require(perm, cap...)`) and enrollment handler.
 
-### 3.1 Trial Fallback & Tamper Transparency
+### 3.1 Trial Mode, Fail-Closed Verification & Grace Period
 
 | Startup Condition | Effective Mode | Banner & `/api/v1/licence` Reporting |
 |---|---|---|
-| No `--licence` file present | **Trial** (`_trial`, 25 seats, 30 days from start, 6 trial capabilities) | `edition trial (trial — no licence file)`, `is_trial: true` |
-| `--licence` present, bad JSON / bad signature / expired / no `--vendor-key` | **Trial** fallback (console still boots so evaluators & operators can inspect status) | `licence REFUSED: <reason>` in banner; `is_trial: true` + `load_error: "<reason>"` on `GET /api/v1/licence` |
-| Valid signed `--licence` + matching `--vendor-key` | **Licensed** (exact plan, seats, capabilities, expiry from signed file) | `edition <plan> (licensed)`, `is_trial: false`, `days_left` |
+| No `--licence` file present | **Trial** (`_trial`, 25 seats, 30 days from start, trial capabilities) | `edition trial (trial — no licence file)`, `is_trial: true`, `state: "trial"` |
+| `--licence` present, bad JSON / bad signature / missing `--vendor-key` / past expiry + grace | **Fail-closed (`invalid` / `expired`)** — never silently downgrades to trial | `licence REFUSED: <reason>` in banner; `is_trial: false`, `state: "invalid"` (or `"expired"`), `load_error: "<reason>"` on `GET /api/v1/licence` |
+| Valid signed `--licence` past `expires_at` within **30-day offline grace period** | **Grace** (licensed capabilities continue with warning for renewal delivery in air-gapped environments) | Renewal warning in banner and `GET /api/v1/licence` (`state: "grace"`, `in_grace: true`, `grace_ends_at`, `grace_days_left`, `warning`) |
+| Valid signed `--licence` + matching `--vendor-key` | **Licensed** (exact plan, seats, capabilities, expiry from signed file) | `edition <plan> (licensed)`, `is_trial: false`, `state: "active"` (or `"expiring_soon"`), `days_left`, `key_id` |
+
+Note: `cau-console` enforces exact contract plan keys `trial`, `basic`, and
+`enterprise` (commercial volume-band labels such as Starter/Growth/Scale in the
+draft [`pricing.toml`](../pricing.toml) are pricing tiers under owner review,
+not separate code branches).
 
 ### 3.2 Plans, Capabilities & Endpoint Gates
 
@@ -172,7 +178,8 @@ Capability definitions live in `cau-console/internal/tenants/tenants.go`:
 | `fleet.inventory` | ✓ | ✓ | ✓ | Fleet roster & liveness views |
 | `fleet.controls` | ✓ | ✓ | ✓ | `POST /api/v1/commands`, `POST /api/v1/incidents/:id/respond` |
 | `incidents.timeline` | ✓ | ✓ | ✓ | Single-host & timeline incident views |
-| `incidents.cross_host` | | ✓ | ✓ | Cross-host incident correlation links |
+| `incidents.cross_host` | ✓ | ✓ | ✓ | Cross-host incident correlation links |
+| `mdr.operations` | ✓ | | ✓ | MDR case queue, SLA tracking & playbooks |
 | `policy.distribution` | ✓ | ✓ | ✓ | Policy revisions & agent pull distribution |
 | `policy.rollout` | | | ✓ | `POST /api/v1/rollouts`, `POST /api/v1/policies/:name/rollouts` |
 | `content.distribution` | ✓ | ✓ | ✓ | Detection content bundle references & drift |

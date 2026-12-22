@@ -430,7 +430,7 @@ func (d *decoder) run(target int, allowMarker bool) (bool, error) {
 			return false, ErrCorrupt // a match reaching before the start of the dictionary
 		}
 		length += matchMinLen
-		if len(d.out)+int(length) > target {
+		if int(length) > target-len(d.out) {
 			return false, errOverrun
 		}
 		// Byte by byte: the source and destination may overlap, which is how

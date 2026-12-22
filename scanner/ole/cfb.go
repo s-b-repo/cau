@@ -137,14 +137,14 @@ func le32(b []byte, off int) uint32 {
 // the first sector follows the header sector for both the 512- and 4096-byte
 // layouts.
 func (f *cfbFile) sectorOffset(sector uint32) (int, bool) {
-	if sector >= maxRegSect {
+	if sector >= maxRegSect || f.sectorSize <= 0 {
 		return 0, false
 	}
-	off := (int(sector) + 1) * f.sectorSize
-	if off < 0 || off+f.sectorSize > len(f.data) {
+	off := (uint64(sector) + 1) * uint64(f.sectorSize)
+	if uint64(f.sectorSize) > uint64(len(f.data)) || off > uint64(len(f.data))-uint64(f.sectorSize) {
 		return 0, false
 	}
-	return off, true
+	return int(off), true
 }
 
 // parseCFB parses data defensively and always returns a non-nil *cfbFile. On a
@@ -304,7 +304,14 @@ func (f *cfbFile) chain(start uint32) []uint32 {
 func (f *cfbFile) readUint32Chain(start uint32) []uint32 {
 	sectors := f.chain(start)
 	perSector := f.sectorSize / 4
-	out := make([]uint32, 0, len(sectors)*perSector)
+	capHint := uint64(len(sectors)) * uint64(perSector)
+	if capHint > maxTotalFATEntries {
+		capHint = maxTotalFATEntries
+	}
+	if maxData := uint64(len(f.data) / 4); capHint > maxData {
+		capHint = maxData
+	}
+	out := make([]uint32, 0, int(capHint))
 	for _, s := range sectors {
 		off, ok := f.sectorOffset(s)
 		if !ok {
@@ -464,11 +471,11 @@ func (f *cfbFile) readRegular(start uint32, size uint64) []byte {
 		f.warn("stream size capped")
 	}
 	sectors := f.chain(start)
-	capHint := len(sectors) * f.sectorSize
-	if int(size) < capHint {
-		capHint = int(size)
+	capHint := uint64(len(sectors)) * uint64(f.sectorSize)
+	if size < capHint {
+		capHint = size
 	}
-	buf := make([]byte, 0, capHint)
+	buf := make([]byte, 0, int(capHint))
 	for _, s := range sectors {
 		off, ok := f.sectorOffset(s)
 		if !ok {
@@ -513,11 +520,12 @@ func (f *cfbFile) readMini(start uint32, size uint64) []byte {
 			break
 		}
 		visited[cur] = struct{}{}
-		off := int(cur) * msz
-		if off < 0 || off+msz > len(f.miniStream) {
+		off64 := uint64(cur) * uint64(msz)
+		if uint64(msz) > uint64(len(f.miniStream)) || off64 > uint64(len(f.miniStream))-uint64(msz) {
 			f.warn("mini sector out of range")
 			break
 		}
+		off := int(off64)
 		buf = append(buf, f.miniStream[off:off+msz]...)
 		if uint64(len(buf)) >= size {
 			break

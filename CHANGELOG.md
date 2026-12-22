@@ -5,6 +5,47 @@ All notable changes to CAU EDR. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-22
+
+### Added
+
+- **Support diagnostics (`cmd_diag.go`):** added `cau diag` to emit a redacted
+  support diagnostic bundle (capped log tail, host posture, engine metadata).
+- **Linux telemetry, NDR & detection rules (`internal/watch/fanotify_linux.go`, `internal/procscan/netlink_exec_linux.go`, `internal/netscan/ja3.go`, `internal/posture/bpffs_linux.go`, `rules/linux_threats.yar`):**
+  added pure-stdlib Linux `fanotify` watcher, `NETLINK_CONNECTOR` `proc_connector`
+  exec monitor, TLS ClientHello JA3 fingerprinting, `bpffs` helper, and
+  format-anchored ELF/Linux threat YARA rules.
+- **Cross-platform packaging, signing & supply-chain templates (`packaging/`, `scripts/`):**
+  added draft Alpine `APKBUILD.in`, AppArmor/SELinux profiles, container
+  `Dockerfile` + read-only Kubernetes DaemonSet, macOS universal binary script
+  and Homebrew/MDM/`distribution.xml.in`/`newsyslog` templates, Windows
+  `cau.manifest`, `versioninfo.json`, GPO ADMX/ADML, winget/Scoop templates,
+  opt-in Azure Trusted Signing mode in `scripts/sign-windows-installer.ps1`,
+  optional `PINNED_UPDATE_KEY` link-time pinning, and honest OpenVEX v0.2.0
+  generator (`scripts/generate-vex.py`).
+
+### Fixed
+
+- **Security hardening across `pqicmp`, `quarantine`, `sidecar`, `model`, `release`, `targets`, and `scanner`:**
+  hardened `internal/pqicmp` agent revocation, ACK state, replay cache,
+  `ActionDigest`, `--board-pubkey`, JWKS cooldown, and rate limiting; migrated
+  `scanner` and `targets` file writes/reads to `safefs.OpenFileNoFollow` (and
+  extended `TestScanningNeverExecutesOrWritesSamples`); enforced `Lstat` and
+  non-socket refusal with `0o600` in `internal/sidecar`; rejected duplicate
+  entries in `SHA256SUMS` (`internal/release`) and trailing JSON / traversal /
+  bad SHA in `internal/model`; hardened Windows quarantine protections,
+  component-wise `O_NOFOLLOW` restore (`internal/quarantine`), and
+  `service_windows.go` SCM lifecycle.
+- **Parser, decompression, updater & daemon robustness:** fixed Go operator
+  precedence (`|` vs `+`) in `internal/lzma/lzma2.go`, overflow and
+  slice-bounds panics in `internal/lzma/{lzma,xz}.go`, pre-allocation budget
+  checks and `room()` bounds in `internal/peeler/{unwrap,cipher,zip}.go`,
+  fail-closed `parseVersion` in `internal/updater`, capacity collapse and UTF-8
+  truncation in `internal/forward/sink.go`, PID bounds in `internal/ingest`,
+  overflow in `internal/sdnotify`, `ExtendedPCRs` validation in
+  `internal/hwanchor`, and shell completion/docs flag alignment across `bash`,
+  `zsh`, and `fish`.
+
 ## [0.9.0] - 2026-12-17
 
 ### Added

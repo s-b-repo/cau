@@ -41,6 +41,15 @@ SELFTEST_PUBKEY ?=
 ifneq ($(strip $(SELFTEST_PUBKEY)),)
 LDFLAGS += -X main.pinnedSelftestKey=$(SELFTEST_PUBKEY)
 endif
+# PINNED_UPDATE_KEY (or CAU_UPDATE_PUBKEY_HEX) optionally pins a single-line
+# Ed25519 release-update public key (hex) into main.pinnedUpdateKey at link
+# time. Empty by default: `cau update` stays fail-closed and requires --pubkey
+# or $CAU_UPDATE_PUBKEY when unset. Multi-line hybrid keys should be passed via
+# --pubkey or $CAU_UPDATE_PUBKEY rather than Makefile ldflags.
+PINNED_UPDATE_KEY ?= $(CAU_UPDATE_PUBKEY_HEX)
+ifneq ($(strip $(PINNED_UPDATE_KEY)),)
+LDFLAGS += -X main.pinnedUpdateKey=$(PINNED_UPDATE_KEY)
+endif
 # -trimpath strips the build directory from recorded file paths, which makes the
 # binary reproducible; -buildmode=pie makes it position-independent, which is
 # what Debian's hardening flags ask for and what lintian checks (without it both

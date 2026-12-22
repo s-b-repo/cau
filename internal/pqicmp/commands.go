@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -94,6 +96,8 @@ type ChallengeRequest struct {
 	Reason   string   `json:"reason,omitempty"`
 	// CommandID is used when requesting a second-admin quorum approval challenge.
 	CommandID string `json:"command_id,omitempty"`
+	// PayloadSHA256 binds relay:send challenges to the exact trimmed payload bytes.
+	PayloadSHA256 string `json:"payload_sha256,omitempty"`
 }
 
 // SessionRequest exchanges a verified Double 8-Digit TOTP challenge for a
@@ -295,14 +299,35 @@ func RegisterRemoteAgent(ctx context.Context, baseURL, agentID, hostname, osName
 	return RegisterRemoteAgentWithToken(ctx, baseURL, agentID, hostname, osName, arch, group, transport, "", "", signPriv, pqPub, cfID, cfSec, client)
 }
 
+func lpField(s string) string {
+	return strconv.Itoa(len(s)) + ":" + s
+}
+
+func registerCanonicalMsg(agentID string, ts int64, pqPubText, group, enrollToken string) string {
+	pqSum := sha256.Sum256([]byte(pqPubText))
+	tokSum := sha256.Sum256([]byte(strings.TrimSpace(enrollToken)))
+	return fmt.Sprintf("register|v2|%s|%d|%x|%s|%x", lpField(agentID), ts, pqSum, lpField(strings.TrimSpace(group)), tokSum)
+}
+
+func pollRespCanonicalMsg(agentID string, respTS int64, envB64 string) string {
+	envSum := sha256.Sum256([]byte(envB64))
+	return fmt.Sprintf("poll-resp|%s|%d|%x", lpField(agentID), respTS, envSum)
+}
+
+func ackCanonicalMsg(agentID, cmdID, status, detail string, ts int64) string {
+	detSum := sha256.Sum256([]byte(detail))
+	return fmt.Sprintf("ack|v2|%s|%s|%s|%x|%d", lpField(agentID), lpField(cmdID), lpField(status), detSum, ts)
+}
+
 // RegisterRemoteAgentWithToken enrolls a remote CAU agent presenting a
 // Zero-Trust onboarding enrollment token and agent version metadata.
 func RegisterRemoteAgentWithToken(ctx context.Context, baseURL, agentID, hostname, osName, arch, group, transport, version, enrollToken string, signPriv ed25519.PrivateKey, pqPub *PublicKey, cfID, cfSec string, client *http.Client) error {
 	if len(signPriv) != ed25519.PrivateKeySize || pqPub == nil {
 		return ErrBadKey
 	}
+	pqText := string(pqPub.MarshalText())
 	ts := time.Now().UTC().Unix()
-	msg := fmt.Sprintf("register|%s|%d", agentID, ts)
+	msg := registerCanonicalMsg(agentID, ts, pqText, group, enrollToken)
 	sig := ed25519.Sign(signPriv, []byte(msg))
 	pubBytes := signPriv.Public().(ed25519.PublicKey)
 	return postJSON(ctx, baseURL+"/api/v1/agents/register", "", cfID, cfSec, AgentRegisterRequest{
@@ -316,7 +341,7 @@ func RegisterRemoteAgentWithToken(ctx context.Context, baseURL, agentID, hostnam
 		EnrollToken:  enrollToken,
 		Timestamp:    ts,
 		Ed25519Pub:   base64.StdEncoding.EncodeToString(pubBytes),
-		PQPubKeyText: string(pqPub.MarshalText()),
+		PQPubKeyText: pqText,
 		SignatureB64: base64.StdEncoding.EncodeToString(sig),
 	}, nil, client)
 }
@@ -324,6 +349,14 @@ func RegisterRemoteAgentWithToken(ctx context.Context, baseURL, agentID, hostnam
 // PollEncryptedCommands authenticates the remote agent with Ed25519 and
 // decrypts any queued serious commands sealed to the agent's ML-KEM-1024+X25519 key.
 func PollEncryptedCommands(ctx context.Context, baseURL, agentID string, signPriv ed25519.PrivateKey, pqPriv *PrivateKey, cfID, cfSec string, client *http.Client) ([]SeriousCommand, error) {
+	return PollEncryptedCommandsVerified(ctx, baseURL, agentID, signPriv, pqPriv, nil, cfID, cfSec, client)
+}
+
+// PollEncryptedCommandsVerified additionally requires the response envelope to
+// carry a valid Ed25519 signature from boardSignPub (preventing MITM command
+// injection over HTTP or InsecureTLS). Callers MUST pin boardSignPub out of
+// band; never TOFU-trust the inline board_ed25519_pub response field.
+func PollEncryptedCommandsVerified(ctx context.Context, baseURL, agentID string, signPriv ed25519.PrivateKey, pqPriv *PrivateKey, boardSignPub ed25519.PublicKey, cfID, cfSec string, client *http.Client) ([]SeriousCommand, error) {
 	if len(signPriv) != ed25519.PrivateKeySize || pqPriv == nil {
 		return nil, ErrBadKey
 	}
@@ -331,7 +364,10 @@ func PollEncryptedCommands(ctx context.Context, baseURL, agentID string, signPri
 	msg := fmt.Sprintf("poll|%s|%d", agentID, ts)
 	sig := ed25519.Sign(signPriv, []byte(msg))
 	var env struct {
-		PQEnvelopeB64 string `json:"pq_envelope_b64"`
+		PQEnvelopeB64   string `json:"pq_envelope_b64"`
+		ServerTimestamp int64  `json:"server_timestamp"`
+		BoardEd25519Pub string `json:"board_ed25519_pub"`
+		ServerSigB64    string `json:"server_sig_b64"`
 	}
 	if err := postJSON(ctx, baseURL+"/api/v1/agents/poll", "", cfID, cfSec, AgentPollRequest{
 		AgentID:      agentID,
@@ -339,6 +375,19 @@ func PollEncryptedCommands(ctx context.Context, baseURL, agentID string, signPri
 		SignatureB64: base64.StdEncoding.EncodeToString(sig),
 	}, &env, client); err != nil {
 		return nil, err
+	}
+	if len(boardSignPub) == ed25519.PublicKeySize {
+		if env.ServerTimestamp == 0 || !verifySignedTimestamp(env.ServerTimestamp, time.Now()) {
+			return nil, errors.New("pqicmp: stale or missing board signature timestamp on poll response")
+		}
+		serverSig, serr := base64.StdEncoding.DecodeString(strings.TrimSpace(env.ServerSigB64))
+		if serr != nil || len(serverSig) != ed25519.SignatureSize {
+			return nil, errors.New("pqicmp: missing or invalid board Ed25519 signature on poll response")
+		}
+		respMsg := pollRespCanonicalMsg(agentID, env.ServerTimestamp, env.PQEnvelopeB64)
+		if !ed25519.Verify(boardSignPub, []byte(respMsg), serverSig) {
+			return nil, errors.New("pqicmp: board Ed25519 signature verification failed on poll response")
+		}
 	}
 	sealed, err := base64.StdEncoding.DecodeString(env.PQEnvelopeB64)
 	if err != nil {
@@ -358,7 +407,7 @@ func PollEncryptedCommands(ctx context.Context, baseURL, agentID string, signPri
 // AckRemoteCommand sends a signed command execution receipt back to the dashboard.
 func AckRemoteCommand(ctx context.Context, baseURL, agentID, commandID, status, detail string, signPriv ed25519.PrivateKey, cfID, cfSec string, client *http.Client) error {
 	ts := time.Now().UTC().Unix()
-	msg := fmt.Sprintf("ack|%s|%s|%s|%d", agentID, commandID, status, ts)
+	msg := ackCanonicalMsg(agentID, commandID, status, detail, ts)
 	sig := ed25519.Sign(signPriv, []byte(msg))
 	return postJSON(ctx, baseURL+"/api/v1/agents/ack", "", cfID, cfSec, AgentAckRequest{
 		AgentID:      agentID,

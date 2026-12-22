@@ -138,7 +138,7 @@ DEPLOY_ARGS=(
 
 # 3. Lock down ownership & permissions and install systemd units.
 if [[ "$START_SYSTEMD" -eq 1 ]]; then
-    chown -R "$SVC_USER:$SVC_USER" "$STATE_DIR"
+    chown -RP "$SVC_USER:$SVC_USER" "$STATE_DIR"
     chmod 0700 "$STATE_DIR" "$STATE_DIR/logs"
     chmod 0600 "$STATE_DIR/dashboard.key" "$STATE_DIR/acl.json" "$STATE_DIR/enrollment-uris.txt" "$STATE_DIR/deployment-manifest.json"
     chmod 0644 "$STATE_DIR/dashboard.pub"
@@ -155,10 +155,12 @@ if [[ "$START_SYSTEMD" -eq 1 ]]; then
     CHECK_ADDR="${HTTP_ADDR:-127.0.0.1:8443}"
     CHECK_HOST="${CHECK_ADDR%:*}"
     CHECK_PORT="${CHECK_ADDR##*:}"
-    [[ "$CHECK_HOST" == "0.0.0.0" || "$CHECK_HOST" == "::" ]] && CHECK_HOST="127.0.0.1"
+    if [[ "$CHECK_HOST" == "0.0.0.0" || "$CHECK_HOST" == "::" || "$CHECK_HOST" == "[::]" || -z "$CHECK_HOST" ]]; then
+        CHECK_HOST="127.0.0.1"
+    fi
     sleep 1
     if command -v curl >/dev/null 2>&1; then
-        if curl -fsS "http://${CHECK_HOST}:${CHECK_PORT}/api/v1/pubkey" | grep -q "cau-pqicmp-v1 public-key"; then
+        if curl -fsS --connect-timeout 5 --max-time 10 "http://${CHECK_HOST}:${CHECK_PORT}/api/v1/pubkey" | grep -q "cau-pqicmp-v1 public-key"; then
             echo "[OK] Post-deploy check passed: dashboard is serving its hybrid ML-KEM-1024+X25519 public key."
         else
             echo "[WARN] Dashboard started, but /api/v1/pubkey did not respond yet; inspect 'journalctl -u cau-dashboard.service'." >&2

@@ -12,16 +12,17 @@ import (
 
 func platformCollections(ctx context.Context) []Collection {
 	return []Collection{
-		windowsUninstall(ctx, "windows-uninstall-64", syscall.KEY_WOW64_64KEY),
-		windowsUninstall(ctx, "windows-uninstall-32", syscall.KEY_WOW64_32KEY),
+		windowsUninstall(ctx, "windows-uninstall-64", "system", syscall.HKEY_LOCAL_MACHINE, syscall.KEY_WOW64_64KEY),
+		windowsUninstall(ctx, "windows-uninstall-32", "system", syscall.HKEY_LOCAL_MACHINE, syscall.KEY_WOW64_32KEY),
+		windowsUninstall(ctx, "windows-uninstall-user", "user", syscall.HKEY_CURRENT_USER, syscall.KEY_WOW64_64KEY),
 	}
 }
 
-func windowsUninstall(ctx context.Context, provider string, view uint32) Collection {
+func windowsUninstall(ctx context.Context, provider, scope string, root syscall.Handle, view uint32) Collection {
 	const uninstall = `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`
 	const noMoreItems = syscall.Errno(259)
-	c := collection(provider, "system")
-	key, err := openRegistry(syscall.HKEY_LOCAL_MACHINE, uninstall, view|syscall.KEY_ENUMERATE_SUB_KEYS|syscall.KEY_QUERY_VALUE)
+	c := collection(provider, scope)
+	key, err := openRegistry(root, uninstall, view|syscall.KEY_ENUMERATE_SUB_KEYS|syscall.KEY_QUERY_VALUE)
 	if errors.Is(err, syscall.ERROR_FILE_NOT_FOUND) {
 		return c
 	}
@@ -51,7 +52,7 @@ func windowsUninstall(ctx context.Context, provider string, view uint32) Collect
 			c.fail(err, "uninstall registry enumeration did not finish within the entry limit")
 			return c
 		}
-		pkg, err := windowsPackage(key, view, syscall.UTF16ToString(name[:size]))
+		pkg, err := windowsPackage(key, provider, view, syscall.UTF16ToString(name[:size]))
 		if err != nil {
 			incomplete = err
 			continue
@@ -81,7 +82,7 @@ func openRegistry(parent syscall.Handle, name string, flags uint32) (syscall.Han
 	return key, err
 }
 
-func windowsPackage(parent syscall.Handle, view uint32, entry string) (Package, error) {
+func windowsPackage(parent syscall.Handle, provider string, view uint32, entry string) (Package, error) {
 	key, err := openRegistry(parent, entry, view|syscall.KEY_QUERY_VALUE)
 	if err != nil {
 		return Package{}, err
@@ -95,9 +96,9 @@ func windowsPackage(parent syscall.Handle, view uint32, entry string) (Package, 
 	if err != nil {
 		return Package{}, err
 	}
-	// Uninstall keys are case insensitive. A digest gives them a stable ID
-	// even when a publisher chose a path or other free-form text for its key.
-	id := sha256.Sum256([]byte(strings.ToLower(entry)))
+	// Uninstall keys are case insensitive. Include the registry view/provider
+	// so identical subkeys across HKLM64/HKLM32/HKCU do not collide.
+	id := sha256.Sum256([]byte(provider + ":" + strings.ToLower(entry)))
 	return Package{ID: "arp:" + hex.EncodeToString(id[:]), Name: name, Version: version}, nil
 }
 

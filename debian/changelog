@@ -1,3 +1,18 @@
+cau (0.10.0-1) unstable; urgency=medium
+
+  * Add `cau diag` redacted support diagnostic bundle.
+  * Add Linux fanotify watcher, NETLINK_CONNECTOR proc_connector exec monitor,
+    TLS ClientHello JA3 fingerprinting, and format-anchored Linux YARA rules.
+  * Add cross-platform packaging, signing, and supply-chain templates
+    (Alpine, AppArmor, SELinux, container/DaemonSet, macOS universal/MDM/
+    Homebrew, Windows manifest/versioninfo/GPO/winget/Scoop/Azure Trusted
+    Signing, optional PINNED_UPDATE_KEY, and OpenVEX generator).
+  * Harden pqicmp, sidecar, updater, model, release, quarantine, targets,
+    scanner (safefs.OpenFileNoFollow), Windows SCM lifecycle, and fix
+    lzma/lzma2/xz/peeler/forward/ingest/sdnotify/hwanchor bugs.
+
+ -- Stephan Botes <stephanbotes0@gmail.com>  Tue, 22 Dec 2026 07:57:40 +0200
+
 cau (0.9.0-1) unstable; urgency=medium
 
   * Bundle cau-kernel eBPF-LSM host readiness auditing, pinned checksums,

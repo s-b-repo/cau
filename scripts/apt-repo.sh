@@ -76,27 +76,27 @@ debs=$(find "$indir" -maxdepth 1 -name '*.deb' | sort)
 # build drop needs no extra arguments.
 if [ -z "$architectures" ]; then
     architectures=$(
-        for d in $debs; do dpkg-deb --field "$d" Architecture; done | sort -u | tr '\n' ' '
+        find "$indir" -maxdepth 1 -name '*.deb' -exec dpkg-deb --field {} Architecture \; | sort -u | tr '\n' ' '
     )
 fi
 
 pool="$out/pool/$suite/$component"
 dist="$out/dists/$suite"
 
+[ -n "$out" ] && [ "$out" != "/" ] || { echo "refusing unsafe --out path: $out" >&2; exit 2; }
 echo "== staging $(find "$indir" -maxdepth 1 -name '*.deb' | wc -l) package(s) into $pool"
-rm -rf "$out"
+rm -rf -- "$out"
 mkdir -p "$pool"
-# shellcheck disable=SC2086
-for d in $debs; do cp -p "$d" "$pool/"; done
+find "$indir" -maxdepth 1 -name '*.deb' -exec cp -p -- {} "$pool/" \;
 
 for arch in $architectures; do
     binary="$dist/$component/binary-$arch"
     mkdir -p "$binary"
     # -m (multiversion) keeps older cau versions in the index during an upgrade
-    # window, which is what a user with a pinned version needs.
-    (cd "$out" && dpkg-scanpackages --multiversion "pool/$suite/$component") > "$binary/Packages"
+    # window; --arch prevents cross-contaminating amd64 and arm64 indexes.
+    (cd "$out" && dpkg-scanpackages --multiversion --arch "$arch" "pool/$suite/$component") > "$binary/Packages"
     gzip -9n -c "$binary/Packages" > "$binary/Packages.gz"
-    echo "   $arch: $(grep -c '^Package:' "$binary/Packages") package(s)"
+    echo "   $arch: $(grep -c '^Package:' "$binary/Packages" || true) package(s)"
 done
 
 echo "== writing Release"

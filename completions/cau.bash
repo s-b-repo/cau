@@ -19,7 +19,7 @@ _cau() {
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
     top="scan hash cluster add-hash add-fuzzy eval heldout rules coverage honesty
-quarantine canary peel evasion model firmware boot-scan hwid ps net persist defend installed inventory patches posture notify pq-icmp capabilities feed intake update selftest
+quarantine canary peel evasion model firmware boot-scan hwid ps net persist defend installed inventory patches posture notify pq-icmp capabilities diag feed intake update selftest
 verify-self bundle completion version help"
 
     # ── flags ────────────────────────────────────────────────────────────────
@@ -41,6 +41,7 @@ verify-self bundle completion version help"
 -no-fuzzy -no-stego -no-fusion -no-encchain -no-lnk -no-ole -no-pdf -no-iso
 -no-pkg -no-peel -no-archive -no-chm -no-tradecraft
 -sink-url -sink-format -sink-index -sink-auth-env -sink-ca -sink-insecure -sink-timeout
+-wazuh-url -wazuh-user -wazuh-password-env -wazuh-ca -wazuh-insecure -wazuh-timeout
 -provenance -provenance-root"
                         ;;
                     hash|inventory|posture)
@@ -53,20 +54,23 @@ verify-self bundle completion version help"
                         flags="-log -from-start -min-score -max-per-minute -once -dry-run"
                         ;;
                     pq-icmp)
-                        flags="-out -key -http -listen -transport -token-env -acl -audit-log -totp-skew -state -tls-cert -tls-key -require-enroll-token -bootstrap-enroll-token-env -verify-sender -cf-tunnel-hostname -cf-tunnel-id -cf-trusted-proxies -cf-access-aud -cf-access-team-domain -cf-require-access -cf-access-id-env -cf-access-secret-env -log -max-alerts -relay-target -relay-pubkey -relay-channels -relay-transport -target -pubkey -channels -message -file -url -limit -user -role -agents -cidrs -issuer -quorum -seed -seed-env -algo -totp1 -totp2 -action -targets -artifact -reason -approve -hostname -tunnel-id -service -credentials-file -systemd -dir -mode -bin -service-user -admin -admin2 -force -json -agent-id -group -poll-interval -enroll-token-env -insecure"
+                        flags="-out -key -http -listen -transport -token-env -acl -audit-log -totp-skew -state -tls-cert -tls-key -require-enroll-token -bootstrap-enroll-token-env -verify-sender -board-pubkey -cf-tunnel-hostname -cf-tunnel-id -cf-trusted-proxies -cf-access-aud -cf-access-team-domain -cf-require-access -cf-access-id-env -cf-access-secret-env -log -max-alerts -relay-target -relay-pubkey -relay-channels -relay-transport -target -pubkey -channels -message -file -url -limit -user -role -agents -cidrs -issuer -quorum -seed -seed-env -algo -totp1 -totp2 -action -targets -artifact -reason -approve -hostname -tunnel-id -service -credentials-file -systemd -dir -mode -bin -service-user -admin -admin2 -force -json -agent-id -group -poll-interval -enroll-token-env -insecure"
                         ;;
                     capabilities)
                         flags="-format -kernel-report"
+                        ;;
+                    diag)
+                        flags="-format -output -config -log -tail -db -rules -fuzzy-db"
                         ;;
                     cluster)
                         flags="-format -min-similarity -imphashes -max-in-memory"
                         ;;
                     eval)
                         flags="-corpus -db -rules -fuzzy-db -baseline -candidate
--policy -out -report -json -verify-hashes -require-provenance -jobs
+-policy -out -report -json -format -max-drop -split -verify-hashes -require-provenance -jobs
 -max-file-size -on-error -quiet -heuristic-threshold -static-threshold
 -stego-threshold -encchain-threshold -no-yara -no-heuristics -no-static
--no-stego -no-fusion -no-hash"
+-no-encchain -no-format-passes -no-stego -no-fusion -no-hash"
                         ;;
                     rules)
                         flags="-rules -profile -format -output -strict"
@@ -86,14 +90,20 @@ verify-self bundle completion version help"
                         flags="-dir -manifest -count -format"
                         ;;
                     feed)
-                        flags="-feed -from -url -replace"
+                        flags="-feed -from -url -replace -allow-private-url -manifest -no-rebaseline -sign-key"
+                        ;;
+                    evasion)
+                        flags="-file -corpus -rules -db -format -limit"
+                        ;;
+                    model)
+                        flags="-registry -sig -pubkey -model -file -sidecar -fail-at -format -out"
                         ;;
                     peel)
                         flags="-format -jobs -stream -max-depth -max-nodes
 -max-children -max-output -timeout"
                         ;;
                     firmware)
-                        flags="-format -threshold -implants -rules -no-yara"
+                        flags="-format -threshold -implants -rules -no-yara -db -fail-on -max-members -no-static"
                         ;;
                     honesty)
                         flags="-format -output -eval -expect -db -rules -fuzzy-db -manifest -pubkey -no-timestamp -strict"
@@ -102,17 +112,13 @@ verify-self bundle completion version help"
                         flags="-sysfs -format -redact -record -check -force"
                         ;;
                     boot-scan)
-                        flags="-disk -esp -efivars -sysfs -offline -dbx-reference -format -threshold -record -check -sign-key -pubkey -force"
+                        flags="-disk -esp -efivars -sysfs -proc -offline -dbx-reference -format -threshold -record -check -sign-key -pubkey -force"
                         ;;
                     ps)
-                        flags="-format -threshold -proc-root -feed -respond -respond-score -interval -block-exe -kernel-bin -kernel-events"
+                        flags="-format -threshold -proc-root -feed -respond -respond-score -interval -block-exe -kernel-bin -kernel-events -allow-live-pids"
                         ;;
                     net)
-                        if [[ ${COMP_WORDS[2]} == dns ]]; then
-                            flags="-format -expect -scope -etc-root -run-root"
-                        else
-                            flags="-format -threshold -feed -proc-root -etc-root -interval -packet-interface -packet-window -respond -block-ttl -sever -dry-run -backend -ledger -reason -allow"
-                        fi
+                        flags="-format -threshold -feed -proc-root -etc-root -interval -packet-interface -packet-window -respond -block-ttl -sever -dry-run -backend -ledger -reason -allow -expect -scope -run-root"
                         ;;
                     persist)
                         flags="-root -format -threshold -all"
@@ -128,16 +134,16 @@ verify-self bundle completion version help"
                         ;;
                     selftest)
                         flags="-db -rules -fuzzy-db -manifest -record -sign-key
--pubkey"
+-pubkey -canary-manifest -config -feed -kernel-guard-bin -kernel-guard-dir"
                         ;;
                     update)
-                        flags="-from -url -db -pubkey -dry-run"
+                        flags="-from -url -db -pubkey -dry-run -allow-downgrade"
                         ;;
                     verify-self)
                         flags="-from -url -name -pubkey"
                         ;;
                     bundle)
-                        flags="-db -db-version -min-engine -out -sign-key"
+                        flags="-db -db-version -min-engine -out -sign-key -binary -ed25519-key -hybrid -output"
                         ;;
                     add-hash)
                         flags="-hash -type -name -db"
@@ -172,16 +178,19 @@ verify-self bundle completion version help"
     # ── subcommands of the second word ───────────────────────────────────────
     if [ "$COMP_CWORD" -eq 2 ]; then
         case "${COMP_WORDS[1]}" in
-            eval)        sub="validate run report diff gate policy help" ;;
-            heldout)     sub="init add pull sync remove rm list manifest help" ;;
+            eval)        sub="validate run report diff gate policy temporal help" ;;
+            heldout)     sub="init add pull sync remove rm list ls manifest help" ;;
             rules)       sub="lint list help" ;;
             quarantine)  sub="add list restore verify delete help" ;;
             canary)      sub="plant check help" ;;
+            evasion)     sub="report bench help" ;;
+            firmware)    sub="scan" ;;
+            model)       sub="list verify promote rollback card score help" ;;
             feed)        sub="list check update help" ;;
             net)         sub="block unblock blocks clear isolate unisolate dns" ;;
             pq-icmp)     sub="keygen acl dashboard agent send fetch command tunnel deploy help" ;;
-            bundle)      sub="update checksums sbom keygen" ;;
-            completion)  sub="bash zsh fish" ;;
+            bundle)      sub="update checksums sbom keygen help" ;;
+            completion)  sub="bash zsh fish powershell" ;;
             help)        sub="$top" ;;
             *)           return 0 ;;
         esac

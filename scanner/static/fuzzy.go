@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"regexp"
 	"sort"
@@ -175,6 +176,7 @@ type FuzzyMatch struct {
 //	IMPHASH|<32 hex>|<threat name>
 type FuzzyDB struct {
 	entries  []FuzzyEntry
+	seen     map[string]int
 	byImp    map[string]int
 	byTLSH   map[byte][]int
 	bySSDeep map[int][]int
@@ -190,6 +192,7 @@ type FuzzyDB struct {
 // NewFuzzyDB returns an empty database.
 func NewFuzzyDB() *FuzzyDB {
 	return &FuzzyDB{
+		seen:     map[string]int{},
 		byImp:    map[string]int{},
 		byTLSH:   map[byte][]int{},
 		bySSDeep: map[int][]int{},
@@ -281,6 +284,12 @@ func ValidateFuzzy(typ, digest string) (string, string, error) {
 // Add validates and inserts an entry. Duplicate digests are rejected with the
 // existing threat name in the error so a re-labelling is visible.
 func (db *FuzzyDB) Add(e FuzzyEntry) error {
+	if db.seen == nil {
+		db.seen = map[string]int{}
+		for i, x := range db.entries {
+			db.seen[x.Type+"\x00"+x.Hash] = i
+		}
+	}
 	if db.byImp == nil {
 		db.byImp = map[string]int{}
 	}
@@ -301,10 +310,10 @@ func (db *FuzzyDB) Add(e FuzzyEntry) error {
 	if strings.ContainsAny(name, "|\r\n") {
 		return fmt.Errorf("threat name %q must not contain '|' or line breaks", name)
 	}
-	for _, x := range db.entries {
-		if x.Type == t && x.Hash == h {
-			return fmt.Errorf("duplicate %s %s (already listed as %q at line %d)", t, h, x.ThreatName, x.Line)
-		}
+	dupKey := t + "\x00" + h
+	if idx, dup := db.seen[dupKey]; dup {
+		x := db.entries[idx]
+		return fmt.Errorf("duplicate %s %s (already listed as %q at line %d)", t, h, x.ThreatName, x.Line)
 	}
 	entry := FuzzyEntry{Type: t, Hash: h, ThreatName: name, Line: e.Line}
 	if t == FuzzyTLSH {
@@ -326,6 +335,7 @@ func (db *FuzzyDB) Add(e FuzzyEntry) error {
 		key := ssdeepBlockSize(h)
 		db.bySSDeep[key] = append(db.bySSDeep[key], len(db.entries))
 	}
+	db.seen[dupKey] = len(db.entries)
 	db.entries = append(db.entries, entry)
 	return nil
 }
@@ -434,13 +444,19 @@ func (db *FuzzyDB) Lookup(h FuzzyHashes, imphash string) []FuzzyMatch {
 	// scored at all, so those buckets hold every candidate.
 	if h.SSDeep != "" {
 		bs := ssdeepBlockSize(h.SSDeep)
-		keys := [3]int{bs, bs * 2, bs / 2}
-		nkeys := 3
-		switch {
-		case bs == 0:
-			nkeys = 1 // every candidate key is 0
-		case bs%2 != 0:
-			nkeys = 2 // a halved block size is not the entry's double
+		var keys [3]int
+		nkeys := 0
+		keys[nkeys] = bs
+		nkeys++
+		if bs > 0 {
+			if bs <= math.MaxInt/2 {
+				keys[nkeys] = bs * 2
+				nkeys++
+			}
+			if bs%2 == 0 {
+				keys[nkeys] = bs / 2
+				nkeys++
+			}
 		}
 		for _, key := range keys[:nkeys] {
 			for _, i := range db.bySSDeep[key] {
@@ -504,7 +520,11 @@ func ssdeepBlockSize(digest string) int {
 		if c < '0' || c > '9' {
 			return 0
 		}
-		n = n*10 + int(c-'0')
+		d := int(c - '0')
+		if n > (math.MaxInt-d)/10 {
+			return 0
+		}
+		n = n*10 + d
 	}
 	return n
 }
@@ -551,18 +571,15 @@ func AddFuzzySignature(dbPath, typ, digest, threatName string) error {
 	default:
 		return err
 	}
-	f, err := os.OpenFile(dbPath, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644)
+	f, err := safefs.OpenFileNoFollow(dbPath, os.O_APPEND|os.O_RDWR|os.O_CREATE, 0o644) // audit:ok safefs.OpenFileNoFollow enforces O_NOFOLLOW + Lstat symlink refusal
 	if err != nil {
 		return fmt.Errorf("could not open fuzzy database for writing: %w", err)
 	}
 	prefix := ""
 	if fi, serr := f.Stat(); serr == nil && fi.Size() > 0 {
-		if r, rerr := os.Open(dbPath); rerr == nil {
-			buf := make([]byte, 1)
-			if _, rerr = r.ReadAt(buf, fi.Size()-1); rerr == nil && buf[0] != '\n' {
-				prefix = "\n"
-			}
-			r.Close()
+		buf := make([]byte, 1)
+		if _, rerr := f.ReadAt(buf, fi.Size()-1); rerr == nil && buf[0] != '\n' {
+			prefix = "\n"
 		}
 	}
 	if _, err = fmt.Fprintf(f, "%s%s|%s|%s\n", prefix, t, h, name); err != nil {

@@ -98,6 +98,16 @@ func TestParseRejectsNonDigest(t *testing.T) {
 	}
 }
 
+func TestParseRejectsDuplicateFilename(t *testing.T) {
+	data := []byte(
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  cau\n" +
+			"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  cau\n",
+	)
+	if _, err := Parse(data); err == nil {
+		t.Error("accepted duplicate filename in SHA256SUMS")
+	}
+}
+
 func TestParseKeys(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	if _, err := ParsePublicKey([]byte(hexOf(pub))); err != nil {

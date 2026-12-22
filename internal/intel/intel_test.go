@@ -161,3 +161,16 @@ func TestMatchTextReportsTruncation(t *testing.T) {
 		}
 	}
 }
+
+func TestDomainTrailingDotAndUnclosedIPv6(t *testing.T) {
+	f := loadString(t, "domain|evil.example.|c2\n")
+	if _, ok := f.MatchHost("evil.example"); !ok {
+		t.Fatal("trailing-dot domain entry did not match bare domain")
+	}
+	if f.Add("domain|.|bad") || f.Add("domain|*.|bad") {
+		t.Fatal("empty normalized domain was accepted")
+	}
+	if got := urlHost("http://[::1/path"); got != "" {
+		t.Fatalf("unclosed IPv6 bracket returned %q, want empty", got)
+	}
+}

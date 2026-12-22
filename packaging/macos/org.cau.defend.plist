@@ -8,19 +8,36 @@
     <array>
         <string>/Library/Application Support/CAU/cau</string>
         <string>defend</string>
+        <string>--config</string>
+        <string>/Library/Application Support/CAU/cau.conf</string>
+        <string>--quarantine-store</string>
+        <string>/Library/Application Support/CAU/quarantine</string>
         <string>--report-only</string>
         <string>--format=json</string>
     </array>
+    <key>WorkingDirectory</key>
+    <string>/Library/Application Support/CAU</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>ProcessType</key>
+    <string>Adaptive</string>
+    <key>LowPriorityIO</key>
+    <true/>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
     <true/>
     <key>ThrottleInterval</key>
     <integer>10</integer>
+    <key>ExitTimeOut</key>
+    <integer>30</integer>
     <key>StandardOutPath</key>
-    <string>/var/log/cau/incidents.jsonl</string>
+    <string>/private/var/log/cau/incidents.jsonl</string>
     <key>StandardErrorPath</key>
-    <string>/var/log/cau/defend.log</string>
+    <string>/private/var/log/cau/defend.log</string>
     <key>Umask</key>
     <integer>63</integer>
 </dict>

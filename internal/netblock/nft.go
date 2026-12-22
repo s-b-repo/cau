@@ -216,7 +216,7 @@ func parseNFTSet(data []byte, set string) ([]Entry, error) {
 			}
 			e := Entry{Addr: addr}
 			if obj.Elem.Expires > 0 {
-				e.Expires = time.Now().Add(time.Duration(obj.Elem.Expires) * time.Second).UTC()
+				e.Expires = time.Now().Add(time.Duration(obj.Elem.Expires * float64(time.Second))).UTC()
 			}
 			out = append(out, e)
 		}

@@ -27,10 +27,10 @@ public holidays are not business days.
 | On-host prevention (quarantine, restore, block, kill, canaries) | Community, via issues | Commercial (managed centrally) |
 | `cau-mcp`, the MCP tools and sandbox | Community, via issues | Commercial (governance surfaces only) |
 | Signed updates, `cau update` / `cau verify-self` | Community, via issues | Commercial |
-| SIEM forwarding the agent speaks directly (Wazuh via `cau scan --wazuh-url …`; syslog / Splunk HEC / Elastic `_bulk` / OCSF Lake when added) | Community, via issues — **free** | Not a console surface |
+| SIEM forwarding the agent speaks directly (Wazuh API, syslog, Splunk HEC, Elastic `_bulk`, OCSF) | Community, via issues — **free** | Not a console surface |
 | Console installation, upgrades, backups | Not applicable | Commercial |
 | Fleet, policy, incidents, RBAC/SSO, multi-tenancy | Not applicable — nothing to install | Commercial |
-| Threat Graph, evasion telemetry, prevalence | Not applicable | Commercial (Scale tier) |
+| Threat Graph, evasion telemetry, prevalence | Not applicable | Roadmap (not yet shipped in console v0.4.0) |
 
 What the split means in practice: everything a single host can do — detect
 *and* respond — is supported for free through the issue tracker, because the
@@ -104,9 +104,7 @@ offers to hide the flag.
   and are not part of a support tier.
 - **Upstream bugs.** libyara, the C toolchain, distro packaging bugs: report
   upstream; support helps you work around them inside the console tier.
-- **Windows.** Builds work with a pkg-config-findable libyara but are not
-  CI-exercised; support on Windows is best effort at every tier. Linux and
-  macOS are the supported targets.
+- **Windows.** Release builds (`amd64` and `arm64`) with static `libyara`, MSI install/upgrade/uninstall, and `CauDefend` SCM smoke tests run in GitHub Actions (`native.yml`). Code signing and SmartScreen reputation depend on configured release certificates; kernel ELAM/MVI drivers, AMSI providers, ETW-Ti, and WFP host isolation are not shipped. Operational support on Windows remains best effort until live signed-release customer validation completes.
 - **Anything asking us to weaken a control.** Support will not help disable
   detection, exclude paths silently, or backdate a baseline. Exclusions are
   time-boxed, owned and audited in the console by design; there is no

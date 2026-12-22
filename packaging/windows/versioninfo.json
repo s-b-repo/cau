@@ -1,0 +1,40 @@
+{
+  "FixedFileInfo": {
+    "FileVersion": {
+      "Major": 0,
+      "Minor": 10,
+      "Patch": 0,
+      "Build": 0
+    },
+    "ProductVersion": {
+      "Major": 0,
+      "Minor": 10,
+      "Patch": 0,
+      "Build": 0
+    },
+    "FileFlagsMask": "3f",
+    "FileFlags": "00",
+    "FileOS": "040004",
+    "FileType": "01",
+    "FileSubType": "00"
+  },
+  "StringFileInfo": {
+    "Comments": "Template for goversioninfo (generates resource.syso before go build on Windows). Replace LegalCopyright / CompanyName if publishing under a specific legal entity.",
+    "CompanyName": "CAU",
+    "FileDescription": "CAU EDR Engine and Windows Service",
+    "FileVersion": "0.10.0.0",
+    "InternalName": "cau",
+    "LegalCopyright": "MIT License — CAU Contributors",
+    "OriginalFilename": "cau.exe",
+    "ProductName": "CAU EDR",
+    "ProductVersion": "0.10.0.0"
+  },
+  "VarFileInfo": {
+    "Translation": {
+      "LangID": "0409",
+      "CharsetID": "04B0"
+    }
+  },
+  "IconPath": "",
+  "ManifestPath": "cau.manifest"
+}

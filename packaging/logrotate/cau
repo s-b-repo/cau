@@ -50,3 +50,22 @@
     create 0640 cau cau
     su cau cau
 }
+
+# Bound cau-kernel's runtime event log on /run tmpfs so a busy host cannot
+# exhaust /run memory.
+/run/cau/kernel-events.jsonl
+{
+    hourly
+    rotate 4
+    maxsize 16M
+    missingok
+    notifempty
+    compress
+    delaycompress
+    create 0600 root root
+    su root root
+    sharedscripts
+    postrotate
+        /usr/bin/systemctl reload-or-restart cau-kernel-guard.service >/dev/null 2>&1 || true
+    endscript
+}

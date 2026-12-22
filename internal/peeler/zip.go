@@ -560,7 +560,7 @@ func (zipLayer) UnwrapContainer(b []byte, env containerEnv) ([]Decoded, containe
 			break
 		}
 		read++
-		if rank := bodyRank(body, hidden, env.limit); rank != rankNone {
+		if rank := bodyRank(body, hidden, max(room(), 0)); rank != rankNone {
 			picked = append(picked, candidate{data: body, rank: rank, index: p.index})
 		} else {
 			rep.stats.Screened++

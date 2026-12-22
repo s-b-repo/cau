@@ -164,7 +164,11 @@ func (f *Feed) Add(line string) bool {
 	case KindIP:
 		f.ips[value] = label
 	case KindDomain:
-		f.domains[strings.ToLower(strings.TrimPrefix(value, "*."))] = label
+		d := strings.TrimSuffix(strings.ToLower(strings.TrimPrefix(value, "*.")), ".")
+		if d == "" {
+			return false
+		}
+		f.domains[d] = label
 	default:
 		return false
 	}
@@ -451,6 +455,7 @@ func urlHost(u string) string {
 		if j := strings.IndexByte(s, ']'); j >= 0 {
 			return s[1:j]
 		}
+		return ""
 	}
 	if i := strings.LastIndexByte(s, ':'); i >= 0 && net.ParseIP(s) == nil {
 		s = s[:i]

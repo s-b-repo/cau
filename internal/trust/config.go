@@ -207,17 +207,7 @@ func ResolveExclusions(paths []string) (effective, warnings []string, err error)
 	// either turns the agent into one that reports a host it is not watching.
 	sep := string(filepath.Separator)
 	checkProtected := func(orig, candidate string) error {
-		if candidate == sep {
-			return fmt.Errorf("exclude %q would exclude everything: that is an off switch, not a setting", orig)
-		}
-		for _, protected := range protectedTrees {
-			if candidate == protected ||
-				strings.HasPrefix(candidate, protected+sep) ||
-				strings.HasPrefix(protected, candidate+sep) {
-				return fmt.Errorf("exclude %q is a system tree the persistence audit reads: it cannot be exempted", orig)
-			}
-		}
-		return nil
+		return checkProtectedExclusion(orig, candidate, runtime.GOOS, sep)
 	}
 	for _, p := range paths {
 		if !filepath.IsAbs(p) {
@@ -268,6 +258,89 @@ var protectedTrees = []string{
 	"/etc/bash.bashrc", "/etc/environment",
 	"/etc/ssh", "/etc/ssh/sshd_config.d",
 	"/etc/NetworkManager/dispatcher.d", "/etc/polkit-1/rules.d",
+	// macOS persistence & system locations (case-folded with /System/Volumes/Data stripped on darwin).
+	"/Library/LaunchDaemons", "/Library/LaunchAgents",
+	"/Library/Application Support/CAU", "/Library/Extensions",
+	"/Library/SystemExtensions", "/Library/StartupItems", "/Library/Security",
+	"/private/etc", "/etc/paths", "/etc/paths.d", "/etc/zshrc", "/etc/bashrc",
+	"/etc/crontab", "/etc/periodic", "/var/at/tabs", "/private/var/at/tabs",
+}
+
+// windowsProtectedRelTrees are OS and persistence subtrees relative to a
+// Windows drive root (matched case-insensitively with forward slashes).
+var windowsProtectedRelTrees = []string{
+	"windows",
+	"program files",
+	"program files (x86)",
+	"programdata/microsoft/windows/start menu/programs/startup",
+	"programdata/cau",
+}
+
+func checkProtectedExclusion(orig, candidate, goos, sep string) error {
+	if goos == "windows" {
+		norm := strings.ToLower(strings.ReplaceAll(candidate, `\`, "/"))
+		if strings.HasPrefix(norm, "//./") || strings.HasPrefix(norm, "//?/globalroot") || strings.HasPrefix(norm, "//?/volume{") {
+			return fmt.Errorf("exclude %q uses a Windows device namespace, GLOBALROOT, or volume path and cannot be exempted", orig)
+		}
+		norm = strings.TrimPrefix(norm, "//?/")
+		if strings.HasPrefix(norm, "globalroot/") || norm == "globalroot" || strings.HasPrefix(norm, "volume{") {
+			return fmt.Errorf("exclude %q uses a Windows GLOBALROOT or volume path and cannot be exempted", orig)
+		}
+		if rest, ok := strings.CutPrefix(norm, "unc/"); ok {
+			parts := strings.Split(strings.Trim(rest, "/"), "/")
+			if len(parts) <= 2 {
+				return fmt.Errorf("exclude %q would exclude everything: that is an off switch, not a setting", orig)
+			}
+			return nil
+		}
+		if rest, ok := strings.CutPrefix(norm, "//"); ok {
+			parts := strings.Split(strings.Trim(rest, "/"), "/")
+			if len(parts) <= 2 {
+				return fmt.Errorf("exclude %q would exclude everything: that is an off switch, not a setting", orig)
+			}
+			return nil
+		}
+		norm = strings.TrimRight(norm, "/")
+		if norm == "" || (len(norm) == 2 && norm[1] == ':' && norm[0] >= 'a' && norm[0] <= 'z') {
+			return fmt.Errorf("exclude %q would exclude everything: that is an off switch, not a setting", orig)
+		}
+		if len(norm) >= 3 && norm[1] == ':' && norm[2] == '/' {
+			rel := norm[3:]
+			for _, tree := range windowsProtectedRelTrees {
+				if rel == tree || strings.HasPrefix(rel, tree+"/") || strings.HasPrefix(tree, rel+"/") {
+					return fmt.Errorf("exclude %q is a system tree the persistence audit reads: it cannot be exempted", orig)
+				}
+			}
+		}
+		return nil
+	}
+	if candidate == sep {
+		return fmt.Errorf("exclude %q would exclude everything: that is an off switch, not a setting", orig)
+	}
+	checkCand := candidate
+	if goos == "darwin" {
+		lower := strings.ToLower(candidate)
+		if lower == "/system/volumes/data" {
+			return fmt.Errorf("exclude %q would exclude everything: that is an off switch, not a setting", orig)
+		}
+		if rest, ok := strings.CutPrefix(lower, "/system/volumes/data/"); ok {
+			checkCand = "/" + rest
+		} else {
+			checkCand = lower
+		}
+	}
+	for _, protected := range protectedTrees {
+		p := protected
+		if goos == "darwin" {
+			p = strings.ToLower(protected)
+		}
+		if checkCand == p ||
+			strings.HasPrefix(checkCand, p+sep) ||
+			strings.HasPrefix(p, checkCand+sep) {
+			return fmt.Errorf("exclude %q is a system tree the persistence audit reads: it cannot be exempted", orig)
+		}
+	}
+	return nil
 }
 
 // parseConfig reads key = value lines. '#' starts a comment.
@@ -469,6 +542,9 @@ func checkFileInfo(path string, info os.FileInfo) error {
 // unusable without making a single host safer, so the strict rule is applied
 // exactly where it buys something.
 func checkWritable(path string, info os.FileInfo) error {
+	if handled, err := checkPlatformWritable(path, info); handled {
+		return err
+	}
 	perm := info.Mode().Perm()
 	if perm&0o002 != 0 {
 		return fmt.Errorf("%w: %s is world-writable (mode %04o)", ErrUnsafePath, path, perm)
