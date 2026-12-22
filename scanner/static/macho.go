@@ -189,14 +189,14 @@ type MachOImage struct {
 	// Signed is set only when LC_CODE_SIGNATURE points inside this slice to a
 	// valid CSMAGIC_EMBEDDED_SIGNATURE SuperBlob; cryptographic trust is not
 	// verified (a file scanner cannot reach Apple's trust store).
-	Signed             bool     `json:"signed"`
-	InvalidSignature   bool     `json:"invalid_signature,omitempty"`
-	SignatureOffset    uint64   `json:"signature_offset,omitempty"`
-	SignatureSize      int      `json:"signature_size,omitempty"`
-	CodeSignFlags      uint32   `json:"codesign_flags,omitempty"`
-	AdhocSigned        bool     `json:"adhoc_signed,omitempty"`
-	HardenedRuntime    bool     `json:"hardened_runtime,omitempty"`
-	RelaxedEntitle     []string `json:"relaxed_entitlements,omitempty"`
+	Signed           bool     `json:"signed"`
+	InvalidSignature bool     `json:"invalid_signature,omitempty"`
+	SignatureOffset  uint64   `json:"signature_offset,omitempty"`
+	SignatureSize    int      `json:"signature_size,omitempty"`
+	CodeSignFlags    uint32   `json:"codesign_flags,omitempty"`
+	AdhocSigned      bool     `json:"adhoc_signed,omitempty"`
+	HardenedRuntime  bool     `json:"hardened_runtime,omitempty"`
+	RelaxedEntitle   []string `json:"relaxed_entitlements,omitempty"`
 	// Encrypted is set when an LC_ENCRYPTION_INFO command has a non-zero
 	// cryptid (FairPlay on App Store binaries, or a protector elsewhere).
 	Encrypted bool   `json:"encrypted,omitempty"`

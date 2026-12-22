@@ -24,8 +24,8 @@ type machoSpec struct {
 	rpaths   []string
 	// mainSeg >= 0 emits LC_MAIN with entryoff = that segment's fileoff;
 	// badEntry emits LC_MAIN with an out-of-range entryoff.
-	mainSeg  int
-	badEntry bool
+	mainSeg      int
+	badEntry     bool
 	sign         bool
 	signSize     uint32
 	signBadMagic bool

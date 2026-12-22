@@ -120,7 +120,7 @@ func init() {
 	}
 	last := os.Args[len(os.Args)-1]
 	if len(last) > 0 {
-		start := uintptr(unsafe.Pointer(unsafe.StringData(os.Args[0]))) // audit:ok read-only address inspection to verify contiguous kernel argv block
+		start := uintptr(unsafe.Pointer(unsafe.StringData(os.Args[0])))                 // audit:ok read-only address inspection to verify contiguous kernel argv block
 		endPtr := uintptr(unsafe.Pointer(unsafe.StringData(last))) + uintptr(len(last)) // audit:ok read-only address bound on non-empty last argv element
 		if endPtr >= start {
 			span := endPtr - start + 1 // include trailing NUL

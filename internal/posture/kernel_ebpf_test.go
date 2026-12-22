@@ -107,4 +107,46 @@ func TestCheckKernelGuardReadyAndRemediation(t *testing.T) {
 	if !ready.Ready || !ready.GuardPinned || !ready.EventsLogPresent || len(ready.BPFObjects) != 1 {
 		t.Fatalf("expected Ready=true, got %+v", ready)
 	}
+
+	// Explicit # CONFIG_FUNCTION_TRACER is not set (e.g. Alpine linux-virt) must fail readiness.
+	noFtraceCfg := filepath.Join(dir, "config-alpine-virt")
+	if err := os.WriteFile(noFtraceCfg, []byte("CONFIG_BPF_LSM=y\n# CONFIG_FUNCTION_TRACER is not set\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	noFtrace := CheckKernelGuard(KernelGuardRoots{
+		BTFPath:           btf,
+		LSMPath:           lsm,
+		BPFFSRoot:         bpffs,
+		BPFFSPinDir:       pinDir,
+		EventsLogPath:     events,
+		BinaryPaths:       []string{binPath},
+		ObjectDirs:        []string{objDir},
+		KernelConfigPaths: []string{noFtraceCfg},
+		BPFFSMountCheck:   func(string) bool { return true },
+	})
+	if noFtrace.Ready || noFtrace.FunctionTracerEnabled == nil || *noFtrace.FunctionTracerEnabled {
+		t.Fatalf("expected Ready=false when CONFIG_FUNCTION_TRACER is unset: %+v", noFtrace)
+	}
+	if !strings.Contains(strings.Join(noFtrace.Remediation, "\n"), "CONFIG_FUNCTION_TRACER=y") {
+		t.Fatalf("expected CONFIG_FUNCTION_TRACER remediation, got %v", noFtrace.Remediation)
+	}
+
+	okFtraceCfg := filepath.Join(dir, "config-debian")
+	if err := os.WriteFile(okFtraceCfg, []byte("CONFIG_BPF_LSM=y\nCONFIG_FUNCTION_TRACER=y\nCONFIG_DYNAMIC_FTRACE=y\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	okFtrace := CheckKernelGuard(KernelGuardRoots{
+		BTFPath:           btf,
+		LSMPath:           lsm,
+		BPFFSRoot:         bpffs,
+		BPFFSPinDir:       pinDir,
+		EventsLogPath:     events,
+		BinaryPaths:       []string{binPath},
+		ObjectDirs:        []string{objDir},
+		KernelConfigPaths: []string{okFtraceCfg},
+		BPFFSMountCheck:   func(string) bool { return true },
+	})
+	if !okFtrace.Ready || okFtrace.FunctionTracerEnabled == nil || !*okFtrace.FunctionTracerEnabled {
+		t.Fatalf("expected Ready=true with CONFIG_FUNCTION_TRACER=y: %+v", okFtrace)
+	}
 }

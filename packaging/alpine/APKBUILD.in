@@ -1,10 +1,12 @@
 # Maintainer: Stephan Botes <stephanbotes0@gmail.com>
 # TEMPLATE: Alpine Linux / musl APKBUILD for CAU EDR.
-# Status: NOT YET CI-BUILT or tested on live Alpine Linux. Replace pkgver and
-# sha512sums with the verified release source tarball before running `abuild`.
+# Status: build() and package() verified on live Alpine 3.25.1 (go 1.27.5, yara 4.6.0);
+# NOT YET CI-BUILT via `abuild`. Replace pkgver and sha512sums with the verified
+# release source tarball before running `abuild`.
 # Note: CAU requires cgo + libyara (no pure-Go static build). On OpenRC hosts,
 # configure periodic scanning via crond or a custom OpenRC init script instead
-# of the systemd units in /usr/lib/systemd/system.
+# of the systemd units in /usr/lib/systemd/system. Alpine linux-virt disables
+# CONFIG_FUNCTION_TRACER, which prevents optional cau-kernel BPF-LSM attach.
 
 pkgname=cau
 pkgver=0.10.0

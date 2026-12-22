@@ -175,7 +175,7 @@ func TestProtectedImages(t *testing.T) {
 		"/System/Volumes/Data/Applications/App.app/x":                             false,
 		"/System/Volumes/Data/Users/bob/Downloads/evil":                           false,
 		"/System/Volumes/Data/Library/Apple/System/Library/x":                     true,
-		"/usr/libexec/trustd":                                                     true,
+		"/usr/libexec/trustd":     true,
 		"/usr/sbin/sshd":          true,
 		"/bin/bash":               false,
 		"/usr/bin/python3":        false,

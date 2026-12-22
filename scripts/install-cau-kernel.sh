@@ -101,7 +101,45 @@ check_kernel_readiness() {
         echo "  bpffs        : NOT MOUNTED (mount -t bpf bpffs /sys/fs/bpf)"
         ok=1
     fi
+
+    check_ftrace_config "$kver" || ok=1
     return "$ok"
+}
+
+check_ftrace_config() {
+    local kver="$1"
+    local cfg_src=""
+    local cfg_data=""
+    if [ -r "/boot/config-${kver}" ]; then
+        cfg_src="/boot/config-${kver}"
+        cfg_data=$(cat -- "$cfg_src")
+    elif [ -r /proc/config.gz ] && command -v gzip >/dev/null 2>&1; then
+        cfg_src="/proc/config.gz"
+        if ! cfg_data=$(gzip -dc /proc/config.gz); then
+            echo "  ftrace       : unknown (failed to decompress /proc/config.gz)"
+            return 0
+        fi
+    fi
+    if [ -z "$cfg_data" ]; then
+        echo "  ftrace       : unknown (no readable kernel config)"
+        return 0
+    fi
+    if printf '%s\n' "$cfg_data" | grep -qx '# CONFIG_FUNCTION_TRACER is not set'; then
+        echo "  ftrace       : DISABLED (# CONFIG_FUNCTION_TRACER is not set in ${cfg_src})"
+        echo "  [HINT] x86_64 BPF-LSM trampolines require CONFIG_FUNCTION_TRACER=y (e.g. Alpine linux-virt disables it; use a kernel built with function tracing)"
+        return 1
+    fi
+    if printf '%s\n' "$cfg_data" | grep -qx '# CONFIG_DYNAMIC_FTRACE is not set'; then
+        echo "  ftrace       : DISABLED (# CONFIG_DYNAMIC_FTRACE is not set in ${cfg_src})"
+        echo "  [HINT] x86_64 BPF-LSM trampolines require CONFIG_DYNAMIC_FTRACE=y"
+        return 1
+    fi
+    if printf '%s\n' "$cfg_data" | grep -qx 'CONFIG_FUNCTION_TRACER=y'; then
+        echo "  ftrace       : enabled (${cfg_src})"
+    else
+        echo "  ftrace       : unknown (CONFIG_FUNCTION_TRACER absent in ${cfg_src})"
+    fi
+    return 0
 }
 
 bpffs_is_mounted() {

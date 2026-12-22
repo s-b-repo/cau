@@ -18,13 +18,13 @@ const (
 )
 
 type nativeStartup struct {
-	Path        string `json:"path"`
-	Technique   string `json:"technique"`
-	Command     string `json:"command"`
-	Executable  string `json:"executable"`
-	DyldInsert  string `json:"dyld_insert,omitempty"`
-	InjectEnv   string `json:"inject_env,omitempty"`
-	Triggers    string `json:"triggers,omitempty"`
+	Path       string `json:"path"`
+	Technique  string `json:"technique"`
+	Command    string `json:"command"`
+	Executable string `json:"executable"`
+	DyldInsert string `json:"dyld_insert,omitempty"`
+	InjectEnv  string `json:"inject_env,omitempty"`
+	Triggers   string `json:"triggers,omitempty"`
 }
 
 type startupSnapshot struct {
